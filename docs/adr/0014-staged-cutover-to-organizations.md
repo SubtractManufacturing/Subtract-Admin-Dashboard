@@ -64,6 +64,8 @@ The mapping from an old row to its new records is defined once, as ADR-0013's ba
 | Notes, Event logs, Action Items, match review metadata | Keep the legacy integer id until Unlock. The new code translates through the account's legacy id. |
 | Ids that leave the app (Stripe payment link metadata, `rfq.imported` webhook) | Stay legacy integers until Unlock |
 
+After Unlock, new Stripe metadata and RFQ notifications carry the account uuid in `customerAccountId`. Coordinate the payload change with consumers before Unlock. Existing links and delayed deliveries can still carry an integer `customerId`. The Organizations module resolves it through `accounts.legacy_customer_id` and follows Organization merges to the surviving customer account. Retain that mapping through Clean up, including archived accounts. An unknown id fails lookup and never triggers name or domain matching.
+
 ### Review before Switch
 
 The mapping is mechanical and the old data is not uniform. Some display names read "Business - Person", some rows have no company name, and several people at one business are separate Customers. A person decides how each record should come out, before staff see the new app. The status page carries a review list and a groups list.
@@ -109,7 +111,9 @@ One page for Admin and Dev, present in releases A and B, through `authorize()`. 
 - **Release B while the stage is Shadow:** staff see a maintenance page, RFQ intake is paused, and inbound webhooks answer 503 so the sender retries. Sync, Check, and **Switch** (enabled at 0 differences with every row reviewed).
 - **Switch:** Check, repair one old row from its new records, the groups list, and **Unlock** (enabled at 0 differences, with a typed confirmation). Unlock raises the maintenance gate, rekeys, applies the merge plan, reports what was applied and what was held back, and lowers the gate.
 
-Release A records the stage as Shadow every time it starts. That is what makes a redeploy of release A a complete rollback: the next start of release B waits behind the gate for a Sync and a Check.
+Before rekeying, Unlock raises the gate and drains in-flight writes. Every release B writer, including workers and webhooks, holds a shared lock on the stage row from its gate and stage check through commit. Raising the gate takes an exclusive lock, waiting for those writers. A waiting writer rechecks the gate and expected stage under lock and rejects a stale save. With the gate committed, Unlock locks the row again, verifies Switch and zero differences, then rekeys and applies the plan. Commit Unlocked and reopen the gate together. On failure keep the gate closed for recovery.
+
+Release A records Shadow at startup unless the stage is Unlocked, in which case startup fails. Redeploying release A during Switch therefore returns the system to Shadow. The next start of release B waits behind the gate for a Sync and a Check.
 
 RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be paused by hand at any stage.
 
@@ -117,7 +121,7 @@ RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be pau
 
 - **Release A** is built off `master` in two PRs, and no existing code path changes in either. Part 1 is the schema, Sync, Check, the stage row, the status page, and the review list. Part 2 is the groups list. Part 1 ships first so the names pass can start. The last release A version is the one a rollback returns to, so it must be published as its own release.
 - **Release B** is PR #202 rebased on A, plus the double save, the locks, the legacy-id translation, the gate, Switch, and Unlock. It ships no migration, so release A's image runs against the same schema.
-- **Release C** drops the old tables and columns, makes the new foreign keys `NOT NULL`, and removes the cutover code. Its migration aborts unless the stage is Unlocked.
+- **Release C** drops the old tables and columns, makes only mandatory account references `NOT NULL`, and removes the cutover code. Quotes and Orders keep nullable `vendor_account_id` with foreign key validation for assigned Vendors. The migration aborts unless the stage is Unlocked.
 
 Rolling back from Switch means setting the image tag in the infra repo's `docker-compose.yml` back to release A's version; DOCO-CD deploys it. If other work has been released since, revert PR B on `master` and release that instead.
 
@@ -138,7 +142,7 @@ Before each production step, the same step is rehearsed on a restored copy of pr
 
 1. Rehearse the whole sequence on a restored production copy.
 2. Release A. Run Sync and read Check. Work through the review list until every row is reviewed, and start the groups list. Stay here as long as needed.
-3. Take a database snapshot. Release B. Behind the gate: Sync, Check at 0, click through a few Customers, a Quote, and an Order as Admin, then Switch. Turn intake on.
+3. Take a database snapshot. Stop every release A web, worker, and hybrid container and disable automatic restarts. Verify none remain before starting release B. An old process can still write legacy data or reset the stage on restart. Behind the gate, run Sync, verify Check at 0 and all rows reviewed, then inspect a few Customers, a Quote, and an Order as Admin. Confirm release A is still stopped before pressing Switch. Turn intake on.
 4. Soak. Read Check daily. To go back: redeploy release A.
 5. When the exit criteria are met and the groups list is finished: take a snapshot, then Unlock.
 6. Release C once nothing needs the old tables.
