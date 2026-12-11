@@ -33,7 +33,8 @@
     "seed:email-config": "tsx scripts/seed-email-config.ts",
     "worker": "tsx scripts/worker.ts",
     "worker:dev": "tsx watch scripts/worker.ts",
-    "prepare": "node scripts/prepare-husky.mjs"
+    "prepare": "node scripts/prepare-husky.mjs",
+    "postinstall": "node scripts/patch-remix-router.mjs"
   },
   "lint-staged": {
     "**/*.{ts,tsx}": [
@@ -114,10 +115,13 @@
   "overrides": {
     "rollup": "npm:@rollup/wasm-node",
     "glob": "^10.5.0",
-    "@remix-run/router": "^1.23.3",
+    "@remix-run/router": "1.23.4",
+    "react-router": "6.30.6",
+    "react-router-dom": "6.30.6",
+    "cross-spawn": "^7.1.2",
     "esbuild": "^0.28.1",
     "turbo-stream": "3.0.0",
-    "ws": "^8.21.0",
+    "ws": "^8.23.2",
     "express": {
       "path-to-regexp": "0.1.13"
     },

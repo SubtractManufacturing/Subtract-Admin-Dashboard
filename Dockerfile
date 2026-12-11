@@ -14,6 +14,7 @@ WORKDIR /app
 # Copy package files (prepare script must exist before npm ci runs prepare)
 COPY package*.json ./
 COPY scripts/prepare-husky.mjs ./scripts/prepare-husky.mjs
+COPY scripts/patch-remix-router.mjs ./scripts/patch-remix-router.mjs
 
 # Install all dependencies (including dev dependencies for build)
 RUN npm ci && \
@@ -54,6 +55,7 @@ WORKDIR /app
 # Copy package files (prepare script must exist before npm ci runs prepare)
 COPY package*.json ./
 COPY scripts/prepare-husky.mjs ./scripts/prepare-husky.mjs
+COPY scripts/patch-remix-router.mjs ./scripts/patch-remix-router.mjs
 
 # Install production dependencies only
 RUN npm ci --omit=dev && \
