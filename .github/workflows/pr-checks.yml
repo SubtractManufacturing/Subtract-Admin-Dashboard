@@ -213,11 +213,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+
+      # Trivy reads the lockfile before npm's postinstall patch. Verify the
+      # production install outside the scan tree before using the exception.
+      - name: Verify React Router backport in a production install
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+        run: |
+          install_dir=$(mktemp -d)
+          mkdir "$install_dir/scripts"
+          cp package.json package-lock.json "$install_dir/"
+          cp scripts/{prepare-husky,patch-remix-router}.mjs "$install_dir/scripts/"
+          cd "$install_dir"
+          npm ci --omit=dev --no-audit --no-fund
+          node scripts/patch-remix-router.mjs --check
+
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
           scan-type: 'fs'
           scan-ref: '.'
+          trivyignores: '.trivyignore.yaml'
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true

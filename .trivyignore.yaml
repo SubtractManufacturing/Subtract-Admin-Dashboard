@@ -1,0 +1,12 @@
+vulnerabilities:
+  - id: CVE-2026-139998
+    paths:
+      - package-lock.json
+    purls:
+      - pkg:npm/react-router@6.30.6
+    expired_at: 2027-03-11
+    statement: >-
+      Remix 2 delegates route matching to @remix-run/router 1.23.4.
+      scripts/patch-remix-router.mjs applies the upstream linear scan
+      (6cc6f7a657e5808a510627ac6d9c0456ddeda9f0) at install time.
+      The security job verifies the production bundles before scanning.
