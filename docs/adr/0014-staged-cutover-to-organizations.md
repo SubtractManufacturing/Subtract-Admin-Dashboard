@@ -24,7 +24,7 @@ Everything below exists to keep that rule true or to show that it is true.
 
 | Stage | Release | Staff use | Data | Going back |
 |-------|---------|-----------|------|------------|
-| **Shadow** | A | Today's app, unchanged | New tables and columns are added and filled as a copy. The copy changes no existing row. Admins correct names on the review list and plan merges (see **Review before Switch**). | Nothing to undo |
+| **Shadow** | A | Today's app, unchanged | Sync fills the new tables and account columns on existing Quotes, Orders and Parts. It leaves all pre-existing columns unchanged. Admins correct names on the review list and plan merges (see **Review before Switch**). | Nothing to undo |
 | **Switch** | B | New app on the new tables, limited to what the old app could store | Every save writes the new tables and the old ones in one transaction | Redeploy release A |
 | **Unlock** | B (a button) | New app with Contacts, addresses, and merging enabled | Polymorphic ids are rekeyed to account uuids. Writes to the old tables stop. The approved merge plan is applied. | Restore only. The old tables stay as a snapshot of the moment of Unlock. |
 | **Clean up** | C | Same | Old tables and columns are dropped | n/a |
@@ -38,7 +38,7 @@ The stage is one row in the database. Every change of stage writes an Event log 
 1. **Add** (release A migration). New tables, the nullable `*_account_id` columns, and `quotes.customer_id` drops `NOT NULL`. Schema only; the migration contains no data statements.
 2. **Copy** (Sync, Shadow). Each `customers` or `vendors` row becomes one Organization, one Contact, one account, and up to two addresses. Quotes, Orders, and Parts get the account id beside the old id. Old columns are not touched.
 3. **Double save** (Switch). New and old are written together.
-4. **Rekey** (Unlock). Notes, Event logs, Action Items, and active Customer match reviews move from integer ids to account uuids. This is the first time the cutover changes an existing row in place.
+4. **Rekey** (Unlock). Replace legacy integer references in Notes, Event logs, Action Items and active Customer match reviews with account uuids. Until this step those references retain their integer ids.
 5. **Group** (Unlock). The planned merges approved during review are applied, behind the maintenance gate, so staff first see the grouped Organizations complete.
 6. **Drop** (release C migration).
 
@@ -48,7 +48,7 @@ The mapping from an old row to its new records is defined once, as ADR-0013's ba
 
 - **Sync** (Shadow only) makes the new records equal to what the mapping says for every old row. It inserts missing rows and overwrites copied ones, so it picks up edits, merges, and archives made in the old app. Account uuids are keyed on the legacy id and never change between runs. Sync is disabled in Switch, where it would overwrite the live side.
 - **Check** (any stage before Unlock) reports every place where a Sync would change something: per old row, field by field, plus aliases, files, communications, merge pointers, and the Quote, Order, and Part links. "0 differences" is the precondition for Switch and for Unlock.
-- **The double save** (Switch only) keeps Check at 0 differences after every save. It changes an old column only when the save changed the value that column maps to. `display_name`, `company_name`, and `contact_name` fall back to each other in the mapping, so before changing one of them the double save writes the others explicitly.
+- **The double save** (Switch only) keeps Check at 0 differences after every save. Change only the old columns needed for the requested edit. One exception allows writing a previously implicit name explicitly when an edit would otherwise change an unrelated mapped value. For example, with only `display_name = Alice`, the Organization and Contact both map to Alice. Renaming just the Organization to Bob writes `display_name = Bob` and `contact_name = Alice` together, leaving `company_name` empty so the Organization stays an individual.
 
 | New record | Old home |
 |------------|----------|
@@ -72,11 +72,11 @@ The mapping is mechanical and the old data is not uniform. Some display names re
 
 **Names and types.** About half of the active Customers in production carry only a `display_name` (a company, a person, or both combined) with `company_name` and `contact_name` empty. Left alone, the mapping turns each of them into an individual named after the display name. Release A ships a review list to correct them, so the pass happens in Shadow while staff keep using the old app.
 
-- **One row per old Customer or Vendor,** showing the display name, company, contact, and email beside the Organization name, type, and Contact the mapping gives. The result updates as the reviewer types.
+- **One row per active Customer or Vendor.** The precheck and review list both exclude archived rows. Sync and Check still cover archived records. A restored row returns to the review list and counts toward Switch readiness. The list shows the display name, company, contact and email beside the resulting Organization name, type and Contact. The result updates as the reviewer types.
 - **Flags** mark the rows that look wrong: no company name where the display name or the email domain suggests a business, a display name that combines company and person, a Contact that would be named after the display name, a contact name that repeats the company, no email. [`scripts/sql/organizations-precheck.sql`](../../scripts/sql/organizations-precheck.sql) is the same list as a read-only query, for looking before release A exists.
 - **Suggestions** fill the fields for a flagged row and are never saved without the reviewer: the display name as the company, a combined name split into company and person, a first name read from the email address offered as a hint.
 - **The reviewer edits company, contact, and display name in the row and saves,** or marks the row as right. A field can be cleared. The list filters to flagged or unreviewed rows and shows progress.
-- **A save corrects the old row** through the old app's own update path, with the same Event log, and the copy follows on the next Sync. This is the only way the cutover tooling changes an old row, and each change is one a person made. Staff see the corrected fields in the old app.
+- **A save corrects the old row** through the old app's own update path, with the same Event log, and the copy follows on the next Sync. Only reviewer edits change legacy Customer or Vendor fields through the Shadow tooling. Staff see the corrected fields in the old app.
 - **A reviewed mark** is kept per row and resets when the old row later changes in a way that changes its result.
 
 An override table beside the copy was rejected: it would make old and new disagree on purpose, which is the condition Check exists to rule out. Fixing through the bulk import was rejected as too indirect for this many rows.
@@ -108,7 +108,7 @@ Merges that cannot wait are done in Shadow with the existing merge tool.
 One page for Admin and Dev, present in releases A and B, through `authorize()`. It shows the stage, which tables are live, the last Sync, and the Check result with a link to each differing record. It offers only the actions valid for the stage:
 
 - **Shadow (release A):** Sync, Check, the review list, and the groups list.
-- **Release B while the stage is Shadow:** staff see a maintenance page, RFQ intake is paused, and inbound webhooks answer 503 so the sender retries. Sync, Check, and **Switch** (enabled at 0 differences with every row reviewed).
+- **Release B while the stage is Shadow:** staff see a maintenance page, RFQ intake is paused, and inbound webhooks answer 503. Sync, Check, and **Switch** (enabled at 0 differences with every active row reviewed).
 - **Switch:** Check, repair one old row from its new records, the groups list, and **Unlock** (enabled at 0 differences, with a typed confirmation). Unlock raises the maintenance gate, rekeys, applies the merge plan, reports what was applied and what was held back, and lowers the gate.
 
 Unlock raises the gate and drains in-flight writes. Every release B writer, including workers and webhooks, holds a shared lock on the stage row from its gate and stage check through commit. Raising the gate takes an exclusive lock, waiting for those writers. A waiting writer rechecks the gate and expected stage under lock and rejects a stale save.
@@ -117,7 +117,7 @@ Once the closed gate commits, take a consistent database snapshot. Record its id
 
 Release A records Shadow at startup unless the stage is Unlocked, in which case startup fails. Redeploying release A during Switch therefore returns the system to Shadow. The next start of release B waits behind the gate for a Sync and a Check.
 
-RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be paused by hand at any stage.
+RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be paused by hand at any stage. [WordPress sends the notification only once](../wordpress-rfq-import-contract.md#33-erp-webhook-request) after writing the receipt to S3. Whenever intake resumes, including after rollback or Unlock, run the RFQ receipt scan over `intake/*/meta/receipt.json`. Use the import ledger to deduplicate receipts and verify that each submission during the pause has been accounted for. Investigate failed or missing imports before declaring recovery complete.
 
 ### Releases
 
@@ -138,7 +138,8 @@ Fix the writer and rehearse the repair on a copy of the current database. Review
 ### Tests that hold the rule
 
 - **Mapping:** for generated old rows, Sync then Check gives 0 differences, and a second Sync changes nothing.
-- **Double save:** after every write the new app can make in Switch, Check gives 0 differences and no unrelated old column changed.
+- **Double save:** after each Switch write, Check gives 0 differences. Verify that only the requested fields and any names required to preserve fallback values changed. Include a display-only Organization rename that preserves its Contact and kind.
+- **Intake recovery:** submit an RFQ while gated, miss the one-time notification, then resume intake and scan S3 twice. Verify that the receipt produces exactly one import.
 - **Recovery:** inject the same wrong value into both models, then make valid edits to the same and unrelated fields. Detect the error independently of Check and rehearse a repair that preserves those edits.
 - **Snapshot boundary:** hold a worker save open while Unlock starts. Verify the restored snapshot includes that commit, later writes are refused and a failed snapshot leaves Switch gated without rekeying.
 - **Round trip:** Shadow, Switch with writes, back to Shadow with old-style writes, Sync, Switch again. Check is 0 at each step and account uuids are stable.
@@ -154,7 +155,7 @@ Before each production step, the same step is rehearsed on a restored copy of pr
 
 1. Rehearse the whole sequence on a restored production copy.
 2. Release A. Run Sync and read Check. Work through the review list until every row is reviewed, and start the groups list. Stay here as long as needed.
-3. Pause intake, drain and stop every release A web, worker and hybrid container, and disable automatic restarts. Verify none remain. Take and verify the pre-Switch snapshot while writes are stopped. Start release B behind the gate, run Sync, verify Check at 0 and all rows reviewed, then inspect a few Customers, a Quote and an Order as Admin. Confirm release A is still stopped and audit capture is ready before pressing Switch. Turn intake on.
+3. Pause intake, drain and stop every release A web, worker and hybrid container, and disable automatic restarts. Verify none remain. Take and verify the pre-Switch snapshot while writes are stopped. Start release B behind the gate, run Sync, verify Check at 0 and all active rows reviewed, then inspect a few Customers, a Quote and an Order as Admin. Confirm release A is still stopped and audit capture is ready before pressing Switch. Resume intake, run the S3 receipt scan and reconcile the pause against the import ledger.
 4. During the soak, read Check and reconcile the audit records daily. Investigate suspected corruption using the recovery procedure above before any rollback. For a clean rollback, drain and stop release B before redeploying release A.
 5. Once exit criteria are met and grouping is finished, start Unlock. Close the gate, drain writers, reconcile the final saves, then take and verify the pre-Unlock snapshot. Keep writes blocked until the Unlock transaction commits. A restore of this snapshot starts gated in Switch.
 6. Release C once nothing needs the old tables.
