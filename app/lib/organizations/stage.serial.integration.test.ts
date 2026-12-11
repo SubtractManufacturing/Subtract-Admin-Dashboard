@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../db";
 import { cutoverState, eventLogs } from "../db/schema";
 import { getEnv } from "../env.server";
-import { getRecentEvents } from "../events";
+import { dismissEvent, getEventById, getRecentEvents, restoreEvent } from "../events";
 import { createCutoverFixture } from "~/test/cutover-fixtures";
 import { saveReview } from "./review.server";
 import {
@@ -147,6 +147,21 @@ describe("the stage row", () => {
     expect(all.events.filter(isCutover).length).toBeGreaterThan(0);
     expect(without.events.filter(isCutover)).toEqual([]);
     expect(without.totalCount).toBe(all.totalCount - (await stageEvents()).length - syncEvents(all.events));
+  });
+
+  it("applies the same exclusion to details, dismissal and restoration by id", async () => {
+    await setCutoverStage("switch", { actor: fixture.actor, source: "user" });
+    await backToShadow();
+    const event = await getLastStageChange();
+    if (!event) throw new Error("Missing stage event");
+    const { id } = event;
+    expect(await getEventById(id, CUTOVER_EVENT_ENTITY)).toBeNull();
+    expect(await dismissEvent(id, "staff@example.invalid", CUTOVER_EVENT_ENTITY)).toBeNull();
+    expect(await getEventById(id)).toMatchObject({ isDismissed: false });
+    expect(await dismissEvent(id, "admin@example.invalid")).toMatchObject({ isDismissed: true });
+    expect(await restoreEvent(id, CUTOVER_EVENT_ENTITY)).toBeNull();
+    expect(await getEventById(id)).toMatchObject({ isDismissed: true });
+    expect(await restoreEvent(id)).toMatchObject({ isDismissed: false });
   });
 
   it("lets the review list save in Shadow only", async () => {

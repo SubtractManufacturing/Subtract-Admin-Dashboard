@@ -502,9 +502,9 @@ async function scenarios(browser, ids) {
   begin("4. A reviewed mark follows the old row");
   await saveRow(page, "customer", ids.marks);
   await goto(page, `/customers/${ids.marks}`);
-  // The Contact card is used for the unrelated edit: on master, saving the
-  // Company Information card clears the contact name (it does not post it),
-  // which changes the result and correctly resets the mark.
+  await editCard(page, "Company Information", 'form[data-editing="info"]', { paymentTerms: "Net 15" });
+  const companyEdit = await customerRow(ids.marks);
+  equal("editing terms preserves the reviewed contact", [companyEdit.payment_terms, companyEdit.contact_name], ["Net 15", "Casey Lund"]);
   await editCard(page, "Contact Information", 'form[data-editing="contact"]', {
     title: "Purchasing Lead",
     email: "casey.lund@marked-row.example",

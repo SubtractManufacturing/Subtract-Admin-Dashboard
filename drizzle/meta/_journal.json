@@ -169,6 +169,13 @@
       "when": 1792711910259,
       "tag": "0023_useful_silver_surfer",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797027483000,
+      "tag": "0024_organizations_shadow",
+      "breakpoints": true
     }
   ]
 }

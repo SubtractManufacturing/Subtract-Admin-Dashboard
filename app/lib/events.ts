@@ -46,7 +46,13 @@ export async function createEvent(
   return event;
 }
 
-export async function dismissEvent(eventId: string, dismissedBy: string): Promise<EventLog | null> {
+function visibleEntity(exclude?: EventFilters["excludeEntity"]) {
+  return exclude
+    ? not(and(eq(eventLogs.entityType, exclude.entityType), eq(eventLogs.entityId, exclude.entityId))!)
+    : undefined;
+}
+
+export async function dismissEvent(eventId: string, dismissedBy: string, exclude?: EventFilters["excludeEntity"]): Promise<EventLog | null> {
   const result = await db
     .update(eventLogs)
     .set({
@@ -54,13 +60,13 @@ export async function dismissEvent(eventId: string, dismissedBy: string): Promis
       dismissedAt: new Date(),
       dismissedBy,
     })
-    .where(eq(eventLogs.id, eventId))
+    .where(and(eq(eventLogs.id, eventId), visibleEntity(exclude)))
     .returning();
 
   return result[0] || null;
 }
 
-export async function restoreEvent(eventId: string): Promise<EventLog | null> {
+export async function restoreEvent(eventId: string, exclude?: EventFilters["excludeEntity"]): Promise<EventLog | null> {
   const result = await db
     .update(eventLogs)
     .set({
@@ -68,7 +74,7 @@ export async function restoreEvent(eventId: string): Promise<EventLog | null> {
       dismissedAt: null,
       dismissedBy: null,
     })
-    .where(eq(eventLogs.id, eventId))
+    .where(and(eq(eventLogs.id, eventId), visibleEntity(exclude)))
     .returning();
 
   return result[0] || null;
@@ -138,14 +144,7 @@ export async function getRecentEvents(filters: EventFilters = {}): Promise<{
   }
 
   if (filters.excludeEntity) {
-    conditions.push(
-      not(
-        and(
-          eq(eventLogs.entityType, filters.excludeEntity.entityType),
-          eq(eventLogs.entityId, filters.excludeEntity.entityId),
-        )!,
-      ),
-    );
+    conditions.push(visibleEntity(filters.excludeEntity)!);
   }
 
   if (filters.eventCategory) {
@@ -203,11 +202,11 @@ export async function getRecentEvents(filters: EventFilters = {}): Promise<{
   return { events, totalCount };
 }
 
-export async function getEventById(id: string): Promise<EventLog | null> {
+export async function getEventById(id: string, exclude?: EventFilters["excludeEntity"]): Promise<EventLog | null> {
   const [event] = await db
     .select()
     .from(eventLogs)
-    .where(eq(eventLogs.id, id))
+    .where(and(eq(eventLogs.id, id), visibleEntity(exclude)))
     .limit(1);
 
   return event || null;

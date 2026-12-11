@@ -27,7 +27,7 @@ export function databaseUrl() {
   const raw = process.env.E2E_DATABASE_URL;
   if (!raw) throw new Error("Set E2E_DATABASE_URL to a throwaway local Postgres database.");
   const url = new URL(raw);
-  if (!LOCAL_HOSTS.has(url.hostname)) {
+  if (!["postgres:", "postgresql:"].includes(url.protocol) || url.search || !LOCAL_HOSTS.has(url.hostname)) {
     throw new Error(`E2E_DATABASE_URL points at ${url.hostname}; only a local throwaway database is allowed.`);
   }
   if (existsSync(path.join(ROOT, ".env"))) {
@@ -43,10 +43,18 @@ export function connect(url) {
 
 /** Empties every table. Only ever called on the throwaway database. */
 export async function resetDatabase(sql) {
-  const tables = await sql`select tablename from pg_tables where schemaname = 'public'`;
-  if (tables.length === 0) throw new Error("The database has no tables; run db:push against it first.");
-  const names = tables.map((row) => `"public"."${row.tablename}"`).join(", ");
-  await sql.unsafe(`truncate ${names} restart identity cascade`);
+  await sql.begin(async (tx) => {
+    const [db] = await tx`
+      select current_database() as name, shobj_description(oid, 'pg_database') as marker
+      from pg_database where datname = current_database()
+    `;
+    if (db?.name !== "cutover_e2e" || db.marker !== "disposable:cutover-e2e") {
+      throw new Error("Refusing reset. Use the marked disposable cutover_e2e database from the README.");
+    }
+    const tables = await tx`select format('%I.%I', schemaname, tablename) as name from pg_tables where schemaname = 'public'`;
+    if (!tables.length) throw new Error("The database has no tables. Apply the schema first.");
+    await tx.unsafe(`truncate ${tables.map((row) => row.name).join(", ")} restart identity cascade`);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +135,7 @@ function appEnv(url) {
   return {
     ...env,
     NODE_ENV: "production",
+    HOST: "127.0.0.1",
     PORT: String(WEB_PORT),
     DATABASE_URL: url,
     SUPABASE_URL: AUTH_URL,
@@ -153,7 +162,10 @@ function runNode(args, url, { wait }) {
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));
   child.stderr.on("data", (chunk) => (output += chunk));
-  const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+  const exited = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
   return wait ? exited.then((code) => ({ code, output })) : { child, exited, output: () => output };
 }
 
@@ -170,16 +182,25 @@ export async function startApp(url) {
     throw new Error("build/server/index.js is missing; run `npm run build` first.");
   }
   const app = runNode(["node_modules/@remix-run/serve/dist/cli.js", "build/server/index.js"], url, { wait: false });
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    try {
-      const response = await fetch(`${BASE}/health`);
-      if (response.ok) return app;
-    } catch {
-      // not listening yet
+  try {
+    // remix-serve prints this line only from its listen callback. A different
+    // dashboard already on the port must never receive our test requests.
+    const listening = `[remix-serve] http://localhost:${WEB_PORT} (${BASE})`;
+    const deadline = Date.now() + 60_000;
+    while (!app.output().includes(listening)) {
+      if (Date.now() >= deadline || app.child.exitCode !== null || app.child.signalCode) {
+        throw new Error(`The app did not bind:\n${app.output()}`);
+      }
+      await Promise.race([app.exited, new Promise((resolve) => setTimeout(resolve, 100))]);
     }
-    if (Date.now() > deadline) throw new Error(`The app did not start:\n${app.output()}`);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    const response = await fetch(`${BASE}/health`, { redirect: "error", signal: AbortSignal.timeout(5000) });
+    if (!response.ok || app.child.exitCode !== null || app.child.signalCode) {
+      throw new Error(`App health check failed:\n${app.output()}`);
+    }
+    return app;
+  } catch (error) {
+    app.child.kill();
+    throw error;
   }
 }
 

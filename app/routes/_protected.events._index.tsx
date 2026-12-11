@@ -100,7 +100,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { user, userDetails } = await requireAuth(request);
+  const { user, userDetails, actor } = await requireAuth(request);
+  if (!(await canUserAccessEvents(userDetails?.role))) {
+    throw new Response("Access Denied", { status: 403 });
+  }
+  const exclude = authorize(actor, "cutover.view").allowed ? undefined : CUTOVER_EVENT_ENTITY;
   const formData = await request.formData();
   const intent = formData.get("intent");
 
@@ -108,11 +112,15 @@ export async function action({ request }: ActionFunctionArgs) {
     switch (intent) {
       case "viewDetails": {
         const eventId = formData.get("eventId") as string;
-        const event = await getEventById(eventId);
+        const event = await getEventById(eventId, exclude);
         return json({ event });
       }
 
       case "manualEvent": {
+        if (formData.get("entityType") === CUTOVER_EVENT_ENTITY.entityType &&
+            formData.get("entityId") === CUTOVER_EVENT_ENTITY.entityId) {
+          return json({ error: "Reserved event entity" }, { status: 403 });
+        }
         const eventData = {
           entityType: formData.get("entityType") as string,
           entityId: formData.get("entityId") as string,
@@ -140,7 +148,7 @@ export async function action({ request }: ActionFunctionArgs) {
           return json({ error: "Missing event ID" }, { status: 400 });
         }
 
-        const result = await dismissEvent(eventId, userDetails?.email);
+        const result = await dismissEvent(eventId, userDetails?.email, exclude);
         if (!result) {
           return json({ error: "Event not found" }, { status: 404 });
         }
@@ -154,7 +162,7 @@ export async function action({ request }: ActionFunctionArgs) {
           return json({ error: "Missing event ID" }, { status: 400 });
         }
 
-        const result = await restoreEvent(eventId);
+        const result = await restoreEvent(eventId, exclude);
         if (!result) {
           return json({ error: "Event not found" }, { status: 404 });
         }

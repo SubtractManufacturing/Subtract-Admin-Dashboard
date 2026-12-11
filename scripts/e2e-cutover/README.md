@@ -4,7 +4,7 @@ A scripted Puppeteer run of the cutover status page and review list
 (ADR-0014) against the production build. It is not part of `npm test` or CI;
 run it by hand before a release that touches the cutover.
 
-It **empties the database it is given**, so it accepts only a Postgres on
+It **empties the marked disposable database** named `cutover_e2e` on
 `127.0.0.1` or `localhost`, and refuses to start when the repository has a
 `.env`. The app server runs behind `guard.mjs`, which blocks every network
 connection that is not local. Sign-in is a small fake Supabase auth server in
@@ -15,7 +15,8 @@ the runner. All names and emails are made up.
 MSYS_NO_PATHCONV=1 docker run -d --name cutover-e2e-pg -e POSTGRES_PASSWORD=e2e -p 127.0.0.1:15471:5432 \
   postgres:16 -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
   -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
-docker exec cutover-e2e-pg psql -U postgres -c "create database cutover_e2e"
+docker exec cutover-e2e-pg psql -U postgres -c "create database cutover_e2e" &&
+  docker exec cutover-e2e-pg psql -U postgres -c "comment on database cutover_e2e is 'disposable:cutover-e2e'"
 export E2E_DATABASE_URL=postgres://postgres:e2e@127.0.0.1:15471/cutover_e2e
 
 # 2. The schema and the build.
