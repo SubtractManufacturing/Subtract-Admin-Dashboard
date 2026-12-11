@@ -16,7 +16,7 @@ That is not safe enough. The cutover has to let the business keep operating, sto
 
 ### The rule
 
-**Until Unlock is pressed, the old tables are complete and current.** The previous release can be put back at any moment and nothing staff entered is missing.
+**Until Unlock commits, the old tables must stay complete and current.** A clean rollback preserves everything staff entered. If a write may have corrupted both copies, follow the recovery procedure before reopening to staff.
 
 Everything below exists to keep that rule true or to show that it is true.
 
@@ -111,7 +111,9 @@ One page for Admin and Dev, present in releases A and B, through `authorize()`. 
 - **Release B while the stage is Shadow:** staff see a maintenance page, RFQ intake is paused, and inbound webhooks answer 503 so the sender retries. Sync, Check, and **Switch** (enabled at 0 differences with every row reviewed).
 - **Switch:** Check, repair one old row from its new records, the groups list, and **Unlock** (enabled at 0 differences, with a typed confirmation). Unlock raises the maintenance gate, rekeys, applies the merge plan, reports what was applied and what was held back, and lowers the gate.
 
-Before rekeying, Unlock raises the gate and drains in-flight writes. Every release B writer, including workers and webhooks, holds a shared lock on the stage row from its gate and stage check through commit. Raising the gate takes an exclusive lock, waiting for those writers. A waiting writer rechecks the gate and expected stage under lock and rejects a stale save. With the gate committed, Unlock locks the row again, verifies Switch and zero differences, then rekeys and applies the plan. Commit Unlocked and reopen the gate together. On failure keep the gate closed for recovery.
+Unlock raises the gate and drains in-flight writes. Every release B writer, including workers and webhooks, holds a shared lock on the stage row from its gate and stage check through commit. Raising the gate takes an exclusive lock, waiting for those writers. A waiting writer rechecks the gate and expected stage under lock and rejects a stale save.
+
+Once the closed gate commits, take a consistent database snapshot. Record its identifier and verify completion before allowing rekeying. Keep the gate closed throughout. In one transaction, lock the stage row again, verify Switch, the closed gate and zero differences, rekey, apply the plan, set Unlocked and reopen the gate. A failed snapshot or transaction leaves the gate closed and the stage at Switch. If writes resume before a retry, discard the snapshot for cutover purposes and repeat the drain and snapshot.
 
 Release A records Shadow at startup unless the stage is Unlocked, in which case startup fails. Redeploying release A during Switch therefore returns the system to Shadow. The next start of release B waits behind the gate for a Sync and a Check.
 
@@ -119,16 +121,26 @@ RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be pau
 
 ### Releases
 
-- **Release A** is built off `master` in two PRs, and no existing code path changes in either. Part 1 is the schema, Sync, Check, the stage row, the status page, and the review list. Part 2 is the groups list. Part 1 ships first so the names pass can start. The last release A version is the one a rollback returns to, so it must be published as its own release.
+- **Release A** keeps staff on the old tables. Part 1 is the schema, Sync, Check, the stage row, the status page, and the review list. Part 2 is the groups list and any storage needed for the restricted Switch audit records. Part 1 ships first so the names pass can start. The last release A version is the one a rollback returns to, so it must be published as its own release.
 - **Release B** is PR #202 rebased on A, plus the double save, the locks, the legacy-id translation, the gate, Switch, and Unlock. It ships no migration, so release A's image runs against the same schema.
 - **Release C** drops the old tables and columns, makes only mandatory account references `NOT NULL`, and removes the cutover code. Quotes and Orders keep nullable `vendor_account_id` with foreign key validation for assigned Vendors. The migration aborts unless the stage is Unlocked.
 
 Rolling back from Switch means setting the image tag in the infra repo's `docker-compose.yml` back to release A's version; DOCO-CD deploys it. If other work has been released since, revert PR B on `master` and release that instead.
 
+### Recovering from an incorrect double save
+
+Check proves that both models agree. They can agree on a wrong value. During Switch, record each double save in the same transaction using a restricted audit record. Capture the actor or source, operation, affected ids, intended field changes before mapping, and actual before and after values for changed fields on both sides. Preserve the order of changes per record. Keep these details out of the staff Events feed. Reconcile actual changes against the original requests daily and before Unlock, including fields the request left untouched.
+
+If a discrepancy is reported, close the gate, drain writers and preserve the current database and audit history. Restore the pre-Switch snapshot **in isolation**. Reconstruct affected records there from the ordered requests, correcting the faulty mapping and retaining subsequent valid edits, including later changes to the same field. Confirm ambiguous values with the record owner. Keep the gate closed if the evidence is incomplete.
+
+Fix the writer and rehearse the repair on a copy of the current database. Review the field-level diff, then apply only approved corrections to both live models in one audited transaction. Abort if any affected value changed since review. Verify the corrected values against the source requests, confirm later valid edits survived and run Check before reopening or rolling back. A release A redeploy alone preserves any corruption already written to the old tables.
+
 ### Tests that hold the rule
 
 - **Mapping:** for generated old rows, Sync then Check gives 0 differences, and a second Sync changes nothing.
 - **Double save:** after every write the new app can make in Switch, Check gives 0 differences and no unrelated old column changed.
+- **Recovery:** inject the same wrong value into both models, then make valid edits to the same and unrelated fields. Detect the error independently of Check and rehearse a repair that preserves those edits.
+- **Snapshot boundary:** hold a worker save open while Unlock starts. Verify the restored snapshot includes that commit, later writes are refused and a failed snapshot leaves Switch gated without rekeying.
 - **Round trip:** Shadow, Switch with writes, back to Shadow with old-style writes, Sync, Switch again. Check is 0 at each step and account uuids are stable.
 - **The old app really works:** release A's integration suite runs against a database that has been through Switch-stage writes.
 - **Locks:** every locked action is refused on the server in Switch.
@@ -142,9 +154,9 @@ Before each production step, the same step is rehearsed on a restored copy of pr
 
 1. Rehearse the whole sequence on a restored production copy.
 2. Release A. Run Sync and read Check. Work through the review list until every row is reviewed, and start the groups list. Stay here as long as needed.
-3. Take a database snapshot. Stop every release A web, worker, and hybrid container and disable automatic restarts. Verify none remain before starting release B. An old process can still write legacy data or reset the stage on restart. Behind the gate, run Sync, verify Check at 0 and all rows reviewed, then inspect a few Customers, a Quote, and an Order as Admin. Confirm release A is still stopped before pressing Switch. Turn intake on.
-4. Soak. Read Check daily. To go back: redeploy release A.
-5. When the exit criteria are met and the groups list is finished: take a snapshot, then Unlock.
+3. Pause intake, drain and stop every release A web, worker and hybrid container, and disable automatic restarts. Verify none remain. Take and verify the pre-Switch snapshot while writes are stopped. Start release B behind the gate, run Sync, verify Check at 0 and all rows reviewed, then inspect a few Customers, a Quote and an Order as Admin. Confirm release A is still stopped and audit capture is ready before pressing Switch. Turn intake on.
+4. During the soak, read Check and reconcile the audit records daily. Investigate suspected corruption using the recovery procedure above before any rollback. For a clean rollback, drain and stop release B before redeploying release A.
+5. Once exit criteria are met and grouping is finished, start Unlock. Close the gate, drain writers, reconcile the final saves, then take and verify the pre-Unlock snapshot. Keep writes blocked until the Unlock transaction commits. A restore of this snapshot starts gated in Switch.
 6. Release C once nothing needs the old tables.
 
 ## Consequences
@@ -157,7 +169,7 @@ Before each production step, the same step is rehearsed on a restored copy of pr
 - Staff cannot merge or use the new Contact and address features during Switch.
 - Each move into Switch needs a maintenance window of a few minutes.
 - The double save, the locks, the id translation, and the status page are temporary code, removed in release C.
-- A bug in the double save could write a wrong value to an old row. Check, the write-path test, and the snapshot before Switch are the defences.
+- A double save can corrupt both models identically. Recovery depends on the pre-Switch snapshot and an independent record of the intended changes.
 - ADR-0013's reconciliation page is replaced by Check. Its distinction between mismatches and changes made after cutover is no longer needed, because old and new stay equal until Unlock.
 
 ## Open questions
