@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { eventLogs, type EventLog as EventLogSchema, type NewEventLog } from "./db/schema";
-import { eq, and, desc, gte, lte, or, like, sql } from "drizzle-orm";
+import { eq, and, desc, gte, lte, not, or, like, sql } from "drizzle-orm";
 
 export type EventLog = EventLogSchema;
 
@@ -29,6 +29,8 @@ export interface EventFilters {
   offset?: number;
   sortOrder?: "asc" | "desc";
   dismissedOnly?: boolean;
+  /** Leave out every event of one entity. */
+  excludeEntity?: { entityType: string; entityId: string };
 }
 
 export async function createEvent(
@@ -44,7 +46,13 @@ export async function createEvent(
   return event;
 }
 
-export async function dismissEvent(eventId: string, dismissedBy: string): Promise<EventLog | null> {
+function visibleEntity(exclude?: EventFilters["excludeEntity"]) {
+  return exclude
+    ? not(and(eq(eventLogs.entityType, exclude.entityType), eq(eventLogs.entityId, exclude.entityId))!)
+    : undefined;
+}
+
+export async function dismissEvent(eventId: string, dismissedBy: string, exclude?: EventFilters["excludeEntity"]): Promise<EventLog | null> {
   const result = await db
     .update(eventLogs)
     .set({
@@ -52,13 +60,13 @@ export async function dismissEvent(eventId: string, dismissedBy: string): Promis
       dismissedAt: new Date(),
       dismissedBy,
     })
-    .where(eq(eventLogs.id, eventId))
+    .where(and(eq(eventLogs.id, eventId), visibleEntity(exclude)))
     .returning();
 
   return result[0] || null;
 }
 
-export async function restoreEvent(eventId: string): Promise<EventLog | null> {
+export async function restoreEvent(eventId: string, exclude?: EventFilters["excludeEntity"]): Promise<EventLog | null> {
   const result = await db
     .update(eventLogs)
     .set({
@@ -66,7 +74,7 @@ export async function restoreEvent(eventId: string): Promise<EventLog | null> {
       dismissedAt: null,
       dismissedBy: null,
     })
-    .where(eq(eventLogs.id, eventId))
+    .where(and(eq(eventLogs.id, eventId), visibleEntity(exclude)))
     .returning();
 
   return result[0] || null;
@@ -135,6 +143,10 @@ export async function getRecentEvents(filters: EventFilters = {}): Promise<{
     conditions.push(eq(eventLogs.entityId, filters.entityId));
   }
 
+  if (filters.excludeEntity) {
+    conditions.push(visibleEntity(filters.excludeEntity)!);
+  }
+
   if (filters.eventCategory) {
     conditions.push(eq(eventLogs.eventCategory, filters.eventCategory as "status" | "document" | "financial" | "communication" | "system" | "quality" | "manufacturing"));
   }
@@ -190,11 +202,11 @@ export async function getRecentEvents(filters: EventFilters = {}): Promise<{
   return { events, totalCount };
 }
 
-export async function getEventById(id: string): Promise<EventLog | null> {
+export async function getEventById(id: string, exclude?: EventFilters["excludeEntity"]): Promise<EventLog | null> {
   const [event] = await db
     .select()
     .from(eventLogs)
-    .where(eq(eventLogs.id, id))
+    .where(and(eq(eventLogs.id, id), visibleEntity(exclude)))
     .limit(1);
 
   return event || null;
