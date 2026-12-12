@@ -108,7 +108,7 @@ Merges that cannot wait are done in Shadow with the existing merge tool.
 One page for Admin and Dev, present in releases A and B, through `authorize()`. It shows the stage, which tables are live, the last Sync, and the Check result with a link to each differing record. It offers only the actions valid for the stage:
 
 - **Shadow (release A):** Sync, Check, the review list, and the groups list.
-- **Release B while the stage is Shadow:** staff see a maintenance page, RFQ intake is paused, and inbound webhooks answer 503. Sync, Check, and **Switch** (enabled at 0 differences with every active row reviewed).
+- **Release B while the stage is Shadow:** staff see a maintenance page, RFQ intake is paused, and inbound webhooks answer 503. Admin and Dev retain access to the review list, Sync and Check behind the gate. They can correct or mark late arrivals through the same Shadow review actions. Keep ordinary writes blocked. Switch rechecks that all active rows are reviewed and Check reports zero differences under the stage lock before changing stage.
 - **Switch:** Check, repair one old row from its new records, the groups list, and **Unlock** (enabled at 0 differences, with a typed confirmation). Unlock raises the maintenance gate, rekeys, applies the merge plan, reports what was applied and what was held back, and lowers the gate.
 
 Unlock raises the gate and drains in-flight writes. Every release B writer, including workers and webhooks, holds a shared lock on the stage row from its gate and stage check through commit. Raising the gate takes an exclusive lock, waiting for those writers. A waiting writer rechecks the gate and expected stage under lock and rejects a stale save.
@@ -140,6 +140,8 @@ Fix the writer and rehearse the repair on a copy of the current database. Review
 - **Mapping:** for generated old rows, Sync then Check gives 0 differences, and a second Sync changes nothing.
 - **Double save:** after each Switch write, Check gives 0 differences. Verify that only the requested fields and any names required to preserve fallback values changed. Include a display-only Organization rename that preserves its Contact and kind.
 - **Intake recovery:** submit an RFQ while gated, miss the one-time notification, then resume intake and scan S3 twice. Verify that the receipt produces exactly one import.
+- **Final review:** create a Customer after the names pass and before shutdown. Verify Switch refuses the unreviewed row. With the gate closed, have an Admin correct and review it, rerun Sync and Check, then verify Switch succeeds.
+- **Account survival:** merge a customer-only Organization into a vendor-only one and verify both account UUIDs remain active and references still resolve. Repeat with two customer accounts and verify only the folded account is archived.
 - **Recovery:** inject the same wrong value into both models, then make valid edits to the same and unrelated fields. Detect the error independently of Check and rehearse a repair that preserves those edits.
 - **Snapshot boundary:** hold a worker save open while Unlock starts. Verify the restored snapshot includes that commit, later writes are refused and a failed snapshot leaves Switch gated without rekeying.
 - **Round trip:** Shadow, Switch with writes, back to Shadow with old-style writes, Sync, Switch again. Check is 0 at each step and account uuids are stable.
@@ -155,7 +157,9 @@ Before each production step, the same step is rehearsed on a restored copy of pr
 
 1. Rehearse the whole sequence on a restored production copy.
 2. Release A. Run Sync and read Check. Work through the review list until every row is reviewed, and start the groups list. Stay here as long as needed.
-3. Pause intake, drain and stop every release A web, worker and hybrid container, and disable automatic restarts. Verify none remain. Take and verify the pre-Switch snapshot while writes are stopped. Start release B behind the gate, run Sync, verify Check at 0 and all active rows reviewed, then inspect a few Customers, a Quote and an Order as Admin. Confirm release A is still stopped and audit capture is ready before pressing Switch. Resume intake, run the S3 receipt scan and reconcile the pause against the import ledger.
+3. Pause intake, drain and stop every release A web, worker and hybrid container, and disable automatic restarts. Verify none remain. Take and verify the pre-Switch snapshot while writes are stopped.
+   - Start release B behind the gate. Open the review list as Admin or Dev and finish any new or changed rows. Run Sync and Check after the last edit. Confirm zero differences and no unreviewed active rows.
+   - Inspect a few Customers, a Quote and an Order as Admin. Confirm release A is still stopped and audit capture is ready before pressing Switch. Resume intake, run the S3 receipt scan and reconcile the pause against the import ledger.
 4. During the soak, read Check and reconcile the audit records daily. Investigate suspected corruption using the recovery procedure above before any rollback. For a clean rollback, drain and stop release B before redeploying release A.
 5. Once exit criteria are met and grouping is finished, start Unlock. Close the gate, drain writers, reconcile the final saves, then take and verify the pre-Unlock snapshot. Keep writes blocked until the Unlock transaction commits. A restore of this snapshot starts gated in Switch.
 6. Release C once nothing needs the old tables.
