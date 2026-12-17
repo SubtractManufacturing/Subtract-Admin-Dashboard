@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "../db";
 import { cutoverState, eventLogs } from "../db/schema";
@@ -62,16 +62,24 @@ function startupStep(overrides: Record<string, string>) {
   });
 }
 
+let enteredShadow = false;
 beforeAll(async () => {
   if (!getEnv("DATABASE_URL")) {
     throw new Error("DATABASE_URL is not set; point it at a disposable database.");
   }
+  await recordShadowStage();
+  enteredShadow = true;
   await fixture.seedUser();
 });
 
 const backToShadow = () => setCutoverStage("shadow", { actor: fixture.actor, source: "user" });
 
+beforeEach(async () => {
+  await backToShadow();
+});
+
 afterAll(async () => {
+  if (!enteredShadow) return;
   await backToShadow();
   await fixture.cleanup();
 });
@@ -228,8 +236,8 @@ describe("the startup step", () => {
   it("refuses at once when the stage is Unlocked, and leaves it Unlocked", async () => {
     await setCutoverStage("unlocked", { actor: fixture.actor, source: "user" });
     const started = Date.now();
-    // The default wait budget (two minutes) must not apply here.
-    const failure = await startupStep({}).then(
+    // Prove immediate refusal even when the parent process disables retries.
+    const failure = await startupStep({ CUTOVER_STARTUP_WAIT_MS: "120000" }).then(
       () => null,
       (error: { code?: number; stderr?: string }) => error,
     );

@@ -75,8 +75,9 @@ export class SyncError extends Error {
   constructor(
     readonly code: SyncErrorCode,
     message: string,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, { cause });
     this.name = "SyncError";
   }
 }
@@ -392,6 +393,7 @@ async function applyChanges(tx: Tx, changeSet: ChangeSet): Promise<void> {
   }
 
   // 11. Copies of old rows that no longer exist. Last, so nothing points at them.
+  const removedContacts: string[] = [];
   for (const op of of("deleteCopy")) {
     const id = op.organizationId;
     await tx.delete(organizationAttachments).where(eq(organizationAttachments.organizationId, id));
@@ -414,13 +416,14 @@ async function applyChanges(tx: Tx, changeSet: ChangeSet): Promise<void> {
         .limit(1);
       if (elsewhere) continue;
       await tx.delete(contactEmailAliases).where(eq(contactEmailAliases.contactId, contactId));
-      await tx
-        .update(contacts)
-        .set({ mergedIntoContactId: null })
-        .where(eq(contacts.mergedIntoContactId, contactId));
-      await tx.delete(contacts).where(eq(contacts.id, contactId));
+      removedContacts.push(contactId);
     }
     await tx.delete(organizations).where(eq(organizations.id, id));
+  }
+  // Delete together so pointers between disappearing Contacts (even cycles)
+  // do not depend on deletion order. Never rewrite a surviving Contact here.
+  if (removedContacts.length) {
+    await tx.delete(contacts).where(sql`${contacts.id} = ANY(${sql.param(removedContacts)}::uuid[])`);
   }
 }
 
@@ -550,6 +553,7 @@ export async function runSync(actor: SyncActor): Promise<SyncResult> {
       throw new SyncError(
         "data_changed",
         "Someone was changing a record Sync needed. Nothing was changed; run Sync again.",
+        error,
       );
     }
     if (code && CONSTRAINT_CODES.has(code)) {

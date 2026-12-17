@@ -908,6 +908,17 @@ export function computeChanges(snapshot: Snapshot): ChangeSet {
       blockedOrphans.set(org.id, "a Quote, Order or Part that Sync cannot repoint yet still uses its account");
     }
   }
+  const clearedContacts = new Set<string>();
+  for (const { op } of changes) {
+    if (op?.kind === "update" && op.table === "contacts" && op.set.mergedIntoContactId === null) {
+      clearedContacts.add(op.id);
+    }
+  }
+  const removing = (id: string) => orphanOrganizations.has(id) && !blockedOrphans.has(id);
+  const removingContact = (id: string) => {
+    const links = linksByContact.get(id);
+    return links?.length && links.every((link) => removing(link.organizationId));
+  };
   // A merge pointer at an orphan must be one this pass moves, or belong to
   // another copy that is removed too.
   for (let settled = false; !settled; ) {
@@ -918,6 +929,16 @@ export function computeChanges(snapshot: Snapshot): ChangeSet {
       if (repointed.has(org.id)) continue;
       if (orphanOrganizations.has(org.id) && !blockedOrphans.has(org.id)) continue;
       blockedOrphans.set(target, `Organization ${org.id} is marked as merged into it`);
+      settled = false;
+    }
+    for (const contact of snapshot.contacts) {
+      const target = contact.mergedIntoContactId;
+      if (!target || clearedContacts.has(contact.id) || removingContact(contact.id) || !removingContact(target)) continue;
+      // Keep the target attached. Holding one copy can also keep its outgoing
+      // pointers alive, so re-evaluate both kinds of dependency together.
+      for (const link of linksByContact.get(target) ?? []) {
+        blockedOrphans.set(link.organizationId, `Contact ${contact.id} is merged into Contact ${target}`);
+      }
       settled = false;
     }
   }

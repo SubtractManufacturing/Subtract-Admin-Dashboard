@@ -126,8 +126,7 @@ function ReviewRowForm({
 }) {
   const key = rowKey(row);
   const fetcher = useFetcher<typeof action>();
-  // True between this row's own save and the reload that follows it.
-  const savedByThisRow = useRef(false);
+  const submitted = useRef<FormValues | null>(null);
   const [values, setValues] = useState<FormValues>(() => valuesOf(row));
   const [replaced, setReplaced] = useState(false);
   const latest = useRef(values);
@@ -136,11 +135,13 @@ function ReviewRowForm({
   // The old row changed underneath (a save here, or someone in the app):
   // show what is stored now, and say so if that replaced something typed.
   useEffect(() => {
+    // A successful submission reconciles fields individually below, including
+    // normalized saves where the loader returns exactly the previous names.
+    if (submitted.current && fetcher.data?.ok) return;
     const now = valuesOf(row);
     const typed = latest.current;
     const differs = (Object.keys(now) as Array<keyof FormValues>).some((field) => typed[field] !== now[field]);
-    setReplaced(differs && !savedByThisRow.current);
-    savedByThisRow.current = false;
+    setReplaced(differs);
     setValues(now);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row.displayName, row.companyName, row.contactName]);
@@ -162,13 +163,23 @@ function ReviewRowForm({
 
   const busy = fetcher.state !== "idle";
   const handled = useRef<unknown>(null);
-  const lastIntent = useRef<"save" | "clear" | null>(null);
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data || handled.current === fetcher.data) return;
     handled.current = fetcher.data;
-    savedByThisRow.current = false;
-    if (fetcher.data.ok && lastIntent.current === "save") onReviewed(key);
-  }, [fetcher.state, fetcher.data, key, onReviewed]);
+    const sent = submitted.current;
+    submitted.current = null;
+    if (!fetcher.data.ok || !sent) return;
+    const next = valuesOf(row);
+    let edited = false;
+    for (const field of Object.keys(next) as Array<keyof FormValues>) {
+      if (latest.current[field] !== sent[field]) {
+        next[field] = latest.current[field];
+        edited = true;
+      }
+    }
+    setValues(next);
+    if (!edited) onReviewed(key);
+  }, [fetcher.state, fetcher.data, key, onReviewed, row]);
 
   const set = (field: keyof FormValues, value: string) => {
     setReplaced(false);
@@ -183,8 +194,7 @@ function ReviewRowForm({
 
   const save = () => {
     onTouched(key);
-    lastIntent.current = "save";
-    savedByThisRow.current = true;
+    submitted.current = values;
     setReplaced(false);
     const changes: Partial<FormValues> = {};
     for (const field of dirty) changes[field] = values[field];
@@ -205,7 +215,6 @@ function ReviewRowForm({
   };
   const clear = () => {
     onTouched(key);
-    lastIntent.current = "clear";
     fetcher.submit({ intent: "clear", revision: row.revision ?? "", type: row.type, id: String(row.id) }, { method: "post" });
   };
 

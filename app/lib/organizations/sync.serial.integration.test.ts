@@ -135,15 +135,18 @@ async function copyIds() {
   return ids;
 }
 
+let enteredShadow = false;
 beforeAll(async () => {
   if (!getEnv("DATABASE_URL")) {
     throw new Error("DATABASE_URL is not set; point it at a disposable database.");
   }
-  await fixture.seedUser();
   await recordShadowStage();
+  enteredShadow = true;
+  await fixture.seedUser();
 });
 
 afterAll(async () => {
+  if (!enteredShadow) return;
   await setCutoverStage("shadow", { actor: null, source: "release_start" });
   await fixture.cleanup();
 });
@@ -645,12 +648,13 @@ describe("what Sync refuses", () => {
     // Someone's save is in flight on one of the two Quotes Sync has to repoint.
     await db.transaction(async (tx) => {
       await tx.update(quotes).set({ rejectionReason: "held" }).where(eq(quotes.id, other.id));
-      const started = Date.now();
       const error = await runSync(actor).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(SyncError);
       expect(error).toMatchObject({ code: "data_changed" });
-      // NOWAIT, not the 800 ms lock timeout and not a deadlock.
-      expect(Date.now() - started).toBeLessThan(700);
+      // Verify the failed statement itself, independent of runner speed.
+      expect(error).toMatchObject({
+        cause: { query: expect.stringMatching(/for no key update nowait/i), cause: { code: "55P03" } },
+      });
       tx.rollback();
     }).catch((error: unknown) => {
       if (!(error instanceof Error) || !/rollback/i.test(error.message)) throw error;
@@ -706,6 +710,46 @@ describe("what Sync refuses", () => {
     expect(quoteRow.customerAccountId).toBe(heirCopy.account.id);
     expect(await db.select().from(accounts).where(eq(accounts.id, doomedCopy.account.id))).toEqual([]);
     expect((await readCopy("customer", heir.id))?.account.id).toBe(heirCopy.account.id);
+  });
+
+  it("holds an orphan while an unplanned Contact points at it, and repairs mapped pointers", async () => {
+    const doomed = await fixture.seedCustomer();
+    const kept = await fixture.seedCustomer();
+    await runSync(actor);
+    const target = (await readCopy("customer", doomed.id))!.contact.id;
+    const source = (await readCopy("customer", kept.id))!.contact.id;
+    await deleteCustomer(doomed.id);
+    await db.update(contacts).set({ mergedIntoContactId: target }).where(eq(contacts.id, source));
+    const [stray] = await db.insert(contacts).values({ name: "Unmapped", mergedIntoContactId: target }).returning();
+    try {
+      const report = await runCheck();
+      expect(report.differences.find((d) => d.legacyId === doomed.id && d.area === "extra"))
+        .toMatchObject({ fixable: false, detail: expect.stringContaining(stray.id) });
+      expect(await runSync(actor)).toMatchObject({ notFixable: 2 });
+      expect((await readCopy("customer", kept.id))!.contact.mergedIntoContactId).toBeNull();
+      const [unchanged] = await db.select().from(contacts).where(eq(contacts.id, stray.id));
+      expect(unchanged).toEqual(stray);
+    } finally {
+      await db.delete(contacts).where(eq(contacts.id, stray.id));
+    }
+    await runSync(actor);
+    expect(await db.select().from(contacts).where(eq(contacts.id, target))).toEqual([]);
+    await expectNoDifferences();
+  });
+
+  it("removes a cycle of Contacts when both copies are obsolete", async () => {
+    const a = await fixture.seedCustomer();
+    const b = await fixture.seedCustomer();
+    await runSync(actor);
+    const first = (await readCopy("customer", a.id))!.contact.id;
+    const second = (await readCopy("customer", b.id))!.contact.id;
+    await db.update(contacts).set({ mergedIntoContactId: first }).where(eq(contacts.id, second));
+    await db.update(contacts).set({ mergedIntoContactId: second }).where(eq(contacts.id, first));
+    await deleteCustomer(a.id);
+    await deleteCustomer(b.id);
+    expect(await runSync(actor)).toMatchObject({ notFixable: 0 });
+    expect(await db.select().from(contacts).where(inArray(contacts.id, [first, second]))).toEqual([]);
+    await expectNoDifferences();
   });
 
   it("does not run beside another Sync", async () => {

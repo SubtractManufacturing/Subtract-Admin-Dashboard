@@ -92,6 +92,7 @@ export default function Groups() {
   const data = useLoaderData<Data>();
   const [params] = useSearchParams();
   const id = params.get("edit");
+  const error = useActionData<{ error: string }>();
   const plan = data.plans.find((p) => p.id === id);
   const { progress: p } = data;
   return (
@@ -106,7 +107,7 @@ export default function Groups() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">
-            {id ? (plan ? "Review group" : "New group") : "Organization groups"}
+            {id ? (id === "new" ? "New group" : "Review group") : "Organization groups"}
           </h1>
           <p className={muted}>
             Plan which records belong together. Only approved groups with
@@ -119,12 +120,12 @@ export default function Groups() {
           </Link>
         )}
       </div>
-      {!data.editable ? (
+      {!data.editable && !error ? (
         <p className={warning}>
           Planning is only available in Shadow and Switch with maintenance off.
         </p>
       ) : id ? (
-        plan || id === "new" ? (
+        plan || id === "new" || error ? (
           <Editor
             key={params.toString()}
             data={data}
@@ -271,6 +272,8 @@ function Editor(props: { data: Data; plan?: Plan; initial: string[] }) {
   const submit = useSubmit();
   const error = useActionData<{ error: string }>();
   const busy = useNavigation().state !== "idle";
+  const blocked = !props.data.editable || (plan && props.plan?.revision !== plan.revision);
+  const disabled = busy || !!blocked;
   const [query, setQuery] = useState("");
   const [note, setNote] = useState(plan?.note ?? "");
   const [sources, setSources] = useState<Sources>(
@@ -343,6 +346,7 @@ function Editor(props: { data: Data; plan?: Plan; initial: string[] }) {
     setContacts({ into: {}, fields: {} });
   }
   function save(intent: "draft" | "approve" | "remove") {
+    if (disabled) return;
     const ref = plan ? { id: plan.id, revision: plan.revision } : null;
     if (
       intent === "remove" &&
@@ -385,7 +389,7 @@ function Editor(props: { data: Data; plan?: Plan; initial: string[] }) {
           <p>Check the current values and resolve any differences again.</p>
         </div>
       )}
-      <div className="grid items-start gap-5 lg:grid-cols-2">
+      <fieldset disabled={disabled} className="grid min-w-0 items-start gap-5 lg:grid-cols-2">
         <div className="min-w-0 space-y-5">
           <section className={card}>
             <h2 className={heading}>1. Choose members ({keys.length})</h2>
@@ -632,7 +636,7 @@ function Editor(props: { data: Data; plan?: Plan; initial: string[] }) {
           )}
           <div className="flex flex-wrap items-center gap-3">
             <Button
-              disabled={!complete || busy}
+              disabled={!complete || disabled}
               data-testid="approve-group"
               className="disabled:opacity-50"
               onClick={() => save("approve")}
@@ -640,7 +644,7 @@ function Editor(props: { data: Data; plan?: Plan; initial: string[] }) {
               {plan?.approvedAt ? "Reapprove group" : "Approve group"}
             </Button>
             <Button
-              disabled={!ready || busy}
+              disabled={!ready || disabled}
               data-testid="draft-group"
               className="disabled:opacity-50"
               variant="secondary"
@@ -656,14 +660,14 @@ function Editor(props: { data: Data; plan?: Plan; initial: string[] }) {
             <Button
               variant="danger"
               size="sm"
-              disabled={busy}
+              disabled={disabled}
               onClick={() => save("remove")}
             >
               Remove plan
             </Button>
           )}
         </section>
-      </div>
+      </fieldset>
     </>
   );
 }

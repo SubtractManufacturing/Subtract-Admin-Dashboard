@@ -64,9 +64,13 @@ export const label = (r: GroupRow) =>
   (r.type === "customer" ? "Customer" : "Vendor") + " #" + r.id;
 export const addressText = (a: MappedAddress | null) =>
   a &&
-  [a.line1, a.line2, a.city, a.state, a.postalCode, a.country]
-    .filter(Boolean)
-    .join(", ");
+  [
+    ["Line 1", a.line1], ["Line 2", a.line2], ["City", a.city],
+    ["State", a.state], ["Postal code", a.postalCode], ["Country", a.country],
+  ]
+    .filter(([, value]) => value != null)
+    .map(([field, value]) => field + ": " + (value || "(blank)"))
+    .join(" · ");
 export const personText = (r: GroupRow) =>
   [r.person, r.title, r.email, r.phone].filter(Boolean).join(" · ") ||
   "Unnamed contact";
@@ -172,7 +176,7 @@ function suggestPairs(rows: GroupRow[], scope: "organization" | "contact") {
     };
     if (scope === "organization")
       add("Company", normalizeCompanyName(r.companyName), 4);
-    add("Contact", normalizeContactName(r.contactName ?? r.person), 2);
+    add("Contact", normalizeContactName(r.contactName?.trim() || r.person), 2);
     add("Phone", normalizePhoneDigits(r.phone), 8);
     for (const email of r.aliases) {
       add("Email", email, 16);

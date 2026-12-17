@@ -34,6 +34,12 @@ function member(id: number, overrides: Partial<GroupRow> = {}): GroupRow {
 }
 
 describe("group suggestions", () => {
+  it("uses mapped names when the raw contact contains only whitespace", () => {
+    const rows = [member(1, { contactName: "  ", person: "Ada Lee" }), member(2, { person: "Ada Lee" })];
+    for (const suggest of [suggestGroups, contactMatches])
+      expect(suggest(rows)[0].reasons).toEqual(["Contact · ada lee"]);
+  });
+
   it("explains normalized signals, orders stronger matches first and never groups records on blanks", () => {
     const rows = [
       member(1, {
@@ -81,6 +87,10 @@ describe("field decisions", () => {
     };
     rows[0].shipping = address;
     rows[1].shipping = { ...address, line1: null, line2: "Dock" };
+    const shipping = decisions(rows, rows[0].key, {}).find(o => o.field === "shipping")!;
+    expect(shipping.options.map(o => o.text)).toEqual([
+      "Line 1: Dock · Country: US", "Line 2: Dock · Country: US",
+    ]);
     expect(
       decisions(rows, rows[0].key, {})
         .filter((o) => !o.selected)

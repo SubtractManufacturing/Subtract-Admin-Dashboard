@@ -12,6 +12,8 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
+    // Review contention needs a blocker and two independent writers.
+    env: { ...base.test?.env, DATABASE_POOL_MAX: "3" },
     include: ["app/**/*.serial.integration.test.ts"],
     exclude: ["**/node_modules/**", "**/build/**"],
     fileParallelism: false,

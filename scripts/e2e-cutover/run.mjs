@@ -234,13 +234,13 @@ async function scenarios(browser, ids) {
   equal("the stage is Shadow", await text(page, '[data-testid="stage-value"]'), "Shadow");
   check("the old tables are the live ones", /old tables \(customers, vendors\)/.test(await text(page, '[data-testid="live-tables"]')));
   check("no Sync has run yet", /Last Sync: never/.test(await text(page, '[data-testid="last-sync"]')));
-  check("Check reports differences before the first Sync", /^\d+ differences\./.test(await headline(page)), await headline(page));
+  check("Check reports differences before the first Sync", /^[1-9]\d* differences?\./.test(await headline(page)), await headline(page));
   check("the groups list is available alongside review", await page.$('[data-testid="cutover-groups"] a[href="/cutover/groups"]'));
   await shot(page, "01-status-before-first-sync");
 
   const old = await one(sql`select (select count(*)::int from customers) + (select count(*)::int from vendors) as n`);
   const syncText = await runSync(page);
-  check("Sync reports what it removed", /Sync finished: \d+ differences removed/.test(syncText), syncText);
+  check("Sync reports what it removed", /Sync finished: [1-9]\d* differences? removed/.test(syncText), syncText);
   equal("Check is at 0 differences", await headline(page), "0 differences. Old and new are equal.");
   check("the page shows who ran the last Sync", new RegExp(`Last Sync: .* by ${ADMIN.email}`).test(await text(page, '[data-testid="last-sync"]')));
   equal(
@@ -313,7 +313,7 @@ async function scenarios(browser, ids) {
 
   await goto(page, "/cutover");
   const listed = await differenceRows(page);
-  check("Check reports differences again", /^\d+ differences\./.test(await headline(page)), await headline(page));
+  check("Check reports differences again", /^[1-9]\d* differences?\./.test(await headline(page)), await headline(page));
   const has = (pattern, href) => listed.some((item) => pattern.test(item.text) && item.href === href);
   check("the edit: Organization name, linked to the Customer",
     has(/Organization name is "Edit Target Co"; the old row gives "Edit Target Industries"/, `/customers/${ids.edit}`));
@@ -445,7 +445,26 @@ async function scenarios(browser, ids) {
   await saveRow(page, "customer", ids.person);
   equal("marking a row as right changes nothing on the old row", await customerRow(ids.person), personBefore);
   equal("and writes no Event log", (await eventsOf("customer", ids.person)).length, personEvents);
-  check("and the row is reviewed", (await markOf("customer", ids.person)) !== undefined);
+  equal("exactly one review mark exists for this customer",
+    await count(sql`select count(*)::int as n from cutover_review_marks where legacy_type = 'customer' and legacy_id = ${ids.person}`), 1);
+
+  const personRow = row("customer", ids.person);
+  const displayInput = `${personRow} input[name="displayName"]`;
+  await fill(page, displayInput, " Lee Okafor ");
+  await saveRow(page, "customer", ids.person);
+  equal("a normalized no-op clears dirty inputs", (await rowInputs(page, "customer", ids.person)).displayName, "Lee Okafor");
+  await sql.begin(async tx => {
+    await tx`select id from customers where id = ${ids.person} for update`;
+    await fill(page, displayInput, "Lee Okafor ");
+    await page.click(`${personRow} [data-testid="save"]`);
+    await page.waitForSelector(`${personRow} [data-testid="save"]:disabled`);
+    await fill(page, `${personRow} input[name="companyName"]`, "Still typing");
+  });
+  await page.waitForNetworkIdle();
+  equal("only edits typed after submitting stay dirty", await rowInputs(page, "customer", ids.person),
+    { displayName: "Lee Okafor", companyName: "Still typing", contactName: "" });
+  await page.focus(displayInput);
+  await page.keyboard.press("Escape");
 
   // Clear company and contact, saved with Enter.
   await fill(page, `${row("customer", ids.clear)} input[name="companyName"]`, "");
@@ -543,7 +562,9 @@ async function scenarios(browser, ids) {
   equal("a Vendor's mark resets when today's Vendor form changes its contact", await rowState(page, "vendor", ids.vComplete), "to-review");
 
   await goto(page, "/cutover");
-  check("the review saves show up in Check", /^\d+ differences\./.test(await headline(page)), await headline(page));
+  check("the review saves show up in Check", /^[1-9]\d* differences?\./.test(await headline(page)), await headline(page));
+  equal("seven stored marks include the two whose names changed",
+    await count(sql`select count(*)::int as n from cutover_review_marks`), 7);
   check("the status page counts the reviewed rows", new RegExp(`^5 of ${total} reviewed`).test(await text(page, '[data-testid="review-progress"]')),
     await text(page, '[data-testid="review-progress"]'));
   await syncToZero("after the review saves");
@@ -565,7 +586,13 @@ async function scenarios(browser, ids) {
   await page.click(`input[name="survivor"][value="${buyer}"]`);
   await page.waitForSelector('[data-testid="group-preview"]');
   check("the Vendor account transfers", /Transfers and stays active/.test(await text(page, '[data-testid="group-preview"]')));
-  await page.click('[data-testid="draft-group"]');
+  await sql.begin(async tx => {
+    await tx`select id from cutover_state where id = 1 for update`;
+    await page.click('[data-testid="draft-group"]');
+    await page.waitForSelector('[data-testid="draft-group"]:disabled');
+    check("pending saves disable all group controls", await page.$eval("fieldset", fieldset =>
+      fieldset.querySelector("textarea") && !fieldset.querySelector(":is(input, select, textarea, button):enabled")));
+  });
   await page.waitForSelector('[data-status="Draft"] a');
   await page.click('[data-status="Draft"] a');
   await page.waitForSelector('[data-field="name"]');
@@ -588,6 +615,7 @@ async function scenarios(browser, ids) {
   equal("approval persists the actor", (await one(sql`select approved_by from planned_merges`)).approved_by, ADMIN.id);
   await goto(page, "/cutover");
   check("dashboard counts approval", /1 approved/.test(await text(page, '[data-testid="cutover-groups"]')));
+  check("dashboard counts consolidated contacts", (await text(page, '[data-testid="cutover-groups"]')).includes(`with ${total - 1} Contacts`));
   equal("planning leaves the copy and live rows in sync", await headline(page), "0 differences. Old and new are equal.");
   await shot(page, "08-group-approved");
 
@@ -744,9 +772,39 @@ async function scenarios(browser, ids) {
   await page.waitForSelector('[data-status="Approved"] a');
   await page.click('[data-status="Approved"] a');
   await page.waitForSelector('[data-field="name"]');
+  // A second viewer keeps a local draft through two different rejected writes.
+  const rejected = [];
+  const other = await openSession(browser, ADMIN, "conflict", rejected);
+  const editor = other.page;
+  const openDraft = async () => {
+    await goto(editor, new URL(page.url()).pathname + new URL(page.url()).search);
+    await fill(editor, "textarea", "Keep this note");
+  };
+  const assertRejected = async reason => {
+    await editor.click('[data-testid="draft-group"]');
+    await editor.waitForSelector('[role="alert"]');
+    await editor.waitForNetworkIdle();
+    check(`rejected draft shows ${reason}`, (await text(editor, '[role="alert"]')).includes(reason));
+    equal(`draft survives ${reason}`, await editor.$eval("textarea", el => el.value), "Keep this note");
+    check(`writes disabled after ${reason}`, await editor.$eval('[data-testid="draft-group"]', draft =>
+      draft.matches(":disabled") && !draft.closest("fieldset").querySelector("button:enabled")));
+  };
+  await openDraft();
+  await sql`update cutover_state set maintenance_gate = true where id = 1`;
+  try {
+    await assertRejected("maintenance");
+  } finally {
+    await sql`update cutover_state set maintenance_gate = false where id = 1`;
+  }
+  await openDraft();
   await clickButton(page, "Remove plan");
   await page.waitForSelector('a[href*="edit=new"]');
   equal("removing the plan releases both members", await count(sql`select count(*)::int as n from planned_merge_members`), 0);
+  await assertRejected("plan changed");
+  equal("only expected conflicts in the second session", rejected.filter(p =>
+    !(p.kind === "response" && p.detail.startsWith("409 POST ")) &&
+    !(p.kind === "console" && p.detail.includes("409"))), []);
+  await other.context.close();
   await goto(page, "/cutover/review");
   await page.evaluate(() => document.querySelectorAll('[data-testid="review-row"]')[5].scrollIntoView());
   check("mobile review progress scrolls clear of the fixed navigation",

@@ -21,10 +21,12 @@ const id = randomInt(1000000000, 2000000000);
 const buyer = "customer:" + id;
 const vendor = "vendor:" + id;
 let other: string;
+let enteredShadow = false;
 beforeAll(async () => {
   if (!getEnv("DATABASE_URL"))
     throw new Error("Set DATABASE_URL to a disposable database.");
   await recordShadowStage();
+  enteredShadow = true;
   await fixture.seedUser();
   await fixture.seedCustomer(
     {
@@ -56,7 +58,7 @@ beforeAll(async () => {
     ).id;
 });
 afterAll(async () => {
-  if (!getEnv("DATABASE_URL")) return;
+  if (!enteredShadow) return;
   await db.delete(plannedMerges).where(eq(plannedMerges.createdBy, userId));
   await db
     .update(cutoverState)

@@ -333,7 +333,7 @@ export default function CutoverStatus() {
               <h2 id="groups-heading" className={heading}>Organization groups</h2>
               <p className={muted}>Plan which Customers and Vendors belong together. Nothing merges before Unlock.</p>
               <p className={muted}>{groups.approved} approved · {groups.drafts} drafts · {groups.stale} need review</p>
-              <p className={muted}>With current approvals, {groups.total} records become {groups.organizations} Organizations with {groups.total} Contacts.</p>
+              <p className={muted}>With current approvals, {groups.total} records become {groups.organizations} Organizations with {groups.contacts} Contacts.</p>
             </div>
             <Link to="/cutover/groups" className="rounded border border-gray-800 px-4 py-2 font-semibold text-gray-800 hover:bg-gray-50 dark:border-gray-400 dark:text-gray-200 dark:hover:bg-gray-700/30">
               Open the groups list
