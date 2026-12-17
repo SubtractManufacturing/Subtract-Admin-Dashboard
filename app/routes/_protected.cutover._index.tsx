@@ -8,7 +8,9 @@ import Button from "~/components/shared/Button";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { assertAuthorized } from "~/lib/authorization/authorize";
 import { runCheck } from "~/lib/organizations/check.server";
+import { loadGroups } from "~/lib/organizations/groups.server";
 import type { CheckReport } from "~/lib/organizations/check.server";
+import { differencePage } from "~/lib/organizations/difference-page";
 import type { DifferenceArea } from "~/lib/organizations/differences";
 import { loadReviewRows, reviewProgress } from "~/lib/organizations/review.server";
 import { getCutoverStage, STAGE_LABELS } from "~/lib/organizations/stage.server";
@@ -19,9 +21,6 @@ import {
   type SyncResult,
 } from "~/lib/organizations/sync.server";
 
-/** How many differences the page lists; the counts always cover all of them. */
-const LISTED = 300;
-
 /**
  * Staged cutover to Organizations (ADR-0014): the status page. Admin and Dev
  * only. In this release (Shadow) it offers Sync, Check and the review list.
@@ -30,11 +29,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { actor, headers } = await requireAuth(request);
   assertAuthorized(actor, "cutover.view");
 
-  const [stage, lastSync, check, reviewRows] = await Promise.all([
+  const [stage, lastSync, check, reviewRows, groups] = await Promise.all([
     getCutoverStage(),
     getLastSync(),
     runCheck(),
     loadReviewRows(),
+    loadGroups(),
   ]);
 
   return withAuthHeaders(
@@ -43,8 +43,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
         ? { value: stage.stage, label: STAGE_LABELS[stage.stage], changedAt: stage.changedAt }
         : null,
       lastSync,
-      check: { ...check, differences: check.differences.slice(0, LISTED) },
+      check,
       review: reviewProgress(reviewRows),
+      groups: groups.progress,
     }),
     headers,
   );
@@ -80,7 +81,7 @@ const muted = "text-sm text-gray-600 dark:text-gray-400";
 
 export default function CutoverStatus() {
   const data = useLoaderData<typeof loader>();
-  const { stage, lastSync, review } = data;
+  const { stage, lastSync, review, groups } = data;
   // Dates arrive as strings; nothing below reads them as Date.
   const check = data.check as unknown as CheckReport;
   const actionData = useActionData<typeof action>() as
@@ -90,12 +91,12 @@ export default function CutoverStatus() {
   const navigation = useNavigation();
   const syncing = navigation.state !== "idle" && navigation.formData?.get("intent") === "sync";
   const checking = navigation.state === "loading" && !navigation.formData;
-  const [area, setArea] = useState<DifferenceArea | "all">("all");
+  const [requestedPage, setPage] = useState(1);
+  const [filter, setArea] = useState<DifferenceArea | "all">("all");
 
   const inShadow = stage?.value === "shadow";
-  const differences = check.differences.filter(
-    (difference) => area === "all" || difference.area === area,
-  );
+  const area = check.byArea.some(row => row.area === filter) ? filter : "all";
+  const { page, pages, rows: differences } = differencePage(check.differences, area, requestedPage);
 
   return (
     <div className="mx-auto max-w-[1920px]">
@@ -159,13 +160,14 @@ export default function CutoverStatus() {
                 Sync
               </h2>
               <p className={`max-w-2xl ${muted}`}>
-                Makes the copy equal to the old Customers and Vendors, including edits, archives
+                Updates the copy from the old Customers and Vendors, including edits, archives
                 and merges made since the last run. It never changes an old record.
               </p>
               <p className={muted} data-testid="last-sync">
                 Last Sync:{" "}
                 {lastSync
-                  ? `${formatTime(lastSync.ranAt)}${lastSync.userEmail ? ` by ${lastSync.userEmail}` : ""}, ${plural(lastSync.applied, "difference")} removed`
+                  ? `${formatTime(lastSync.ranAt)}${lastSync.userEmail ? ` by ${lastSync.userEmail}` : ""}, ${plural(lastSync.applied, "difference")} removed` +
+                    (lastSync.notFixable ? `, ${plural(lastSync.notFixable, "difference")} left for investigation` : "")
                   : "never"}
               </p>
             </div>
@@ -182,7 +184,9 @@ export default function CutoverStatus() {
             </p>
           )}
           {actionData?.ok && (
-            <p role="status" data-testid="sync-result" className="mt-3 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900 dark:border-green-800 dark:bg-green-950 dark:text-green-200">
+            <p role="status" data-testid="sync-result" className={actionData.result.notFixable
+              ? "mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+              : "mt-3 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900 dark:border-green-800 dark:bg-green-950 dark:text-green-200"}>
               Sync finished: {plural(actionData.result.applied, "difference")} removed
               {actionData.result.appliedByArea.length > 0 &&
                 ` (${actionData.result.appliedByArea.map((row) => `${row.label}: ${row.count}`).join(", ")})`}
@@ -200,8 +204,7 @@ export default function CutoverStatus() {
                 Check
               </h2>
               <p className={`max-w-2xl ${muted}`}>
-                Every place where the copy is not equal to the old records, which is every place a
-                Sync would change something. Read-only.
+                Lists all differences, including those Sync cannot repair. Read-only.
               </p>
               <p className={muted}>Checked {formatTime(check.checkedAt)}</p>
             </div>
@@ -240,7 +243,7 @@ export default function CutoverStatus() {
                 <select
                   id="difference-area"
                   value={area}
-                  onChange={(event) => setArea(event.target.value as DifferenceArea | "all")}
+                  onChange={(event) => { setArea(event.target.value as DifferenceArea | "all"); setPage(1); }}
                   className="h-9 rounded border border-gray-300 bg-white px-2 text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
                 >
                   <option value="all">All ({check.total})</option>
@@ -250,10 +253,12 @@ export default function CutoverStatus() {
                     </option>
                   ))}
                 </select>
-                {check.total > check.differences.length && (
-                  <span className={muted}>
-                    Listing the first {check.differences.length} of {check.total}.
-                  </span>
+                {pages > 1 && (
+                  <nav aria-label="Check results" className="flex items-center gap-2">
+                    <Button type="button" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+                    <span className={muted} aria-live="polite">Page {page} of {pages}</span>
+                    <Button type="button" variant="secondary" disabled={page === pages} onClick={() => setPage(page + 1)}>Next</Button>
+                  </nav>
                 )}
               </div>
               <ul data-testid="differences" className="mt-3 divide-y divide-gray-200 rounded-lg border border-gray-200 dark:divide-gray-700 dark:border-gray-700">
@@ -322,15 +327,18 @@ export default function CutoverStatus() {
           </div>
         </section>
 
-        <section aria-labelledby="groups-heading" className={`${card} opacity-80`} data-testid="cutover-groups">
-          <h2 id="groups-heading" className={heading}>
-            Groups list
-          </h2>
-          <p className={`mt-1 max-w-2xl ${muted}`}>
-            Which records are one Organization: two people at one business, or a Customer and a
-            Vendor that are the same company. Not in this release; it arrives with the next one.
-            Nothing is merged before Unlock.
-          </p>
+        <section aria-labelledby="groups-heading" className={card} data-testid="cutover-groups">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <h2 id="groups-heading" className={heading}>Organization groups</h2>
+              <p className={muted}>Plan which Customers and Vendors belong together. Nothing merges before Unlock.</p>
+              <p className={muted}>{groups.approved} approved · {groups.drafts} drafts · {groups.stale} need review</p>
+              <p className={muted}>With current approvals, {groups.total} records become {groups.organizations} Organizations with {groups.total} Contacts.</p>
+            </div>
+            <Link to="/cutover/groups" className="rounded border border-gray-800 px-4 py-2 font-semibold text-gray-800 hover:bg-gray-50 dark:border-gray-400 dark:text-gray-200 dark:hover:bg-gray-700/30">
+              Open the groups list
+            </Link>
+          </div>
         </section>
       </div>
     </div>

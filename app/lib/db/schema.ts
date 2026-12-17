@@ -1022,8 +1022,8 @@ export type PlannedMergeStatus =
   (typeof plannedMergeStatusEnum.enumValues)[number];
 
 /**
- * Groups list (Shadow part 2): old Customers and Vendors an Admin or Dev has
- * approved as one Organization. Nothing is merged until Unlock applies the
+ * Groups list: old Customers and Vendors an Admin or Dev plans to group
+ * as one Organization. Nothing is merged until Unlock applies the
  * plan with the ordinary merge code; a plan whose members changed since
  * approval is held back instead.
  */

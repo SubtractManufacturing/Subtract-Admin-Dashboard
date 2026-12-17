@@ -74,17 +74,17 @@ export async function action({ request }: ActionFunctionArgs) {
   }
   const legacyType: LegacyType = type;
 
-  if (intent === "clear") {
-    await clearReview(legacyType, id);
-    return withAuthHeaders(json({ ok: true as const, changedFields: [] as string[] }), headers);
-  }
-  if (intent !== "save") return fail(400, "Unknown action");
-
-  const seen = parseNames(form.get("seen"), false) as NameValues | null;
-  const changes = parseNames(form.get("changes"), true);
-  if (!seen || !changes) return fail(400, "The form was not understood. Reload the list.");
-
   try {
+    if (intent === "clear") {
+      await clearReview(legacyType, id, String(form.get("revision") ?? ""));
+      return withAuthHeaders(json({ ok: true as const, changedFields: [] as string[] }), headers);
+    }
+    if (intent !== "save") return fail(400, "Unknown action");
+
+    const seen = parseNames(form.get("seen"), false) as NameValues | null;
+    const changes = parseNames(form.get("changes"), true);
+    if (!seen || !changes) return fail(400, "The form was not understood. Reload the list.");
+
     const saved = await saveReview(
       { type: legacyType, id, seen, changes },
       { userId: actor.userId, email: actor.email },
@@ -206,7 +206,7 @@ function ReviewRowForm({
   const clear = () => {
     onTouched(key);
     lastIntent.current = "clear";
-    fetcher.submit({ intent: "clear", type: row.type, id: String(row.id) }, { method: "post" });
+    fetcher.submit({ intent: "clear", revision: row.revision ?? "", type: row.type, id: String(row.id) }, { method: "post" });
   };
 
   const label = row.type === "customer" ? "Customer" : "Vendor";
@@ -438,7 +438,7 @@ export default function CutoverReview() {
           </p>
         </header>
 
-        <div className="sticky top-0 z-10 space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+        <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm md:sticky md:top-0 md:z-10 dark:border-gray-700 dark:bg-gray-800">
           <div>
             <p className="text-sm font-semibold text-gray-900 dark:text-gray-100" data-testid="progress">
               {reviewed} of {rows.length} reviewed.{" "}

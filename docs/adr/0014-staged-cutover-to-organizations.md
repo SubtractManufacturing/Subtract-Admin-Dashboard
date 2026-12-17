@@ -84,7 +84,9 @@ An override table beside the copy was rejected: it would make old and new disagr
 **Groups.** Which records are one Organization: two people at one business, or a Customer and a Vendor that are the same company. The old tables cannot hold a group, so nothing is merged before Unlock. Each group is saved as a planned merge with its survivor, members, field choices, and approver.
 
 - Suggestions use ADR-0013's signals. Nothing is grouped without a person approving it.
-- The list previews the result: how many Organizations and Contacts there will be after Unlock.
+- Contacts start separate. A matching name, phone or email suggests a possible duplicate. A shared company or domain alone gives no evidence that two people are the same. Reviewers explicitly combine records for the same person, choose the surviving Contact and resolve competing names, titles, phones and primary emails. The survivor retains all email aliases. An individual requires exactly one Contact for approval.
+- The preview counts active Organizations, Contacts and accounts after Unlock. Combining Contacts leaves the customer and vendor roles independent. Only current approvals count toward the projection.
+- Version 2 plans store Contact mappings and field sources in `field_choices.contacts`. Each mapping points directly to a surviving member. Version 1 plans retain separate Contacts and require review if this would leave multiple Contacts on an individual.
 - Unlock applies the approved plan with the ordinary merge code. A planned merge whose records changed since approval is held back for another look, not applied.
 
 Switch requires every row on the review list to be marked reviewed. The groups list can be finished during Switch.
@@ -121,7 +123,7 @@ RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be pau
 
 ### Releases
 
-- **Release A** keeps staff on the old tables. Part 1 is the schema, Sync, Check, the stage row, the status page, and the review list. Part 2 is the groups list and any storage needed for the restricted Switch audit records. Part 1 ships first so the names pass can start. The last release A version is the one a rollback returns to, so it must be published as its own release.
+- **Release A** keeps staff on the old tables. The schema, Sync, Check, the stage row and the status page ship with both the names review and the groups list. Storage for restricted Switch audit records can follow before Switch. The last release A version is the one a rollback returns to, so it must be published as its own release.
 - **Release B** is PR #202 rebased on A, plus the double save, the locks, the legacy-id translation, the gate, Switch, and Unlock. It ships no migration, so release A's image runs against the same schema.
 - **Release C** drops the old tables and columns, makes only mandatory account references `NOT NULL`, and removes the cutover code. Quotes and Orders keep nullable `vendor_account_id` with foreign key validation for assigned Vendors. The migration aborts unless the stage is Unlocked.
 

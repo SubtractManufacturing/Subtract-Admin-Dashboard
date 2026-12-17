@@ -6,7 +6,7 @@
  *   DATABASE_URL=postgres://... npm run test:serial
  * Requires a disposable database synced with `db:push`.
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -749,6 +749,11 @@ describe("what Sync refuses", () => {
       const newBefore = await snapshotNewData();
       const result = await runSync(actor);
       expect(result).toMatchObject({ applied: 0, notFixable: 2 });
+      const [audit] = await db.select().from(eventLogs)
+        .where(and(eq(eventLogs.eventType, SYNC_RAN_EVENT), eq(eventLogs.userId, actor.userId)))
+        .orderBy(desc(eventLogs.createdAt)).limit(1);
+      expect(audit.description).toContain("could not repair 2");
+      expect(audit.description).not.toContain("equal");
       expect(await snapshotNewData()).toEqual(newBefore);
       const [quoteRow] = await db.select().from(quotes).where(eq(quotes.id, quote.id));
       expect(quoteRow.customerAccountId).toBe(copy.account.id);

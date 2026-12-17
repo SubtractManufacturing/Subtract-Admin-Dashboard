@@ -384,7 +384,7 @@ describe("the reviewed mark", () => {
     const customer = await fixture.seedCustomer({ displayName: `Undo ${tag}` });
     await saveReview({ type: "customer", id: customer.id, seen: seenOf(customer), changes: {} }, actor);
     const before = await rowJson("customers", customer.id);
-    await clearReview("customer", customer.id);
+    await clearReview("customer", customer.id, (await listed("customer", customer.id))!.revision);
     expect(await listed("customer", customer.id)).toMatchObject({ reviewed: false });
     expect(await rowJson("customers", customer.id)).toEqual(before);
 

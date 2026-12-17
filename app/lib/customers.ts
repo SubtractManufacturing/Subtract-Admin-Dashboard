@@ -214,9 +214,9 @@ export async function createCustomer(customerData: CustomerInput, eventContext?:
   }
 }
 
-export async function updateCustomer(id: number, customerData: Partial<CustomerInput>, eventContext?: CustomerEventContext): Promise<Customer> {
+export async function updateCustomer(id: number, customerData: Partial<CustomerInput>, eventContext?: CustomerEventContext, tx?: Parameters<typeof createEvent>[1]): Promise<Customer> {
   try {
-    const result = await db
+    const result = await (tx ?? db)
       .update(customers)
       .set({ ...customerData, updatedAt: new Date() })
       .where(eq(customers.id, id))
@@ -238,7 +238,7 @@ export async function updateCustomer(id: number, customerData: Partial<CustomerI
         },
         userId: eventContext?.userId,
         userEmail: eventContext?.userEmail,
-      })
+      }, tx)
     } else {
       // Log event for customer update
       await createEvent({
@@ -251,7 +251,7 @@ export async function updateCustomer(id: number, customerData: Partial<CustomerI
         metadata: customerData,
         userId: eventContext?.userId,
         userEmail: eventContext?.userEmail,
-      })
+      }, tx)
     }
 
     return customer

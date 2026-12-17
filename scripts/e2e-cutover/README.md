@@ -1,6 +1,6 @@
 # Cutover Shadow part 1: browser run
 
-A scripted Puppeteer run of the cutover status page and review list
+A scripted Puppeteer run of the cutover status page, review list and groups list
 (ADR-0014) against the production build. It is not part of `npm test` or CI;
 run it by hand before a release that touches the cutover.
 
@@ -46,6 +46,10 @@ What it covers:
 4. A reviewed mark stays after an unrelated edit in the Customer form and
    resets after a contact-name edit.
 5. Vendors: flag, suggestion, save through the Vendor update, mark, reset.
+   Groups: save a mixed Customer and Vendor draft, choose the survivor and
+   primary contact, combine Contacts, resolve name and email, reopen the draft,
+   approve, check progress, then reapprove on a mobile
+   viewport after a Vendor edit and remove the plan.
 6. A User-role login sees no link and no mention of the cutover on any page,
    and every cutover URL and action answers 403 and changes nothing.
 7. Today's app as a User-role login: Customers and Vendors lists and pages, an

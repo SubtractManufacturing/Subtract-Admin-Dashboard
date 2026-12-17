@@ -8,6 +8,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import process from "node:process";
 
 import {
   ROOT,
@@ -234,7 +235,7 @@ async function scenarios(browser, ids) {
   check("the old tables are the live ones", /old tables \(customers, vendors\)/.test(await text(page, '[data-testid="live-tables"]')));
   check("no Sync has run yet", /Last Sync: never/.test(await text(page, '[data-testid="last-sync"]')));
   check("Check reports differences before the first Sync", /^\d+ differences\./.test(await headline(page)), await headline(page));
-  check("the groups list is announced, not built", /Not in this release/.test(await text(page, '[data-testid="cutover-groups"]')));
+  check("the groups list is available alongside review", await page.$('[data-testid="cutover-groups"] a[href="/cutover/groups"]'));
   await shot(page, "01-status-before-first-sync");
 
   const old = await one(sql`select (select count(*)::int from customers) + (select count(*)::int from vendors) as n`);
@@ -552,12 +553,51 @@ async function scenarios(browser, ids) {
   equal("the Vendor copy follows too", await copyOf("vendor", ids.vBusinessy).then((copy) => [copy.kind, copy.name]), ["business", "Ridge Precision"]);
   await shot(page, "07-status-after-review");
 
+  begin("5b. Draft and approve an Organization with both account roles");
+  await page.click('a[href="/cutover/groups"]');
+  await page.waitForSelector('a[href*="edit=new"]');
+  await page.click('a[href*="edit=new"]');
+  const buyer = `customer:${ids.combined}`;
+  const supplier = `vendor:${ids.vComplete}`;
+  await page.waitForSelector(`[data-add="${buyer}"]`);
+  await page.click(`[data-add="${buyer}"]`);
+  await page.click(`[data-add="${supplier}"]`);
+  await page.click(`input[name="survivor"][value="${buyer}"]`);
+  await page.waitForSelector('[data-testid="group-preview"]');
+  check("the Vendor account transfers", /Transfers and stays active/.test(await text(page, '[data-testid="group-preview"]')));
+  await page.click('[data-testid="draft-group"]');
+  await page.waitForSelector('[data-status="Draft"] a');
+  await page.click('[data-status="Draft"] a');
+  await page.waitForSelector('[data-field="name"]');
+  await page.select('[data-field="name"]', buyer);
+  await page.select('[data-field="primary"]', supplier);
+  await page.select(`[data-contact="${supplier}"]`, buyer);
+  check("contact merge requires field choices", await page.$eval('[data-testid="approve-group"]', b => b.disabled));
+  await page.select('[data-contact-field="person"]', buyer);
+  await page.select('[data-contact-field="email"]', supplier);
+  const merged = await text(page, '[data-testid="group-preview"]');
+  check("one person keeps both accounts and email addresses", merged.includes("Contacts 2 → 1") && merged.includes("Accounts 2 → 2") && merged.includes("ana@flores-anodizing.example") && merged.includes("@northwind"));
+  await page.click('[data-testid="draft-group"]');
+  await page.waitForSelector('[data-status="Draft"] a');
+  await page.click('[data-status="Draft"] a');
+  await page.waitForSelector('[data-contact-field="email"]');
+  equal("draft retains the selected contact email", await page.$eval('[data-contact-field="email"]', s => s.value), supplier);
+  await shot(page, "07b-group-preview");
+  await page.click('[data-testid="approve-group"]');
+  await page.waitForSelector('[data-status="Approved"]');
+  equal("approval persists the actor", (await one(sql`select approved_by from planned_merges`)).approved_by, ADMIN.id);
+  await goto(page, "/cutover");
+  check("dashboard counts approval", /1 approved/.test(await text(page, '[data-testid="cutover-groups"]')));
+  equal("planning leaves the copy and live rows in sync", await headline(page), "0 differences. Old and new are equal.");
+  await shot(page, "08-group-approved");
+
   // -------------------------------------------------------------------------
   begin("6. A User-role login reaches nothing");
   const staffProblems = [];
   const staff = await openSession(browser, STAFF, "staff", staffProblems);
   staff.page.on("dialog", (dialog) => dialog.accept());
   const state = async () => ({
+    groups: await count(sql`select count(*)::int as n from planned_merges`),
     marks: await count(sql`select count(*)::int as n from cutover_review_marks`),
     syncs: await count(sql`select count(*)::int as n from event_logs where event_type = 'cutover_sync_ran'`),
     row: await customerRow(ids.unnamed),
@@ -578,12 +618,14 @@ async function scenarios(browser, ids) {
   equal("today's pages work for that login with no errors", staffProblems, []);
 
   const refused = [];
-  for (const pathname of ["/cutover", "/cutover/review"]) {
+  for (const pathname of ["/cutover", "/cutover/review", "/cutover/groups"]) {
     refused.push([`GET ${pathname}`, (await goto(staff.page, pathname)).status()]);
   }
   const seen = JSON.stringify({ displayName: before.row.display_name, companyName: before.row.company_name, contactName: before.row.contact_name });
   const save = { intent: "save", type: "customer", id: String(ids.unnamed), seen, changes: JSON.stringify({ contactName: "Injected" }) };
   const attempts = [
+    ["/cutover/groups?_data=routes%2F_protected.cutover.groups", "GET", null],
+    ["/cutover/groups", "POST", { group: "{}" }],
     ["/cutover?_data=routes%2F_protected.cutover._index", "GET", null],
     ["/cutover/review?_data=routes%2F_protected.cutover.review", "GET", null],
     ["/cutover", "POST", { intent: "sync" }],
@@ -602,7 +644,7 @@ async function scenarios(browser, ids) {
     refused.push([`${method} ${pathname}`, status]);
   }
   equal("every cutover URL and action answers 403", refused.filter(([, status]) => status !== 403), []);
-  equal("nine requests were refused", refused.length, 9);
+  equal("twelve requests were refused", refused.length, 12);
   equal("and nothing changed", await state(), before);
   equal(
     "the only failures that login saw are those refusals",
@@ -683,6 +725,32 @@ async function scenarios(browser, ids) {
     fresh.some((item) => item.href === `/quotes/${created.id}`) && fresh.some((item) => item.href === `/orders/${converted.order_number}`),
     JSON.stringify(fresh));
   await syncToZero("after the new Quote and Order");
+  begin("8. The Vendor edit invalidates approval even after Sync");
+  await goto(page, "/cutover/groups");
+  await page.waitForSelector('[data-status="Needs review"] a');
+  await page.click('[data-status="Needs review"] a');
+  await page.waitForSelector('[data-field="name"]');
+  check("conflicts require a fresh decision", await page.$eval('[data-testid="approve-group"]', (button) => button.disabled));
+  check("the warning identifies the changed Vendor by name",
+    (await text(page, '[data-testid="group-changes"]')).includes(`Vendor #${ids.vComplete} · Ana Flores`));
+  await page.select('[data-field="name"]', buyer);
+  await page.select('[data-field="primary"]', supplier);
+  await page.setViewport({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.querySelector("main")?.getBoundingClientRect().left === 0);
+  check("the mobile editor fits the viewport", await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await shot(page, "09-group-mobile");
+  check("preview shows the new terms", /Net 15/.test(await text(page, '[data-testid="group-preview"]')));
+  await page.click('[data-testid="approve-group"]');
+  await page.waitForSelector('[data-status="Approved"] a');
+  await page.click('[data-status="Approved"] a');
+  await page.waitForSelector('[data-field="name"]');
+  await clickButton(page, "Remove plan");
+  await page.waitForSelector('a[href*="edit=new"]');
+  equal("removing the plan releases both members", await count(sql`select count(*)::int as n from planned_merge_members`), 0);
+  await goto(page, "/cutover/review");
+  await page.evaluate(() => document.querySelectorAll('[data-testid="review-row"]')[5].scrollIntoView());
+  check("mobile review progress scrolls clear of the fixed navigation",
+    await page.$eval('[data-testid="progress"]', (progress) => progress.getBoundingClientRect().bottom <= 0));
   equal("the stage is still Shadow", (await one(sql`select stage from cutover_state`)).stage, "shadow");
   equal("the admin session saw no console errors and no failed requests", problems, []);
 }

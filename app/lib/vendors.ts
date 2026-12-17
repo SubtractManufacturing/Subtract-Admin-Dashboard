@@ -113,9 +113,9 @@ export async function createVendor(vendorData: VendorInput, eventContext?: Vendo
   }
 }
 
-export async function updateVendor(id: number, vendorData: Partial<VendorInput>, eventContext?: VendorEventContext): Promise<Vendor> {
+export async function updateVendor(id: number, vendorData: Partial<VendorInput>, eventContext?: VendorEventContext, tx?: Parameters<typeof createEvent>[1]): Promise<Vendor> {
   try {
-    const result = await db
+    const result = await (tx ?? db)
       .update(vendors)
       .set({ ...vendorData, updatedAt: new Date() })
       .where(eq(vendors.id, id))
@@ -134,7 +134,7 @@ export async function updateVendor(id: number, vendorData: Partial<VendorInput>,
       metadata: vendorData,
       userId: eventContext?.userId,
       userEmail: eventContext?.userEmail,
-    })
+    }, tx)
 
     return vendor
   } catch (error) {

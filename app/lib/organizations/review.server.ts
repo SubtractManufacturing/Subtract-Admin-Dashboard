@@ -9,16 +9,14 @@
  * That is the only way the cutover tooling changes an old row. The new tables
  * follow on the next Sync; a save does not run Sync.
  *
- * The save is the old app's update, so it has the old app's semantics: no
- * lock, last write wins. It is narrower than the Customer form, which rewrites
- * every field: only the fields the reviewer edited are written, and a save
- * against values that changed since the list was loaded is refused first.
+ * Lock the source before comparing the names. The edit, audit event and
+ * review mark commit together while the stage and gate remain stable.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { updateCustomer } from "../customers";
 import { db } from "../db";
-import { customers, cutoverReviewMarks, users, vendors } from "../db/schema";
+import { customers, cutoverState, cutoverReviewMarks, users, vendors } from "../db/schema";
 import { updateVendor } from "../vendors";
 import {
   blankToNull,
@@ -27,7 +25,7 @@ import {
   reviewFlags,
   type LegacyType,
 } from "./mapping";
-import { getCutoverStage } from "./stage.server";
+
 
 export type ReviewRow = {
   type: LegacyType;
@@ -38,6 +36,7 @@ export type ReviewRow = {
   email: string | null;
   /** True while a mark exists for exactly the result this row maps to now. */
   reviewed: boolean;
+  revision: string | null;
   reviewedAt: Date | null;
   reviewedBy: string | null;
 };
@@ -90,6 +89,7 @@ export async function loadReviewRows(): Promise<ReviewRow[]> {
         legacyType: cutoverReviewMarks.legacyType,
         legacyId: cutoverReviewMarks.legacyId,
         resultFingerprint: cutoverReviewMarks.resultFingerprint,
+        revision: sql<string>`${cutoverReviewMarks}.xmin::text`,
         reviewedAt: cutoverReviewMarks.reviewedAt,
         reviewerName: users.name,
         reviewerEmail: users.email,
@@ -117,6 +117,7 @@ export async function loadReviewRows(): Promise<ReviewRow[]> {
         type,
         ...row,
         reviewed,
+        revision: reviewed ? mark!.revision : null,
         reviewedAt: reviewed ? mark!.reviewedAt : null,
         reviewedBy: reviewed ? (mark!.reviewerName ?? mark!.reviewerEmail ?? null) : null,
       });
@@ -172,15 +173,24 @@ export async function saveReview(
   input: ReviewSave,
   actor: ReviewActor,
 ): Promise<ReviewSaveResult> {
-  // A save writes the old row only. That is right in Shadow and nowhere else:
-  // once another release has switched, the old tables are no longer the ones
-  // to correct.
-  if ((await getCutoverStage())?.stage !== "shadow") {
-    throw new ReviewError(409, "The review list saves in the Shadow stage only. Nothing was saved.");
-  }
+  return db.transaction(async (tx) => {
+    await guardReview(tx);
+    return saveLocked(tx, input, actor);
+  });
+}
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function guardReview(tx: Tx) {
+  const [state] = await tx.select().from(cutoverState).where(eq(cutoverState.id, 1)).for("share");
+  if (state?.stage !== "shadow" || state.maintenanceGate) {
+    throw new ReviewError(409, "Reviews require Shadow with maintenance off. Nothing was saved.");
+  }
+}
+
+async function saveLocked(tx: Tx, input: ReviewSave, actor: ReviewActor): Promise<ReviewSaveResult> {
   const table = input.type === "customer" ? customers : vendors;
-  const [current] = await db
+  const [current] = await tx
     .select({
       displayName: table.displayName,
       companyName: table.companyName,
@@ -188,7 +198,8 @@ export async function saveReview(
       isArchived: table.isArchived,
     })
     .from(table)
-    .where(eq(table.id, input.id));
+    .where(eq(table.id, input.id))
+    .for("update");
   if (!current || current.isArchived) {
     throw new ReviewError(404, "That record is archived or no longer exists. Reload the list.");
   }
@@ -220,14 +231,14 @@ export async function saveReview(
   const changedFields = Object.keys(changes) as Array<keyof NameColumns>;
   if (changedFields.length > 0) {
     const eventContext = { userId: actor.userId, userEmail: actor.email ?? undefined };
-    if (input.type === "customer") await updateCustomer(input.id, changes, eventContext);
-    else await updateVendor(input.id, changes, eventContext);
+    if (input.type === "customer") await updateCustomer(input.id, changes, eventContext, tx);
+    else await updateVendor(input.id, changes, eventContext, tx);
   }
 
   const row: NameColumns = { ...current, ...changes };
   const fingerprint = fingerprintOf(row);
   const reviewedAt = new Date();
-  await db
+  await tx
     .insert(cutoverReviewMarks)
     .values({
       legacyType: input.type,
@@ -251,10 +262,17 @@ export async function saveReview(
 }
 
 /** Take a reviewed mark back. Changes no old row. */
-export async function clearReview(type: LegacyType, id: number): Promise<void> {
-  await db
-    .delete(cutoverReviewMarks)
-    .where(
-      and(eq(cutoverReviewMarks.legacyType, type), eq(cutoverReviewMarks.legacyId, id)),
-    );
+export async function clearReview(type: LegacyType, id: number, revision: string | null): Promise<void> {
+  await db.transaction(async (tx) => {
+    await guardReview(tx);
+    // PostgreSQL replaces xmin on every upsert, even for identical names and timestamps.
+    const removed = await tx.delete(cutoverReviewMarks)
+      .where(and(
+        eq(cutoverReviewMarks.legacyType, type),
+        eq(cutoverReviewMarks.legacyId, id),
+        sql`xmin::text = ${revision ?? ""}`,
+      ))
+      .returning({ id: cutoverReviewMarks.legacyId });
+    if (!removed.length) throw new ReviewError(409, "This review changed. Reload before undoing it.");
+  });
 }

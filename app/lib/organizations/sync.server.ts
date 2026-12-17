@@ -520,9 +520,10 @@ export async function runSync(actor: SyncActor): Promise<SyncResult> {
             eventCategory: "system",
             title: "Cutover Sync ran",
             description:
-              result.applied === 0
-                ? "Old and new were already equal; nothing was changed."
-                : `Sync removed ${result.applied} differences between the old tables and their copy.`,
+              result.applied === 0 && result.notFixable === 0
+                ? "Old and new were already equal. Nothing was changed."
+                : `Sync removed ${result.applied} differences between the old tables and their copy.` +
+                  (result.notFixable ? ` Sync could not repair ${result.notFixable}.` : ""),
             metadata: {
               applied: result.applied,
               appliedByArea: Object.fromEntries(

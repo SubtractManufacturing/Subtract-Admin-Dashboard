@@ -32,6 +32,7 @@ const ADMIN_ONLY: Action[] = [
   "cutover.view",
   "cutover.sync",
   "cutover.review",
+  "cutover.groups",
 ];
 
 describe("authorize", () => {
