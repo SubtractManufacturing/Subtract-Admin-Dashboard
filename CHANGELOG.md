@@ -6,6 +6,13 @@
 
 * **toolpath:** move quote uploads to async pg-boss queue workers with background report polling
 
+## [1.9.2](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.9.1...v1.9.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **quotes:** pin RFQ and Draft quotes to the top of the quotes list ([#209](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/209)) ([7d91614](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/7d91614095f5087bfdb2ef93c7634b07c3f6287d))
+
 ## [1.9.1](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.9.0...v1.9.1) (2026-12-18)
 
 
