@@ -6,6 +6,13 @@
 
 * **toolpath:** move quote uploads to async pg-boss queue workers with background report polling
 
+## [1.9.1](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.9.0...v1.9.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **invoices:** keep delivery date on paid invoice PDF preset ([#207](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/207)) ([85e9fbc](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/85e9fbc7b0e89e0b8c31845e12067ad7636d3449))
+
 ## [1.9.0](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.8.7...v1.9.0) (2026-12-18)
 
 
