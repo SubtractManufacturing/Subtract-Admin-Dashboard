@@ -14,6 +14,8 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 
+import { createEvent } from "../events";
+import { parties, partyHash } from "./transfer-rows.server";
 import { updateCustomer } from "../customers";
 import { db } from "../db";
 import { customers, cutoverState, cutoverReviewMarks, users, vendors } from "../db/schema";
@@ -188,7 +190,7 @@ async function guardReview(tx: Tx) {
   }
 }
 
-async function saveLocked(tx: Tx, input: ReviewSave, actor: ReviewActor): Promise<ReviewSaveResult> {
+export async function saveLocked(tx: Tx, input: ReviewSave, actor: ReviewActor): Promise<ReviewSaveResult> {
   const table = input.type === "customer" ? customers : vendors;
   const [current] = await tx
     .select({
@@ -230,9 +232,17 @@ async function saveLocked(tx: Tx, input: ReviewSave, actor: ReviewActor): Promis
 
   const changedFields = Object.keys(changes) as Array<keyof NameColumns>;
   if (changedFields.length > 0) {
+    const [before] = await parties(tx, input.type, input.id);
     const eventContext = { userId: actor.userId, userEmail: actor.email ?? undefined };
     if (input.type === "customer") await updateCustomer(input.id, changes, eventContext, tx);
     else await updateVendor(input.id, changes, eventContext, tx);
+    const [after] = await parties(tx, input.type, input.id);
+    // Only hashes go in the cutover event. A result mark alone cannot prove an edit.
+    await createEvent({
+      entityType: "system", entityId: "cutover", eventType: "cutover_review_edit",
+      eventCategory: "system", title: "Review names corrected", ...eventContext,
+      metadata: { key: input.type + ":" + input.id, before: partyHash(before), after: partyHash(after) },
+    }, tx);
   }
 
   const row: NameColumns = { ...current, ...changes };

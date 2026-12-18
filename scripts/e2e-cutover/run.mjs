@@ -652,6 +652,9 @@ async function scenarios(browser, ids) {
   const seen = JSON.stringify({ displayName: before.row.display_name, companyName: before.row.company_name, contactName: before.row.contact_name });
   const save = { intent: "save", type: "customer", id: String(ids.unnamed), seen, changes: JSON.stringify({ contactName: "Injected" }) };
   const attempts = [
+    ["/cutover/transfer", "GET", null],
+    ["/cutover/transfer", "POST", {intent:"apply"}],
+    ["/cutover/export", "GET", null],
     ["/cutover/groups?_data=routes%2F_protected.cutover.groups", "GET", null],
     ["/cutover/groups", "POST", { group: "{}" }],
     ["/cutover?_data=routes%2F_protected.cutover._index", "GET", null],
@@ -672,7 +675,7 @@ async function scenarios(browser, ids) {
     refused.push([`${method} ${pathname}`, status]);
   }
   equal("every cutover URL and action answers 403", refused.filter(([, status]) => status !== 403), []);
-  equal("twelve requests were refused", refused.length, 12);
+  equal("fifteen requests were refused", refused.length, 15);
   equal("and nothing changed", await state(), before);
   equal(
     "the only failures that login saw are those refusals",
@@ -809,6 +812,31 @@ async function scenarios(browser, ids) {
   await page.evaluate(() => document.querySelectorAll('[data-testid="review-row"]')[5].scrollIntoView());
   check("mobile review progress scrolls clear of the fixed navigation",
     await page.$eval('[data-testid="progress"]', (progress) => progress.getBoundingClientRect().bottom <= 0));
+  begin("9. Encrypted review transfer");
+  await goto(page, "/cutover/transfer");
+  const here = await text(page, '[data-testid="destination"]');
+  check("physical local destination shown", /^local-[a-f0-9]{16}$/.test(here));
+  // Keep the download in browser memory. Simulate a destination lacking one approval.
+  await page.evaluate(async target => {
+    const response = await fetch("/cutover/export?target=" + target);
+    if (!response.ok) throw new Error("Export refused");
+    const data = new DataTransfer();
+    data.items.add(new File([await response.blob()], "qa.cutover"));
+    const input = document.querySelector('input[name="bundle"]');
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", {bubbles:true}));
+  }, here);
+  await sql`delete from cutover_review_marks where legacy_type='customer' and legacy_id=${ids.person}`;
+  await page.click('button[value="preview"]');
+  await page.waitForSelector('button[value="apply"]');
+  equal("preview leaves the mark absent", await markOf("customer", ids.person), undefined);
+  await fill(page,'input[name="destination"]',here);
+  await page.click('input[name="confirm"]');
+  await page.click('button[value="apply"]');
+  await page.waitForFunction(() => document.body.innerText.includes("Import complete") || document.querySelector('[role="alert"]'));
+  if (await page.$('[role="alert"]')) throw new Error(await text(page,'[role="alert"]'));
+  equal("transfer records the signed-in reviewer", (await markOf("customer",ids.person))?.reviewed_by,ADMIN.id);
+  check("reconciliation link available", (await text(page,'[data-testid="transfer-report"]')).includes("Run Sync and Check"));
   equal("the stage is still Shadow", (await one(sql`select stage from cutover_state`)).stage, "shadow");
   equal("the admin session saw no console errors and no failed requests", problems, []);
 }

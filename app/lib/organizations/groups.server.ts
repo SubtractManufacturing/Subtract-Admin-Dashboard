@@ -103,7 +103,7 @@ function project(row: LegacyPartyRow): GroupRow {
 }
 
 // Lock only selected parties on save. Their FK locks also serialize alias inserts.
-async function loadRows(tx: Tx, keys?: string[]) {
+export async function loadRows(tx: Tx, keys?: string[]) {
   const ids = (type: string) =>
     keys
       ?.filter((k) => k.startsWith(type + ":"))
@@ -155,102 +155,99 @@ async function loadRows(tx: Tx, keys?: string[]) {
 }
 
 export async function loadGroups() {
-  return db.transaction(
-    async (tx) => {
-      const [state] = await tx
-        .select()
-        .from(cutoverState)
-        .where(eq(cutoverState.id, 1));
-      const rows = await loadRows(tx);
-      const current = new Map(rows.map((r) => [r.key, r]));
-      const records = await tx
-        .select({ plan: plannedMerges, email: users.email })
-        .from(plannedMerges)
-        .leftJoin(users, eq(users.id, plannedMerges.approvedBy))
-        .orderBy(desc(plannedMerges.updatedAt));
-      const members = await tx
-        .select()
-        .from(plannedMergeMembers)
-        .orderBy(plannedMergeMembers.legacyType, plannedMergeMembers.legacyId);
-      const plans = records
-        .filter(({ plan }) => plan.status !== "applied")
-        .map(({ plan, email }) => {
-          const data: GroupChoices = choicesSchema.parse(plan.fieldChoices);
-          const entries = members.filter((m) => m.plannedMergeId === plan.id);
-          const keys = entries.map((m) => m.legacyType + ":" + m.legacyId);
-          const changed = keys.filter(
-            (key, i) =>
-              !current.has(key) ||
-              current.get(key)?.fingerprint !==
-                (plan.approvedAt
-                  ? entries[i].approvedFingerprint
-                  : data.fingerprints[key]),
-          );
-          const invalidIndividual =
-            !!plan.approvedAt &&
-            data.sources.kind &&
-            current.get(data.sources.kind)?.kind === "individual" &&
-            keys.length - Object.keys(data.contacts.into).length !== 1;
-          const stale =
-            invalidIndividual ||
-            changed.length > 0 ||
-            plan.status === "held_back";
-          return {
-            id: plan.id,
-            revision: data.revision,
-            sources: data.sources,
-            contacts: data.contacts,
-            keys,
-            survivor: keys[entries.findIndex((m) => m.isSurvivor)],
-            changed,
-            note: plan.note ?? "",
-            detail: invalidIndividual
-              ? "An individual must have exactly one contact."
-              : plan.statusDetail,
-            approvedBy: email ?? plan.approvedBy,
-            approvedAt: plan.approvedAt?.toISOString() ?? null,
-            status: stale
-              ? "Needs review"
-              : plan.approvedAt && plan.approvedBy
-                ? "Approved"
-                : "Draft",
-          };
-        });
-      const approved = plans.filter((p) => p.status === "Approved");
-      const drafts = plans.filter((p) => p.status === "Draft").length;
-      const reduction = approved.reduce((n, p) => n + p.keys.length - 1, 0);
-      const folds = approved.reduce(
-        (n, p) =>
-          n +
-          p.keys.length -
-          new Set(p.keys.map((k) => current.get(k)?.type)).size,
-        0,
+  return db.transaction(loadGroupsIn, {
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  });
+}
+export async function loadGroupsIn(tx: Tx) {
+  const [state] = await tx
+    .select()
+    .from(cutoverState)
+    .where(eq(cutoverState.id, 1));
+  const rows = await loadRows(tx);
+  const current = new Map(rows.map((r) => [r.key, r]));
+  const records = await tx
+    .select({ plan: plannedMerges, email: users.email })
+    .from(plannedMerges)
+    .leftJoin(users, eq(users.id, plannedMerges.approvedBy))
+    .orderBy(desc(plannedMerges.updatedAt));
+  const members = await tx
+    .select()
+    .from(plannedMergeMembers)
+    .orderBy(plannedMergeMembers.legacyType, plannedMergeMembers.legacyId);
+  const plans = records
+    .filter(({ plan }) => plan.status !== "applied")
+    .map(({ plan, email }) => {
+      const data: GroupChoices = choicesSchema.parse(plan.fieldChoices);
+      const entries = members.filter((m) => m.plannedMergeId === plan.id);
+      const keys = entries.map((m) => m.legacyType + ":" + m.legacyId);
+      const changed = keys.filter(
+        (key, i) =>
+          !current.has(key) ||
+          current.get(key)?.fingerprint !==
+            (plan.approvedAt
+              ? entries[i].approvedFingerprint
+              : data.fingerprints[key]),
       );
+      const invalidIndividual =
+        !!plan.approvedAt &&
+        data.sources.kind &&
+        current.get(data.sources.kind)?.kind === "individual" &&
+        keys.length - Object.keys(data.contacts.into).length !== 1;
+      const stale =
+        invalidIndividual || changed.length > 0 || plan.status === "held_back";
       return {
-        rows,
-        plans,
-        editable: canPlan(state),
-        progress: {
-          approved: approved.length,
-          drafts,
-          stale: plans.length - approved.length - drafts,
-          total: rows.length,
-          organizations: rows.length - reduction,
-          contacts:
-            rows.length -
-            approved.reduce(
-              (n, p) => n + Object.keys(p.contacts.into).length,
-              0,
-            ),
-          accounts: rows.length - folds,
-        },
+        id: plan.id,
+        revision: data.revision,
+        sources: data.sources,
+        contacts: data.contacts,
+        keys,
+        survivor: keys[entries.findIndex((m) => m.isSurvivor)],
+        changed,
+        note: plan.note ?? "",
+        detail: invalidIndividual
+          ? "An individual must have exactly one contact."
+          : plan.statusDetail,
+        approvedBy: email ?? plan.approvedBy,
+        approvedAt: plan.approvedAt?.toISOString() ?? null,
+        status: stale
+          ? "Needs review"
+          : plan.approvedAt && plan.approvedBy
+            ? "Approved"
+            : "Draft",
       };
-    },
-    { isolationLevel: "repeatable read", accessMode: "read only" },
+    });
+  const approved = plans.filter((p) => p.status === "Approved");
+  const drafts = plans.filter((p) => p.status === "Draft").length;
+  const reduction = approved.reduce((n, p) => n + p.keys.length - 1, 0);
+  const folds = approved.reduce(
+    (n, p) =>
+      n + p.keys.length - new Set(p.keys.map((k) => current.get(k)?.type)).size,
+    0,
   );
+  return {
+    rows,
+    plans,
+    editable: canPlan(state),
+    progress: {
+      approved: approved.length,
+      drafts,
+      stale: plans.length - approved.length - drafts,
+      total: rows.length,
+      organizations: rows.length - reduction,
+      contacts:
+        rows.length -
+        approved.reduce((n, p) => n + Object.keys(p.contacts.into).length, 0),
+      accounts: rows.length - folds,
+    },
+  };
 }
 
 export async function saveGroup(raw: unknown, userId: string) {
+  return db.transaction((tx) => saveGroupIn(tx, raw, userId));
+}
+export async function saveGroupIn(tx: Tx, raw: unknown, userId: string) {
   const parsed = command.safeParse(raw);
   if (!parsed.success)
     throw new GroupError(
@@ -258,144 +255,146 @@ export async function saveGroup(raw: unknown, userId: string) {
       400,
     );
   const input = parsed.data;
-  return db.transaction(async (tx) => {
-    // A single writer across all plans, also excluding stage changes until commit.
-    const [state] = await tx
+  // A single writer across all plans, also excluding stage changes until commit.
+  const [state] = await tx
+    .select()
+    .from(cutoverState)
+    .where(eq(cutoverState.id, 1))
+    .for("update");
+  if (!canPlan(state))
+    throw new GroupError(
+      "Groups can only be planned in Shadow or Switch with maintenance off.",
+    );
+  const ref = input.intent === "remove" ? input : input.plan;
+  if (ref) {
+    const [old] = await tx
       .select()
-      .from(cutoverState)
-      .where(eq(cutoverState.id, 1))
+      .from(plannedMerges)
+      .where(eq(plannedMerges.id, ref.id))
       .for("update");
-    if (!canPlan(state))
-      throw new GroupError(
-        "Groups can only be planned in Shadow or Switch with maintenance off.",
-      );
-    const ref = input.intent === "remove" ? input : input.plan;
-    if (ref) {
-      const [old] = await tx
-        .select()
-        .from(plannedMerges)
-        .where(eq(plannedMerges.id, ref.id))
-        .for("update");
-      if (
-        !old ||
-        old.status === "applied" ||
-        old.fieldChoices.revision !== ref.revision
-      )
-        throw new GroupError("This plan changed. Reload before editing it.");
-    }
-    if (input.intent === "remove") {
-      await tx.delete(plannedMerges).where(eq(plannedMerges.id, input.id));
-      return;
-    }
-    const keys = input.members.map((m) => m.key);
     if (
-      new Set(keys).size !== keys.length ||
-      !keys.includes(input.survivor) ||
-      keys.some((k) => Number(k.split(":")[1]) > 2147483647)
+      !old ||
+      old.status === "applied" ||
+      old.fieldChoices.revision !== ref.revision
     )
-      throw new GroupError(
-        "Choose distinct members and one survivor from the group.",
-        400,
-      );
-    const rows = await loadRows(tx, keys);
-    if (
-      rows.length !== keys.length ||
-      rows.some(
-        (r) =>
-          input.members.find((m) => m.key === r.key)?.fingerprint !==
-          r.fingerprint,
-      )
-    )
-      throw new GroupError(
-        "A member changed or was archived. Reload and review the current records.",
-      );
-    const reserved = await tx.select().from(plannedMergeMembers);
-    if (
-      reserved.some(
-        (m) =>
-          m.plannedMergeId !== ref?.id &&
-          keys.includes(m.legacyType + ":" + m.legacyId),
-      )
-    )
-      throw new GroupError(
-        "A member belongs to another plan. Reload to see its group.",
-      );
-    const people = planContacts(rows, input.contacts);
-    if (!people.valid)
-      throw new GroupError(
-        "Choose valid contact members and field sources.",
-        400,
-      );
-    const options = decisions(
-      rows,
-      input.survivor,
-      input.sources,
-      people.groups.map((g) => g.person),
+      throw new GroupError("This plan changed. Reload before editing it.");
+  }
+  if (input.intent === "remove") {
+    await tx.delete(plannedMerges).where(eq(plannedMerges.id, input.id));
+    return;
+  }
+  const keys = input.members.map((m) => m.key);
+  if (
+    new Set(keys).size !== keys.length ||
+    !keys.includes(input.survivor) ||
+    keys.some((k) => Number(k.split(":")[1]) > 2147483647)
+  )
+    throw new GroupError(
+      "Choose distinct members and one survivor from the group.",
+      400,
     );
-    const approved = input.intent === "approve";
-    const resolved: Sources = {};
-    for (const option of options) {
-      if (option.selected) resolved[option.field] = option.selected;
-      else if (approved)
-        throw new GroupError(
-          "Choose " + option.title + " before approval.",
-          400,
-        );
-    }
-    if (
-      Object.entries(input.sources).some(
-        ([field, key]) => resolved[field as keyof Sources] !== key,
-      ) ||
-      (approved && !resolved.name)
+  const rows = await loadRows(tx, keys);
+  if (
+    rows.length !== keys.length ||
+    rows.some(
+      (r) =>
+        input.members.find((m) => m.key === r.key)?.fingerprint !==
+        r.fingerprint,
     )
-      throw new GroupError("Select valid sources for the group fields.", 400);
-    if (approved && !people.complete)
-      throw new GroupError("Resolve contact differences before approval.", 400);
-    if (
-      approved &&
-      rows.find((r) => r.key === resolved.kind)?.kind === "individual" &&
-      people.groups.length !== 1
-    )
-      throw new GroupError("An individual must have exactly one contact.", 400);
-    const fieldChoices: GroupChoices = {
-      version: 2,
-      contacts: input.contacts,
-      revision: randomUUID(),
-      sources: resolved,
-      fingerprints: Object.fromEntries(rows.map((r) => [r.key, r.fingerprint])),
-    };
-    const now = new Date();
-    const values = {
-      fieldChoices,
-      note: input.note || null,
-      approvedAt: approved ? now : null,
-      approvedBy: approved ? userId : null,
-      updatedAt: now,
-      status: "planned" as const,
-      statusDetail: null,
-    };
-    const id = ref?.id ?? randomUUID();
-    if (ref) {
-      await tx
-        .update(plannedMerges)
-        .set(values)
-        .where(eq(plannedMerges.id, id));
-      await tx
-        .delete(plannedMergeMembers)
-        .where(eq(plannedMergeMembers.plannedMergeId, id));
-    } else
-      await tx
-        .insert(plannedMerges)
-        .values({ ...values, id, createdBy: userId });
-    await tx.insert(plannedMergeMembers).values(
-      rows.map((r) => ({
-        plannedMergeId: id,
-        legacyType: r.type,
-        legacyId: r.id,
-        isSurvivor: r.key === input.survivor,
-        approvedFingerprint: approved ? r.fingerprint : null,
-      })),
+  )
+    throw new GroupError(
+      "A member changed or was archived. Reload and review the current records.",
     );
-    return id;
-  });
+  const reserved = await tx.select().from(plannedMergeMembers);
+  if (
+    reserved.some(
+      (m) =>
+        m.plannedMergeId !== ref?.id &&
+        keys.includes(m.legacyType + ":" + m.legacyId),
+    )
+  )
+    throw new GroupError(
+      "A member belongs to another plan. Reload to see its group.",
+    );
+  const resolved = resolveGroup(rows, input);
+  const approved = input.intent === "approve";
+  const fieldChoices: GroupChoices = {
+    version: 2,
+    contacts: input.contacts,
+    revision: randomUUID(),
+    sources: resolved,
+    fingerprints: Object.fromEntries(rows.map((r) => [r.key, r.fingerprint])),
+  };
+  const now = new Date();
+  const values = {
+    fieldChoices,
+    note: input.note || null,
+    approvedAt: approved ? now : null,
+    approvedBy: approved ? userId : null,
+    updatedAt: now,
+    status: "planned" as const,
+    statusDetail: null,
+  };
+  const id = ref?.id ?? randomUUID();
+  if (ref) {
+    await tx.update(plannedMerges).set(values).where(eq(plannedMerges.id, id));
+    await tx
+      .delete(plannedMergeMembers)
+      .where(eq(plannedMergeMembers.plannedMergeId, id));
+  } else
+    await tx.insert(plannedMerges).values({ ...values, id, createdBy: userId });
+  await tx.insert(plannedMergeMembers).values(
+    rows.map((r) => ({
+      plannedMergeId: id,
+      legacyType: r.type,
+      legacyId: r.id,
+      isSurvivor: r.key === input.survivor,
+      approvedFingerprint: approved ? r.fingerprint : null,
+    })),
+  );
+  return id;
+}
+
+export function resolveGroup(
+  rows: GroupRow[],
+  input: Pick<
+    Exclude<z.infer<typeof command>, { intent: "remove" }>,
+    "sources" | "contacts" | "survivor" | "intent"
+  >,
+) {
+  const people = planContacts(rows, input.contacts);
+  if (!people.valid)
+    throw new GroupError(
+      "Choose valid contact members and field sources.",
+      400,
+    );
+  const options = decisions(
+    rows,
+    input.survivor,
+    input.sources,
+    people.groups.map((g) => g.person),
+  );
+  const approved = input.intent === "approve";
+  const resolved: Sources = {};
+  for (const option of options) {
+    if (option.selected) resolved[option.field] = option.selected;
+    else if (approved)
+      throw new GroupError("Choose " + option.title + " before approval.", 400);
+  }
+  if (
+    Object.entries(input.sources).some(
+      ([field, key]) => resolved[field as keyof Sources] !== key,
+    ) ||
+    (approved && !resolved.name)
+  )
+    throw new GroupError("Select valid sources for the group fields.", 400);
+  if (approved && !people.complete)
+    throw new GroupError("Resolve contact differences before approval.", 400);
+  if (
+    approved &&
+    rows.find((r) => r.key === resolved.kind)?.kind === "individual" &&
+    people.groups.length !== 1
+  )
+    throw new GroupError("An individual must have exactly one contact.", 400);
+  return resolved;
 }

@@ -81,6 +81,8 @@ The mapping is mechanical and the old data is not uniform. Some display names re
 
 An override table beside the copy was rejected: it would make old and new disagree on purpose, which is the condition Check exists to rule out. Fixing through the bulk import was rejected as too indirect for this many rows.
 
+**Review transfer.** In Shadow, Admin and Dev can [transfer approved names and planned groups](../cutover-review-transfer.md) between verified databases. Preview is read-only. Confirmation rechecks the source baseline, destination state and group decisions before writing in one transaction with the destination actor. Independent reviews, overlapping plans and holds remain for manual resolution. Sync and Check follow separately.
+
 **Groups.** Which records are one Organization: two people at one business, or a Customer and a Vendor that are the same company. The old tables cannot hold a group, so nothing is merged before Unlock. Each group is saved as a planned merge with its survivor, members, field choices, and approver.
 
 - Suggestions use ADR-0013's signals. Nothing is grouped without a person approving it.

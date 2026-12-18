@@ -105,6 +105,8 @@ cython_debug/
 pgdata/
 
 # Backup files
+*.cutover
+*.dpapi
 *.bak
 *.tmp
 *~

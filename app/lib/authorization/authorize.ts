@@ -53,6 +53,7 @@ const POLICY = {
   // the review list, running Sync, and saving a review.
   "cutover.view": { roles: ELEVATED_STAFF },
   "cutover.sync": { roles: ELEVATED_STAFF },
+  "cutover.transfer": { roles: ELEVATED_STAFF },
   "cutover.review": { roles: ELEVATED_STAFF },
   "cutover.groups": { roles: ELEVATED_STAFF },
 } as const satisfies Record<string, ActionPolicy>;

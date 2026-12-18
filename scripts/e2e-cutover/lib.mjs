@@ -3,6 +3,8 @@
  * server, the production app server behind the local-only guard, a database
  * connection for seeding and asserting, and Puppeteer helpers.
  */
+import process from "node:process";
+import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import http from "node:http";
@@ -147,6 +149,7 @@ function appEnv(url) {
     S3_ACCESS_KEY_ID: "test",
     S3_SECRET_ACCESS_KEY: "test",
     S3_BUCKET: "rfq-contract",
+    CUTOVER_TRANSFER_KEY: "ab".repeat(32),
     CUTOVER_STARTUP_WAIT_MS: "0",
   };
 }

@@ -48,6 +48,8 @@ vi.mock("~/lib/organizations/review.server", () => ({
 }));
 
 import { ReviewError } from "~/lib/organizations/review.server";
+import * as download from "~/routes/_protected.cutover.export";
+import * as transfer from "~/routes/_protected.cutover.transfer";
 import * as status from "~/routes/_protected.cutover._index";
 import * as review from "~/routes/_protected.cutover.review";
 import * as groups from "~/routes/_protected.cutover.groups";
@@ -93,6 +95,9 @@ const saveFields = {
 
 /** Every new loader and action, with a request that would do something if allowed. */
 const HANDLERS: Array<[string, () => Promise<Response>]> = [
+  ["transfer page", () => call(transfer.loader, new Request("http://localhost/cutover/transfer"))],
+  ["transfer action", () => call(transfer.action, post("/cutover/transfer",{intent:"apply"}))],
+  ["review download", () => call(download.loader, new Request("http://localhost/cutover/export"))],
   ["groups loader", () => call(groups.loader, new Request("http://localhost/cutover/groups"))],
   ["groups action", () => call(groups.action, post("/cutover/groups", { group: "{}" }))],
   ["status page loader", () => call(status.loader, new Request("http://localhost/cutover"))],

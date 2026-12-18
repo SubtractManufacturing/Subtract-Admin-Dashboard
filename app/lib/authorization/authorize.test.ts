@@ -31,6 +31,7 @@ const ADMIN_ONLY: Action[] = [
   "export.vendors",
   "cutover.view",
   "cutover.sync",
+  "cutover.transfer",
   "cutover.review",
   "cutover.groups",
 ];
