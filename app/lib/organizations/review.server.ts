@@ -14,11 +14,10 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 
-import { createEvent } from "../events";
 import { parties, partyHash } from "./transfer-rows.server";
 import { updateCustomer } from "../customers";
 import { db } from "../db";
-import { customers, cutoverState, cutoverReviewMarks, users, vendors } from "../db/schema";
+import { customers, cutoverState, cutoverReviewMarks, eventLogs, users, vendors } from "../db/schema";
 import { updateVendor } from "../vendors";
 import {
   blankToNull,
@@ -167,6 +166,23 @@ export type ReviewSaveResult = {
 
 const sameStored = (a: string | null, b: string | null) => (a ?? null) === (b ?? null);
 
+/** Preview and save must agree on the exact names that would be stored. */
+export function reviewChanges(current: NameColumns, requested: Partial<NameColumns>) {
+  const changes: Partial<NameColumns> = {};
+  if (requested.displayName !== undefined) {
+    const displayName = requested.displayName.trim();
+    if (!displayName) return null;
+    if (displayName !== current.displayName) changes.displayName = displayName;
+  }
+  for (const field of ["companyName", "contactName"] as const) {
+    if (requested[field] === undefined) continue;
+    const value = blankToNull(requested[field]);
+    if (value === null && blankToNull(current[field]) === null) continue;
+    if (value !== current[field]) changes[field] = value;
+  }
+  return changes;
+}
+
 /**
  * Save a review: write the edited fields to the old row (if any), then mark
  * the row as reviewed for the result it now maps to.
@@ -216,19 +232,8 @@ export async function saveLocked(tx: Tx, input: ReviewSave, actor: ReviewActor):
     );
   }
 
-  const changes: Partial<NameColumns> = {};
-  if (input.changes.displayName !== undefined) {
-    const displayName = input.changes.displayName.trim();
-    if (!displayName) throw new ReviewError(400, "The display name cannot be empty.");
-    if (displayName !== current.displayName) changes.displayName = displayName;
-  }
-  for (const field of ["companyName", "contactName"] as const) {
-    if (input.changes[field] === undefined) continue;
-    const value = blankToNull(input.changes[field]);
-    // Clearing a field that is already blank changes nothing.
-    if (value === null && blankToNull(current[field]) === null) continue;
-    if (value !== current[field]) changes[field] = value;
-  }
+  const changes = reviewChanges(current, input.changes);
+  if (!changes) throw new ReviewError(400, "The display name cannot be empty.");
 
   const changedFields = Object.keys(changes) as Array<keyof NameColumns>;
   if (changedFields.length > 0) {
@@ -238,11 +243,14 @@ export async function saveLocked(tx: Tx, input: ReviewSave, actor: ReviewActor):
     else await updateVendor(input.id, changes, eventContext, tx);
     const [after] = await parties(tx, input.type, input.id);
     // Only hashes go in the cutover event. A result mark alone cannot prove an edit.
-    await createEvent({
+    await tx.insert(eventLogs).values({
+      // now() dates the transaction, which may have started before the
+      // preceding writer. Stamp this statement while holding the row lock.
+      createdAt: sql`statement_timestamp()`,
       entityType: "system", entityId: "cutover", eventType: "cutover_review_edit",
       eventCategory: "system", title: "Review names corrected", ...eventContext,
       metadata: { key: input.type + ":" + input.id, before: partyHash(before), after: partyHash(after) },
-    }, tx);
+    });
   }
 
   const row: NameColumns = { ...current, ...changes };

@@ -23,6 +23,10 @@ const bundle: Bundle = {
   groups: [],
 };
 beforeEach(() => {
+  for (const key of ["CUTOVER_PRODUCTION_TARGET", "CUTOVER_REHEARSAL_TARGET", "CUTOVER_LOCAL_ID"]) {
+    vi.stubEnv(key, undefined);
+    vi.stubEnv(key + "_FILE", undefined);
+  }
   vi.stubEnv("CUTOVER_TRANSFER_KEY", "ab".repeat(32));
   vi.stubEnv("CUTOVER_TRANSFER_KEY_FILE", undefined);
   clearEnvCache();
@@ -50,6 +54,25 @@ it("distinguishes physical projects including pooler hosts and refuses wrong tar
   expect(() => routing(source, target)).toThrow();
   expect(() => routing(target, target)).toThrow();
   expect(() => routing("c".repeat(20), source)).toThrow();
+});
+it("requires distinct configured identities even for identical loopback URLs", () => {
+  const url = "postgres://localhost:5432/postgres";
+  expect(() => destination(url)).toThrow("CUTOVER_LOCAL_ID");
+  vi.stubEnv("CUTOVER_LOCAL_ID", "local-0123456789abcdef");
+  clearEnvCache();
+  const first = destination(url);
+  vi.stubEnv("CUTOVER_LOCAL_ID", "local-abcdef0123456789");
+  clearEnvCache();
+  expect(() => routing(first, destination(url))).toThrow("Wrong destination");
+});
+it("round trips a JSON-escaped fingerprint longer than either name", () => {
+  const final = { displayName: "\\".repeat(4096), companyName: null, contactName: null };
+  const hash = "f".repeat(64);
+  const file = encrypt({ ...bundle, rows: [{
+    key: "customer:1", expected: hash, content: hash, final, status: "review",
+    mark: { by: "qa", at: bundle.exportedAt }, result: fingerprint(final), reason: null,
+  }] });
+  expect(decrypt(file).rows[0].result).toBe(fingerprint(final));
 });
 it("authenticates the entire file and rejects malformed input or an invalid key", () => {
   const file = encrypt(bundle);

@@ -106,8 +106,13 @@ export default function Transfer() {
   }>();
   const busy = useNavigation().state !== "idle";
   const [changed, setChanged] = useState(false);
-  const [filter, setFilter] = useState("");
+  const [selectedStatus, setFilter] = useState("");
   const report = changed ? null : result?.report;
+  const filter = (selectedStatus === "new"
+    ? report?.arrivals.length
+    : report?.rows.some((row) => row.status === selectedStatus))
+    ? selectedStatus
+    : "";
   return (
     <main className="mx-auto max-w-6xl space-y-5 p-5 break-words text-gray-900 dark:text-gray-100">
       <Link to="/cutover" className="underline">

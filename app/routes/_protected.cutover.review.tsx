@@ -127,6 +127,7 @@ function ReviewRowForm({
   const key = rowKey(row);
   const fetcher = useFetcher<typeof action>();
   const submitted = useRef<FormValues | null>(null);
+  const handled = useRef<unknown>(null);
   const [values, setValues] = useState<FormValues>(() => valuesOf(row));
   const [replaced, setReplaced] = useState(false);
   const latest = useRef(values);
@@ -137,7 +138,8 @@ function ReviewRowForm({
   useEffect(() => {
     // A successful submission reconciles fields individually below, including
     // normalized saves where the loader returns exactly the previous names.
-    if (submitted.current && fetcher.data?.ok) return;
+    // Remix retains the previous response while the next POST is submitting.
+    if (submitted.current && fetcher.state !== "submitting" && fetcher.data?.ok && fetcher.data !== handled.current) return;
     const now = valuesOf(row);
     const typed = latest.current;
     const differs = (Object.keys(now) as Array<keyof FormValues>).some((field) => typed[field] !== now[field]);
@@ -162,7 +164,6 @@ function ReviewRowForm({
   const nameHint = preview.contactName === null ? firstNameFromEmail(row.email) : null;
 
   const busy = fetcher.state !== "idle";
-  const handled = useRef<unknown>(null);
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data || handled.current === fetcher.data) return;
     handled.current = fetcher.data;

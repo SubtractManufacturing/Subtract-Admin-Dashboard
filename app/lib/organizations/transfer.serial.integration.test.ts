@@ -11,16 +11,21 @@ import {
   plannedMerges,
 } from "../db/schema";
 import { recordShadowStage } from "./stage.server";
-import { saveReview } from "./review.server";
+import { clearReview, loadReviewRows, saveLocked, saveReview } from "./review.server";
 import { loadGroups, saveGroup } from "./groups.server";
 import { decrypt, encrypt, fingerprint, names, settings } from "./transfer-format.server";
 import { convertLegacy } from "./transfer-legacy.server";
-import { parties } from "./transfer-rows.server";
+import { parties, partyHash } from "./transfer-rows.server";
 import { exportReviews, transfer } from "./transfer.server";
 
 const qa = createCutoverFixture("export"),
   dest = createCutoverFixture("import");
 beforeAll(async () => {
+  for (const key of ["CUTOVER_PRODUCTION_TARGET", "CUTOVER_REHEARSAL_TARGET", "CUTOVER_LOCAL_ID"]) {
+    vi.stubEnv(key, undefined);
+    vi.stubEnv(key + "_FILE", undefined);
+  }
+  vi.stubEnv("CUTOVER_LOCAL_ID", "local-0123456789abcdef");
   await recordShadowStage();
   await qa.seedUser();
   await dest.seedUser();
@@ -265,6 +270,50 @@ it("transfers corrections and a mixed-role contact plan atomically, with replay 
   await expect(
     transfer(encrypt({ ...b, target: "x".repeat(20) }), dest.actor),
   ).rejects.toThrow("Wrong destination");
+});
+
+it("orders corrections by the locked writes and exports the current row after Undo", async () => {
+  const c = await qa.seedCustomer({ displayName: "First" });
+  const input = { type: "customer" as const, id: c.id, seen: c };
+  const here = settings().here;
+  const entry = async () => decrypt(await exportReviews(here)).rows.find(r => r.key === "customer:" + c.id)!;
+  const original = await entry();
+  await db.transaction(async tx => {
+    // This transaction starts first, but acquires the customer lock last.
+    await tx.execute(sql`select now()`);
+    await saveReview({ ...input, changes: { displayName: "Second" } }, qa.actor);
+    await saveLocked(tx, {
+      ...input, seen: { ...c, displayName: "Second" }, changes: { displayName: "Third" },
+    }, qa.actor);
+  });
+  expect(await entry()).toMatchObject({ status: "review", expected: original.expected });
+  const row = (await loadReviewRows()).find(r => r.type === "customer" && r.id === c.id)!;
+  await clearReview("customer", c.id, row.revision);
+  const current = await db.transaction(async tx => (await parties(tx, "customer", c.id))[0]);
+  expect(await entry()).toMatchObject({ status: "unreviewed", expected: partyHash(current) });
+});
+
+it("excludes blank-to-null no-ops without blocking valid clears", async () => {
+  const here = settings().here;
+  const a = await qa.seedCustomer({ companyName: "  " });
+  const b = await qa.seedCustomer({ companyName: "Clear me" });
+  const bundle = decrypt(await exportReviews(here));
+  bundle.groups = [];
+  bundle.rows = bundle.rows.filter(r => [a.id, b.id].some(id => r.key === "customer:" + id));
+  for (const r of bundle.rows) {
+    r.final.companyName = null;
+    r.result = fingerprint(r.final);
+    r.status = "review";
+    r.reason = null;
+    r.mark = { by: qa.userId, at: bundle.exportedAt };
+  }
+  const file = encrypt(bundle);
+  const preview = await transfer(file, dest.actor);
+  expect(preview.counts).toMatchObject({ "invalid correction": 1, correct: 1 });
+  await transfer(file, dest.actor, { token: preview.token, destination: here });
+  const company = async (id: number) => (await db.select().from(customers).where(eq(customers.id, id)))[0].companyName;
+  expect(await company(a.id)).toBe("  ");
+  expect(await company(b.id)).toBeNull();
 });
 
 it("rehearses a full synthetic historical capture with corrections, unchanged marks and a held conflict", async () => {

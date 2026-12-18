@@ -826,9 +826,22 @@ async function scenarios(browser, ids) {
     input.files = data.files;
     input.dispatchEvent(new Event("change", {bubbles:true}));
   }, here);
+  const [arrival] = await sql`insert into customers (display_name) values ('Preview arrival') returning id`;
+  await page.click('button[value="preview"]');
+  const filter = '[data-testid="transfer-report"] select';
+  await page.waitForSelector(filter + ' option[value="new"]');
+  await page.select(filter, "new");
+  equal("arrival filter isolates the new row", await page.$$eval("tbody tr", rows => rows.length), 1);
+  await sql`delete from customers where id=${arrival.id}`;
   await sql`delete from cutover_review_marks where legacy_type='customer' and legacy_id=${ids.person}`;
   await page.click('button[value="preview"]');
   await page.waitForSelector('button[value="apply"]');
+  await page.waitForSelector(filter + ' option[value="new"]', { hidden: true });
+  equal("a vanished filter resets to all records", await page.$eval(filter, select => select.value), "");
+  check("a fresh preview shows the newly eligible customer", await page.$$eval(
+    '[data-testid="transfer-report"] tbody tr', (rows, key) =>
+      rows.some(tr => tr.querySelector("th").textContent === key && tr.textContent.includes("approve")),
+    `customer:${ids.person}`));
   equal("preview leaves the mark absent", await markOf("customer", ids.person), undefined);
   await fill(page,'input[name="destination"]',here);
   await page.click('input[name="confirm"]');
@@ -837,6 +850,38 @@ async function scenarios(browser, ids) {
   if (await page.$('[role="alert"]')) throw new Error(await text(page,'[role="alert"]'));
   equal("transfer records the signed-in reviewer", (await markOf("customer",ids.person))?.reviewed_by,ADMIN.id);
   check("reconciliation link available", (await text(page,'[data-testid="transfer-report"]')).includes("Run Sync and Check"));
+  begin("10. A previous success cannot hide a concurrent review conflict");
+  const conflicts = [];
+  const session = await openSession(browser, ADMIN, "review conflict", conflicts);
+  const reviewer = session.page;
+  await goto(reviewer, "/cutover/review");
+  await saveRow(reviewer, "customer", ids.unnamed);
+  const target = row("customer", ids.unnamed);
+  await fill(reviewer, target + ' input[name="displayName"]', "My pending change");
+  // Pause only this POST. Saving another row revalidates the list while the
+  // first fetcher still holds its earlier successful response.
+  await reviewer.setRequestInterception(true);
+  let held;
+  reviewer.on("request", request => {
+    if (!held && request.method() === "POST" && request.url().includes("/cutover/review")) {
+      held = request;
+    } else void request.continue();
+  });
+  const pending = reviewer.waitForRequest(request => request.method() === "POST");
+  await reviewer.click(target + ' [data-testid="save"]');
+  await pending;
+  try {
+    await sql`update customers set display_name='External correction' where id=${ids.unnamed}`;
+    await reviewer.click(row("customer", ids.hinted) + ' [data-testid="save"]');
+    await reviewer.waitForSelector(row("customer", ids.hinted) + '[data-state="reviewed"]');
+  } finally {
+    await held.continue();
+  }
+  await reviewer.waitForSelector(target + ' [data-testid="row-error"]');
+  equal("the conflicting save restores the latest stored name",
+    (await rowInputs(reviewer, "customer", ids.unnamed)).displayName, "External correction");
+  equal("only the stale review returned 409", conflicts.filter(p => p.kind === "response").map(p => p.detail.slice(0, 3)), ["409"]);
+  await session.context.close();
   equal("the stage is still Shadow", (await one(sql`select stage from cutover_state`)).stage, "shadow");
   equal("the admin session saw no console errors and no failed requests", problems, []);
 }

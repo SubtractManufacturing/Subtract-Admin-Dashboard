@@ -149,6 +149,7 @@ function appEnv(url) {
     S3_ACCESS_KEY_ID: "test",
     S3_SECRET_ACCESS_KEY: "test",
     S3_BUCKET: "rfq-contract",
+    CUTOVER_LOCAL_ID: "local-0123456789abcdef",
     CUTOVER_TRANSFER_KEY: "ab".repeat(32),
     CUTOVER_STARTUP_WAIT_MS: "0",
   };

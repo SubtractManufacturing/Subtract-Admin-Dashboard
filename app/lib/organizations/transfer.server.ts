@@ -10,7 +10,7 @@ import {
   saveGroupIn,
   GroupError,
 } from "./groups.server";
-import { saveLocked, type ReviewActor } from "./review.server";
+import { reviewChanges, saveLocked, type ReviewActor } from "./review.server";
 import { mapLegacyNames } from "./mapping";
 import {
   parties,
@@ -156,7 +156,7 @@ export async function exportReviews(target: string) {
               : null;
         return {
           key: p.key,
-          expected: edit?.before ?? partyHash(p),
+          expected: m && edit ? edit.before : partyHash(p),
           content: partyContent(p),
           final: namesOf(p),
           status: !m ? "unreviewed" : reason ? "hold" : "review",
@@ -214,15 +214,9 @@ function decide(b: Bundle, s: State) {
       if (s.receipts.has(receipt(r))) return "previously undone";
       if (partyHash(p, legacy) !== r.expected) return "stale";
       if (changed && reserved.has(r.key)) return "plan conflict";
-      for (const k of nameKeys) {
-        const value = r.final[k];
-        if (
-          k in changes &&
-          value !== null &&
-          (!value.trim() || value.trim() !== value)
-        )
-          return "invalid correction";
-      }
+      const normalized = reviewChanges(p, changes);
+      if (!normalized || !sameNames({ ...p, ...normalized }, r.final))
+        return "invalid correction";
       return changed ? "correct" : "approve";
     };
     return {

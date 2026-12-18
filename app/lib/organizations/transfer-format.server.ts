@@ -23,8 +23,14 @@ export const MAX_BYTES = 4 * 1024 * 1024;
 export const site = z.string().regex(/^(?:[a-z0-9]{20}|local-[a-f0-9]{16})$/);
 export function destination(url: string) {
   const u = new URL(url);
-  if (["localhost", "127.0.0.1", "[::1]"].includes(u.hostname))
-    return "local-" + digest(u.host + u.pathname).slice(0, 16);
+  if (["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) {
+    const id = getEnv("CUTOVER_LOCAL_ID");
+    requireCondition(
+      id && /^local-[a-f0-9]{16}$/.test(id),
+      "Set CUTOVER_LOCAL_ID to a unique local- identifier with 16 lowercase hex digits for this database.",
+    );
+    return id;
+  }
   const direct = /^db\.([a-z0-9]{20})\.supabase\.co$/.exec(u.hostname)?.[1];
   const pooled =
     u.hostname.endsWith(".pooler.supabase.com") &&
@@ -88,7 +94,8 @@ export const rowSchema = z.strictObject({
   final: names,
   status: z.enum(["review", "hold", "unreviewed"]),
   mark: provenance.nullable(),
-  result: text.nullable(),
+  // JSON can escape each code unit as six characters and repeat the name.
+  result: z.string().max(2 * 4096 * 6 + 64).refine((s) => !s.includes("\0")).nullable(),
   reason: z
     .enum(["source changed", "source hold", "stale approval", "no review"])
     .nullable(),

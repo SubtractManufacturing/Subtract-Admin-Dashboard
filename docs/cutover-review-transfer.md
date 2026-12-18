@@ -14,7 +14,9 @@ For a local rehearsal, set the file path in the server's PowerShell session befo
 $env:CUTOVER_TRANSFER_KEY_FILE = 'C:\private\review-transfer.key'
 ```
 
-The connected identifier is read from the configured database endpoint. A Supabase direct hostname or the pooler login gives the physical project reference. Local PostgreSQL uses a hash of host, port and database name. Use separate direct endpoints for clones. Avoid tunnels or proxies that can silently change the underlying database. Unsupported endpoints fail closed.
+For Supabase the direct hostname or pooler login supplies the project reference. Use separate direct endpoints for clones. Avoid tunnels or proxies that can silently change the underlying database. Unsupported endpoints fail closed.
+
+For local PostgreSQL, set `CUTOVER_LOCAL_ID` to a unique identifier for that database. Generate it once with `node -p "'local-' + require('node:crypto').randomBytes(8).toString('hex')"` and keep it stable between restarts. Give each new clone its own value, even when it reuses a host, port or database name. A local rehearsal must also set `CUTOVER_REHEARSAL_TARGET` to that identifier.
 
 For ordinary exports, enter the intended destination's identifier from its transfer page. For rehearsal of a file already bound to production, set these variables **on the isolated clone web process only**.
 
