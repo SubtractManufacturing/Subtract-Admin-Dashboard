@@ -6,6 +6,18 @@
 
 * **toolpath:** move quote uploads to async pg-boss queue workers with background report polling
 
+## [1.9.0](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.8.7...v1.9.0) (2026-12-18)
+
+
+### Features
+
+* **cutover:** Shadow part 1 — schema, Sync, Check, stage row, status page, review list ([#196](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/196) step 2) ([#204](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/204)) ([da7d2f4](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/da7d2f4dd408dc17dc37e70ca27c3f699fb90f57))
+
+
+### Bug Fixes
+
+* **deps:** update cross-spawn and ws and backport React Router path matching fix ([#205](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/205)) ([d13ce47](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/d13ce47c4f98b63069c76b8197e68bcef564459b))
+
 ## [1.8.7](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.8.6...v1.8.7) (2026-11-18)
 
 
