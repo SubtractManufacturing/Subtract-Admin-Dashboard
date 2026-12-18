@@ -79,7 +79,8 @@ export function getInvoicePresetFields(
         amountDueDisplay: formatCurrency(0),
         amountPaidDefaultText: undefined,
         amountPaidUsePlaceholder: false,
-        dueDateDisplay: "Paid in full",
+        // Delivery Date is a ship date, not a payment field; keep it as-is.
+        dueDateDisplay: defaultDue,
         paymentTermsDisplay: "Paid in full",
         notesOverride:
           "Thank you for your payment. Your business is greatly appreciated.",

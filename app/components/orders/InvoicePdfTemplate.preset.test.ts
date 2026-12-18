@@ -24,6 +24,18 @@ describe("getInvoicePresetFields", () => {
       "We've received your purchase order and confirm the line items and amounts below. Payment is still due",
     );
   });
+
+  it("paid keeps the order delivery date and marks terms paid in full", () => {
+    const deliveryDate = new Date(2026, 2, 15);
+    const paid = getInvoicePresetFields("paid", { ...ctx, deliveryDate });
+    const unpaid = getInvoicePresetFields("default", { ...ctx, deliveryDate });
+
+    expect(paid.dueDateDisplay).toBe(unpaid.dueDateDisplay);
+    expect(paid.dueDateDisplay).not.toBe("Paid in full");
+    expect(paid.paymentTermsDisplay).toBe("Paid in full");
+    expect(paid.amountPaidDisplay).toBe(formatCurrency(100));
+    expect(paid.amountDueDisplay).toBe(formatCurrency(0));
+  });
 });
 
 describe("invoicePresetsForEntity", () => {
