@@ -576,7 +576,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const updated = await updateCustomer(customer.id, {
           displayName,
           companyName: companyName || null,
-          contactName: contactName || null,
+          ...(formData.has("contactName") ? { contactName: contactName || null } : {}),
           title: title || null,
           email: email || null,
           phone: phone || null,
