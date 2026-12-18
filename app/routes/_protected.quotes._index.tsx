@@ -27,6 +27,7 @@ import type {
 } from "~/lib/quotes";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getNextQuoteNumber } from "~/lib/number-generator";
+import { sortQuotesForList } from "~/lib/quote-sort";
 import { isRfqIntakeEnabled } from "~/lib/rfq-intake/storage.server";
 import { syncRfqIntake } from "~/lib/rfq-intake/sync.server";
 import { loadManualQuoteReceivedEmailUiState } from "~/lib/email/quote-received-email-readiness.server";
@@ -200,7 +201,7 @@ export default function QuotesIndex() {
     }
   };
 
-  const filteredQuotes = quotes.filter((quote: QuoteWithRelations) => {
+  const matchingQuotes: QuoteWithRelations[] = quotes.filter((quote: QuoteWithRelations) => {
     const matchesSearch =
       searchQuery === "" ||
       quote.quoteNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -226,6 +227,9 @@ export default function QuotesIndex() {
 
     return matchesSearch && matchesStatus && shouldShow;
   });
+
+  // RFQ and Draft quotes stay pinned to the top; newest-first within each group.
+  const filteredQuotes = sortQuotesForList(matchingQuotes);
 
   const getStatusStyle = (status: string) => {
     switch (status.toLowerCase()) {
