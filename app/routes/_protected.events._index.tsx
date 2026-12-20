@@ -24,6 +24,7 @@ import { CUTOVER_EVENT_ENTITY } from "~/lib/organizations/stage.server";
 import Button from "~/components/shared/Button";
 import Modal from "~/components/shared/Modal";
 import { tableStyles } from "~/utils/tw-styles";
+import { hasTextSelection } from "~/hooks/useRowLink";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { user, userDetails, actor, headers } = await requireAuth(request);
@@ -726,19 +727,33 @@ export default function EventsPage() {
                 <th className={tableStyles.headerCell}>Entity</th>
                 <th className={tableStyles.headerCell}>Event</th>
                 <th className={tableStyles.headerCell}>User</th>
-                <th className={tableStyles.headerCell}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {events.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className={tableStyles.emptyState}>
+                  <td colSpan={4} className={tableStyles.emptyState}>
                     No events found
                   </td>
                 </tr>
               ) : (
                 displayedEvents.map((event: EventLog) => (
-                  <tr key={event.id} className={`${tableStyles.row} ${event.isDismissed ? 'opacity-60' : ''}`}>
+                  <tr
+                    key={event.id}
+                    className={`${tableStyles.row} cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 dark:focus-visible:outline-blue-400 ${event.isDismissed ? 'opacity-60' : ''}`}
+                    onClick={() => {
+                      if (hasTextSelection()) return;
+                      handleViewDetails(event);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleViewDetails(event);
+                      }
+                    }}
+                    tabIndex={0}
+                    aria-label={`View details: ${event.title}`}
+                  >
                     <td className={tableStyles.cell}>
                       <div>{new Date(event.createdAt).toLocaleString()}</div>
                       <div className="text-xs text-gray-500">
@@ -770,14 +785,6 @@ export default function EventsPage() {
                     </td>
                     <td className={tableStyles.cell}>
                       {event.userEmail || "System"}
-                    </td>
-                    <td className={tableStyles.cell}>
-                      <button
-                        onClick={() => handleViewDetails(event)}
-                        className="text-blue-600 hover:underline"
-                      >
-                        View Details
-                      </button>
                     </td>
                   </tr>
                 ))

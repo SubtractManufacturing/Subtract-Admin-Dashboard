@@ -1,7 +1,6 @@
 import { json, LoaderFunctionArgs, ActionFunctionArgs, redirect, unstable_parseMultipartFormData, unstable_createMemoryUploadHandler } from "@remix-run/node";
 import { useLoaderData, Link, useFetcher, useRevalidator } from "@remix-run/react";
 import { useState, useEffect, type ReactElement } from "react";
-import { Eye } from "lucide-react";
 import { getCustomer, updateCustomer, archiveCustomer, getCustomerOrders, getCustomerQuotes, getCustomerStats, getCustomerWithAttachments, type CustomerEventContext, type CustomerQuote } from "~/lib/customers";
 import { authorizeAttachmentDeletion, getAttachment, createAttachment, deleteAttachment, deleteAttachmentByS3Key, linkAttachmentToCustomer, unlinkAttachmentFromCustomer, linkAttachmentToPart, type AttachmentEventContext } from "~/lib/attachments";
 import type { Vendor, Part, Customer } from "~/lib/db/schema";
@@ -33,6 +32,7 @@ import { listCustomerCommunications } from "~/lib/crm";
 import { statusStyles } from "~/utils/tw-styles";
 import CustomerCommunicationsSection from "~/components/crm/CustomerCommunicationsSection";
 import LogCommunicationModal from "~/components/crm/LogCommunicationModal";
+import { useRowLink } from "~/hooks/useRowLink";
 
 type CustomerOrder = {
   id: number;
@@ -766,6 +766,7 @@ export default function CustomerDetails() {
     ? `/customers/${customer.id}`
     : undefined;
   const revalidator = useRevalidator();
+  const rowLink = useRowLink();
   const [isEditingInfo, setIsEditingInfo] = useState(false);
   const [isEditingContact, setIsEditingContact] = useState(false);
   const [isEditingBillingAddress, setIsEditingBillingAddress] = useState(false);
@@ -1604,16 +1605,15 @@ export default function CustomerDetails() {
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                           Valid Until
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                          Actions
-                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                       {visibleQuotes.map((quote) => (
-                        <tr key={quote.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
+                        <tr key={quote.id} {...rowLink(`/quotes/${quote.id}`)} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700">
                           <td className="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">
-                            {quote.quoteNumber}
+                            <Link to={`/quotes/${quote.id}`} onClick={(e) => e.stopPropagation()} className="hover:underline focus:outline-none focus-visible:underline">
+                              {quote.quoteNumber}
+                            </Link>
                           </td>
                           <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                             {formatDate(quote.createdAt)}
@@ -1628,15 +1628,6 @@ export default function CustomerDetails() {
                           </td>
                           <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                             {quote.validUntil ? formatDate(quote.validUntil) : "--"}
-                          </td>
-                          <td className="px-4 py-4 whitespace-nowrap text-sm">
-                            <Link
-                              to={`/quotes/${quote.id}`}
-                              className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300"
-                            >
-                              <Eye className="w-4 h-4" />
-                              View
-                            </Link>
                           </td>
                         </tr>
                       ))}
@@ -1679,18 +1670,17 @@ export default function CustomerDetails() {
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                           Total
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                          Actions
-                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                       {(orders as CustomerOrder[])
                         .filter(order => showCompletedOrders || order.status.toLowerCase() !== 'completed')
                         .map(order => (
-                        <tr key={order.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
+                        <tr key={order.id} {...rowLink(`/orders/${order.orderNumber}`)} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700">
                           <td className="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">
-                            {order.orderNumber}
+                            <Link to={`/orders/${order.orderNumber}`} onClick={(e) => e.stopPropagation()} className="hover:underline focus:outline-none focus-visible:underline">
+                              {order.orderNumber}
+                            </Link>
                           </td>
                           <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                             {formatDate(order.createdAt)}
@@ -1702,14 +1692,6 @@ export default function CustomerDetails() {
                           </td>
                           <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100">
                             {formatCurrency(parseFloat(order.totalPrice || '0'))}
-                          </td>
-                          <td className="px-4 py-4 whitespace-nowrap text-sm">
-                            <Link
-                              to={`/orders/${order.orderNumber}`}
-                              className="text-blue-600 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300"
-                            >
-                              View
-                            </Link>
                           </td>
                         </tr>
                       ))}
