@@ -6,6 +6,13 @@
 
 * **toolpath:** move quote uploads to async pg-boss queue workers with background report polling
 
+## [1.10.0](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.9.2...v1.10.0) (2026-12-20)
+
+
+### Features
+
+* **tables:** drop View action columns; click the row to open it ([#211](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/211)) ([476efa5](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/476efa5f50ffe99de1cc4de8ee80ee4ffbbf0b42))
+
 ## [1.9.2](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.9.1...v1.9.2) (2026-12-18)
 
 
