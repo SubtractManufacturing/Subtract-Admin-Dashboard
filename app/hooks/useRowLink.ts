@@ -7,6 +7,14 @@ function openInNewTab(href: string) {
 }
 
 /**
+ * True when the user has text selected, e.g. a click that ended a drag-select
+ * inside a row. Row click handlers should bail so copying text doesn't navigate.
+ */
+export function hasTextSelection(): boolean {
+  return !!window.getSelection()?.toString();
+}
+
+/**
  * Makes a whole table row (or card) act as a link to `href`:
  * - left click navigates
  * - ctrl/cmd + click or middle click opens the target in a new tab
@@ -14,6 +22,9 @@ function openInNewTab(href: string) {
  * Spread the returned props onto the row element:
  *   const rowLink = useRowLink();
  *   <tr {...rowLink(`/orders/${order.orderNumber}`)} className="cursor-pointer ...">
+ *
+ * A plain click that ends a text selection does nothing, so users can still
+ * select and copy row text.
  *
  * Interactive children (buttons, links) should call `e.stopPropagation()` or
  * `e.preventDefault()` so their own click doesn't also trigger the row.
@@ -34,6 +45,7 @@ export function useRowLink() {
           openInNewTab(href);
           return;
         }
+        if (hasTextSelection()) return;
         navigate(href);
       },
       onAuxClick: (e: MouseEvent<HTMLElement>) => {

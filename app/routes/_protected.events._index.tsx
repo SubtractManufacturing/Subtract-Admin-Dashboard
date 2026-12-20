@@ -24,6 +24,7 @@ import { CUTOVER_EVENT_ENTITY } from "~/lib/organizations/stage.server";
 import Button from "~/components/shared/Button";
 import Modal from "~/components/shared/Modal";
 import { tableStyles } from "~/utils/tw-styles";
+import { hasTextSelection } from "~/hooks/useRowLink";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { user, userDetails, actor, headers } = await requireAuth(request);
@@ -739,8 +740,11 @@ export default function EventsPage() {
                 displayedEvents.map((event: EventLog) => (
                   <tr
                     key={event.id}
-                    className={`${tableStyles.row} cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 focus:outline-none focus-visible:bg-gray-50 dark:focus-visible:bg-gray-800 ${event.isDismissed ? 'opacity-60' : ''}`}
-                    onClick={() => handleViewDetails(event)}
+                    className={`${tableStyles.row} cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 dark:focus-visible:outline-blue-400 ${event.isDismissed ? 'opacity-60' : ''}`}
+                    onClick={() => {
+                      if (hasTextSelection()) return;
+                      handleViewDetails(event);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();

@@ -56,6 +56,22 @@ describe("useRowLink", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("does not navigate when the click ends a text selection, but ctrl/cmd still opens a tab", () => {
+    const selSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "O-101" } as Selection);
+    try {
+      const { getByTestId } = render(<Row href="/orders/O-101" />);
+      fireEvent.click(getByTestId("row"));
+      expect(navigate).not.toHaveBeenCalled();
+
+      fireEvent.click(getByTestId("row"), { ctrlKey: true });
+      expect(openSpy).toHaveBeenCalledWith("/orders/O-101", "_blank", "noopener,noreferrer");
+    } finally {
+      selSpy.mockRestore();
+    }
+  });
+
   it("ignores clicks that an inner control stopped", () => {
     const { getByTestId } = render(<Row href="/orders/O-101" />);
     fireEvent.click(getByTestId("inner"));
