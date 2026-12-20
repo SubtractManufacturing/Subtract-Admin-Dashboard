@@ -726,19 +726,30 @@ export default function EventsPage() {
                 <th className={tableStyles.headerCell}>Entity</th>
                 <th className={tableStyles.headerCell}>Event</th>
                 <th className={tableStyles.headerCell}>User</th>
-                <th className={tableStyles.headerCell}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {events.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className={tableStyles.emptyState}>
+                  <td colSpan={4} className={tableStyles.emptyState}>
                     No events found
                   </td>
                 </tr>
               ) : (
                 displayedEvents.map((event: EventLog) => (
-                  <tr key={event.id} className={`${tableStyles.row} ${event.isDismissed ? 'opacity-60' : ''}`}>
+                  <tr
+                    key={event.id}
+                    className={`${tableStyles.row} cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 focus:outline-none focus-visible:bg-gray-50 dark:focus-visible:bg-gray-800 ${event.isDismissed ? 'opacity-60' : ''}`}
+                    onClick={() => handleViewDetails(event)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleViewDetails(event);
+                      }
+                    }}
+                    tabIndex={0}
+                    aria-label={`View details: ${event.title}`}
+                  >
                     <td className={tableStyles.cell}>
                       <div>{new Date(event.createdAt).toLocaleString()}</div>
                       <div className="text-xs text-gray-500">
@@ -770,14 +781,6 @@ export default function EventsPage() {
                     </td>
                     <td className={tableStyles.cell}>
                       {event.userEmail || "System"}
-                    </td>
-                    <td className={tableStyles.cell}>
-                      <button
-                        onClick={() => handleViewDetails(event)}
-                        className="text-blue-600 hover:underline"
-                      >
-                        View Details
-                      </button>
                     </td>
                   </tr>
                 ))

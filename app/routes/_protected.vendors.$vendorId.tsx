@@ -34,6 +34,7 @@ type VendorOrder = {
   customer: Customer | null;
 };
 import { useState, useEffect } from "react";
+import { useRowLink } from "~/hooks/useRowLink";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const { user, userDetails, headers } = await requireAuth(request);
@@ -352,6 +353,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
 export default function VendorDetails() {
   const { vendor, orders, stats, notes, user, userDetails, events } = useLoaderData<typeof loader>();
+  const rowLink = useRowLink();
   const [isEditingCompanyInfo, setIsEditingCompanyInfo] = useState(false);
   const [isEditingContactInfo, setIsEditingContactInfo] = useState(false);
   const [isEditingBillingAddress, setIsEditingBillingAddress] = useState(false);
@@ -1023,18 +1025,17 @@ export default function VendorDetails() {
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                           Vendor Pay
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                          Actions
-                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                       {(orders as VendorOrder[])
                         .filter(order => showCompletedOrders || order.status.toLowerCase() !== 'completed')
                         .map(order => (
-                        <tr key={order.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
+                        <tr key={order.id} {...rowLink(`/orders/${order.orderNumber}`)} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700">
                           <td className="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">
-                            {order.orderNumber}
+                            <Link to={`/orders/${order.orderNumber}`} onClick={(e) => e.stopPropagation()} className="hover:underline focus:outline-none focus-visible:underline">
+                              {order.orderNumber}
+                            </Link>
                           </td>
                           <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100">
                             {order.customer?.displayName || "--"}
@@ -1057,14 +1058,6 @@ export default function VendorDetails() {
                                 ? ((parseFloat(order.vendorPay || '0') / parseFloat(order.totalPrice || '1')) * 100).toFixed(1)
                                 : '0'}%)
                             </span>
-                          </td>
-                          <td className="px-4 py-4 whitespace-nowrap text-sm">
-                            <Link
-                              to={`/orders/${order.orderNumber}`}
-                              className="text-blue-600 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300"
-                            >
-                              View
-                            </Link>
                           </td>
                         </tr>
                       ))}
