@@ -1,3 +1,4 @@
+import { saveLinks, externalCustomer, legacyIdFor } from "../organizations/links.server";
 import { and, eq, inArray, lte, or, sql } from "drizzle-orm";
 
 import { db } from "../db";
@@ -10,7 +11,8 @@ import { IntakeValidationError } from "./package";
 import {
   actionItems,
   attachments,
-  customers,
+  accounts,
+  organizations,
   eventLogs,
   notes,
   quoteAttachments,
@@ -269,10 +271,12 @@ export function createPostgresRfqPersistence(input: {
         prepared.manifest.contact,
         prepared.now,
       );
+      const external = await externalCustomer(tx, customerId);
       const [resolvedCustomer] = await tx
-        .select({ displayName: customers.displayName })
-        .from(customers)
-        .where(eq(customers.id, customerId))
+        .select({ displayName: organizations.name })
+        .from(accounts)
+        .innerJoin(organizations, eq(organizations.id, accounts.organizationId))
+        .where(eq(accounts.id, customerId))
         .limit(1);
       if (!resolvedCustomer) {
         throw new Error("RFQ import customer resolution did not return a Customer");
@@ -307,11 +311,12 @@ export function createPostgresRfqPersistence(input: {
         prepared.manifest,
         prepared.receipt,
       );
-      const [quote] = await tx
+      const [quote] = await saveLinks(tx, "quotes", null, { customerAccountId: customerId }, legacy => tx
         .insert(quotes)
         .values({
           quoteNumber,
-          customerId,
+          ...legacy,
+          customerAccountId: customerId,
           status: "RFQ",
           subtotal: "0.00",
           total: "0.00",
@@ -322,7 +327,7 @@ export function createPostgresRfqPersistence(input: {
           createdAt: prepared.now,
           updatedAt: prepared.now,
         })
-        .returning({ id: quotes.id });
+        .returning());
 
       const drawingAttachmentIds: string[] = [];
       for (const [index, part] of prepared.parts.entries()) {
@@ -430,8 +435,8 @@ export function createPostgresRfqPersistence(input: {
             email: prepared.manifest.contact.email,
             quoteId: quote.id,
             quoteNumber,
-            candidateCustomerIds: matchedCustomerIds,
-            attachedCustomerId: customerId,
+            candidateCustomerIds: external.customerId ? await Promise.all(matchedCustomerIds.map(id => legacyIdFor(tx, "customer", id))) : matchedCustomerIds,
+            attachedCustomerId: external.customerId ?? customerId,
           },
           createdAt: prepared.now,
           updatedAt: prepared.now,
@@ -457,6 +462,7 @@ export function createPostgresRfqPersistence(input: {
         quoteId: quote.id,
         quoteNumber,
         customerId,
+        legacyCustomerId: external.customerId,
         customerName,
         partCount: prepared.parts.length,
         ndaRequired: prepared.manifest.ndaRequired,

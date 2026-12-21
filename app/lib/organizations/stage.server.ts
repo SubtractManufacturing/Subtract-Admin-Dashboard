@@ -1,3 +1,4 @@
+import type { Tx } from "./snapshot.server";
 /**
  * The stage of the staged cutover (ADR-0014): one row in `cutover_state`.
  * Every change of stage goes through {@link setCutoverStage}, which writes an
@@ -34,6 +35,7 @@ export type StageRecord = {
   stage: CutoverStage;
   changedAt: Date;
   changedBy: string | null;
+  maintenanceGate: boolean;
 };
 
 /** The recorded stage, or null when no release has recorded one yet. */
@@ -44,7 +46,12 @@ export async function getCutoverStage(): Promise<StageRecord | null> {
     .where(eq(cutoverState.id, 1))
     .limit(1);
   return row
-    ? { stage: row.stage, changedAt: row.changedAt, changedBy: row.changedBy }
+    ? {
+        stage: row.stage,
+        changedAt: row.changedAt,
+        changedBy: row.changedBy,
+        maintenanceGate: row.maintenanceGate,
+      }
     : null;
 }
 
@@ -83,58 +90,63 @@ export async function setCutoverStage(
     refuseFrom?: readonly CutoverStage[];
   },
 ): Promise<StageChange> {
-  return db.transaction(async (tx) => {
-    // Insert first so two processes starting together cannot both see "no row".
-    const inserted = await tx
-      .insert(cutoverState)
-      .values({ id: 1, stage, changedBy: options.actor?.userId ?? null })
-      .onConflictDoNothing()
-      .returning({ id: cutoverState.id });
+  return db.transaction((tx) => changeStageLocked(tx, stage, options));
+}
 
-    let from: CutoverStage | null = null;
-    if (inserted.length === 0) {
-      const [current] = await tx
-        .select()
-        .from(cutoverState)
-        .where(eq(cutoverState.id, 1))
-        .for("update");
-      from = current.stage;
-      if (from === stage) return { changed: false, from, to: stage };
-      if (options.refuseFrom?.includes(from)) throw new CutoverUnlockedError();
-      await tx
-        .update(cutoverState)
-        .set({
-          stage,
-          changedAt: new Date(),
-          changedBy: options.actor?.userId ?? null,
-        })
-        .where(eq(cutoverState.id, 1));
-    }
+export async function changeStageLocked(
+  tx: Tx,
+  stage: CutoverStage,
+  options: Parameters<typeof setCutoverStage>[1],
+): Promise<StageChange> {
+  // Insert first so two processes starting together cannot both see "no row".
+  const inserted = await tx
+    .insert(cutoverState)
+    .values({ id: 1, stage, changedBy: options.actor?.userId ?? null })
+    .onConflictDoNothing()
+    .returning({ id: cutoverState.id });
 
-    await createEvent(
-      {
-        ...CUTOVER_EVENT_ENTITY,
-        eventType: STAGE_CHANGED_EVENT,
-        eventCategory: "system",
-        title: `Cutover stage set to ${STAGE_LABELS[stage]}`,
-        description:
-          options.source === "release_start"
-            ? `This release recorded the stage as ${STAGE_LABELS[stage]} when it started${from ? ` (it was ${STAGE_LABELS[from]})` : ""}.`
-            : `The stage changed${from ? ` from ${STAGE_LABELS[from]}` : ""} to ${STAGE_LABELS[stage]}.`,
-        metadata: { from, to: stage, source: options.source },
-        userId: options.actor?.userId,
-        userEmail: options.actor?.email ?? undefined,
-      },
-      tx,
-    );
-    return { changed: true, from, to: stage };
-  });
+  let from: CutoverStage | null = null;
+  if (inserted.length === 0) {
+    const [current] = await tx
+      .select()
+      .from(cutoverState)
+      .where(eq(cutoverState.id, 1))
+      .for("update");
+    from = current.stage;
+    if (from === stage) return { changed: false, from, to: stage };
+    if (options.refuseFrom?.includes(from)) throw new CutoverUnlockedError();
+    await tx
+      .update(cutoverState)
+      .set({
+        stage,
+        changedAt: new Date(),
+        changedBy: options.actor?.userId ?? null,
+      })
+      .where(eq(cutoverState.id, 1));
+  }
+
+  await createEvent(
+    {
+      ...CUTOVER_EVENT_ENTITY,
+      eventType: STAGE_CHANGED_EVENT,
+      eventCategory: "system",
+      title: `Cutover stage set to ${STAGE_LABELS[stage]}`,
+      description:
+        options.source === "release_start"
+          ? `This release recorded the stage as ${STAGE_LABELS[stage]} when it started${from ? ` (it was ${STAGE_LABELS[from]})` : ""}.`
+          : `The stage changed${from ? ` from ${STAGE_LABELS[from]}` : ""} to ${STAGE_LABELS[stage]}.`,
+      metadata: { from, to: stage, source: options.source },
+      userId: options.actor?.userId,
+      userEmail: options.actor?.email ?? undefined,
+    },
+    tx,
+  );
+  return { changed: true, from, to: stage };
 }
 
 /**
- * This release serves the old tables only, so every start of it records the
- * stage as Shadow (ADR-0014 "The status page"). That is what turns a redeploy
- * of this release into a complete rollback from Switch.
+ * Release A startup behavior retained for rollback tests and local fixtures.
+ * Release B calls startReleaseB and never resets an existing stage.
  *
  * Unlock is the one stage there is no way back from: it throws
  * {@link CutoverUnlockedError} and leaves the stage alone.
@@ -162,4 +174,61 @@ export async function getLastStageChange() {
     .orderBy(desc(eventLogs.createdAt))
     .limit(1);
   return event ?? null;
+}
+
+export class GateError extends Error {}
+
+export async function lockStage(tx: Tx, mode: "share" | "update") {
+  const [state] = await tx
+    .select()
+    .from(cutoverState)
+    .where(eq(cutoverState.id, 1))
+    .for(mode);
+  if (!state) throw new GateError("Missing cutover state");
+  return state;
+}
+
+// Shadow itself gates ordinary release B traffic. maintenanceGate is a
+// separate, persistent stop that must survive restarts and snapshot failures.
+export async function startReleaseB() {
+  return db.transaction(async (tx) => {
+    const [state] = await tx
+      .select()
+      .from(cutoverState)
+      .where(eq(cutoverState.id, 1))
+      .for("share");
+    if (state) return state.stage;
+    await changeStageLocked(tx, "shadow", {
+      actor: null,
+      source: "release_start",
+      refuseFrom: ["switch", "unlocked"],
+    });
+    return "shadow";
+  });
+}
+
+export function enterSwitch(actor: StageActor) {
+  return db.transaction((tx) => switchFromShadow(tx, actor));
+}
+
+export async function switchFromShadow(tx: Tx, actor: StageActor) {
+  const state = await lockStage(tx, "update");
+  if (state.stage !== "shadow" || state.maintenanceGate)
+    throw new GateError("Expected Shadow");
+  const { loadReviewRows } = await import("./review.server");
+  const { loadSnapshot } = await import("./snapshot.server");
+  const { computeChanges } = await import("./differences");
+  if ((await loadReviewRows(tx)).some((row) => !row.reviewed))
+    throw new GateError("Unreviewed active rows");
+  if (computeChanges(await loadSnapshot(tx)).changes.length)
+    throw new GateError("Check found differences");
+  const { switchAudit } = await import("./audit.server");
+  await tx.select({ id: switchAudit.id }).from(switchAudit).limit(0);
+  return changeStageLocked(tx, "switch", { actor, source: "user" });
+}
+
+export async function requireSwitch(tx: Tx) {
+  const state = await lockStage(tx, "share");
+  if (state.stage !== "switch" || state.maintenanceGate)
+    throw new GateError("Maintenance in progress");
 }

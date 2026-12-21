@@ -185,7 +185,7 @@ export function DataTable<T>({
               {rowActions.map((action) => (
                 <IconButton
                   key={action.label}
-                  icon={action.icon}
+                  icon={<span className="flex items-center gap-2 text-sm font-medium">{action.icon}{action.label}</span>}
                   variant={action.variant}
                   title={action.label}
                   aria-label={action.label}

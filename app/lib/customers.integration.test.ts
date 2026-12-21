@@ -1,3 +1,4 @@
+import "~/test/unlocked-stage";
 /**
  * Integration tests: customer list sorting and quote history.
  *

@@ -1,3 +1,4 @@
+import Breadcrumbs from "~/components/Breadcrumbs";
 import { useState, useEffect, useCallback } from "react";
 import {
   json,
@@ -1321,7 +1322,7 @@ export default function Settings() {
   const [bulkEntity, setBulkEntity] = useState<"customers" | "vendors">(
     "customers",
   );
-  const [selectedExportIds, setSelectedExportIds] = useState<number[]>([]);
+  const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
   const [importPreview, setImportPreview] = useState<{
     preview: BulkImportPreviewRow[];
     entityType: "customers" | "vendors";
@@ -1475,6 +1476,7 @@ export default function Settings() {
 
   return (
     <div className="p-4 md:p-6 max-w-6xl mx-auto">
+      <Breadcrumbs items={[{ label: "Dashboard", href: "/" }, { label: "Settings" }]} />
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
           Settings
@@ -1486,7 +1488,7 @@ export default function Settings() {
 
       <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
         <div className="border-b border-gray-200 dark:border-gray-700">
-          <nav className="-mb-px flex space-x-8 px-6" aria-label="Tabs">
+          <nav className="-mb-px flex flex-wrap gap-x-5 sm:gap-x-8 px-4 sm:px-6" aria-label="Tabs">
             {tabs.map((tab) => (
               <button
                 key={tab.id}

@@ -7,11 +7,12 @@ interface ModalProps {
   onClose: () => void
   title: string
   children: ReactNode
+  fixedHeader?: boolean
   zIndex?: number
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | 'full'
 }
 
-export default function Modal({ isOpen, onClose, title, children, zIndex = 50, size = 'md' }: ModalProps) {
+export default function Modal({ isOpen, onClose, title, children, fixedHeader, zIndex = 50, size = 'md' }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   
@@ -98,13 +99,13 @@ export default function Modal({ isOpen, onClose, title, children, zIndex = 50, s
     <div ref={overlayRef} className={`${modalStyles.overlay} modal-overlay`} style={{ zIndex }}>
       <div
         ref={modalRef}
-        className={`${baseModalStyles} ${sizeClasses[size]} ${heightClasses[size]} ${size === 'full' ? 'flex flex-col' : 'overflow-auto'} shadow-lg transition-all duration-300`}
+        className={`${baseModalStyles} ${sizeClasses[size]} ${heightClasses[size]} ${size === 'full' || fixedHeader ? 'flex flex-col' : 'overflow-auto'} shadow-lg transition-all duration-300`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
         tabIndex={-1}
       >
-        <div className={`${modalStyles.header} ${size === 'full' ? 'flex-shrink-0' : ''}`}>
+        <div className={`${modalStyles.header} ${size === 'full' || fixedHeader ? 'flex-shrink-0' : ''}`}>
           <h2 id="modal-title" className={modalStyles.title}>{title}</h2>
           <button
             className={modalStyles.closeButton}
@@ -114,7 +115,7 @@ export default function Modal({ isOpen, onClose, title, children, zIndex = 50, s
             ×
           </button>
         </div>
-        <div className={size === 'full' ? 'flex-1 overflow-auto' : ''}>
+        <div className={size === 'full' || fixedHeader ? 'min-h-0 flex-1 overflow-auto' : ''}>
           {children}
         </div>
       </div>

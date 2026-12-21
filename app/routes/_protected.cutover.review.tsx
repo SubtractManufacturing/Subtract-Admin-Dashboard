@@ -231,18 +231,18 @@ function ReviewRowForm({
         event.preventDefault();
         if (!busy && (dirty.length > 0 || !row.reviewed)) save();
       }}
-      className={`grid gap-x-3 gap-y-2 border-b border-gray-200 px-4 py-3 text-sm dark:border-gray-700 lg:grid-cols-[9rem_repeat(3,minmax(0,1fr))_minmax(0,1.3fr)_9.5rem] ${
+      className={`grid gap-x-3 gap-y-2 border-b border-gray-200 px-4 py-3 text-sm dark:border-gray-700 lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.2fr)_8rem] ${
         row.reviewed && dirty.length === 0 ? "bg-green-50/50 dark:bg-green-950/20" : ""
       }`}
     >
-      <div className="min-w-0">
+      <div className="col-span-full flex min-w-0 flex-wrap items-baseline gap-x-3">
         <Link
           to={row.type === "customer" ? `/customers/${row.id}` : `/vendors/${row.id}`}
           className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
         >
           {label} #{row.id}
         </Link>
-        <p className="truncate text-xs text-gray-500 dark:text-gray-400" title={row.email ?? ""}>
+        <p className="[overflow-wrap:anywhere] text-sm text-gray-600 dark:text-gray-300" title={row.email ?? ""}>
           {row.email ?? "no email"}
         </p>
       </div>
@@ -312,18 +312,21 @@ function ReviewRowForm({
           </p>
         )}
         {dirty.length > 0 ? (
-          <button type="button" onClick={() => setValues(stored)} className="text-xs text-gray-600 hover:underline dark:text-gray-400">
+          <button type="button" onClick={() => setValues(stored)} className="text-sm text-gray-700 hover:underline dark:text-gray-300">
             Reset
           </button>
         ) : row.reviewed ? (
-          <button type="button" onClick={clear} disabled={busy} data-testid="undo-review" className="text-xs text-gray-600 hover:underline dark:text-gray-400">
+          <button type="button" onClick={clear} disabled={busy} data-testid="undo-review" className="text-sm text-gray-700 hover:underline dark:text-gray-300">
             Undo
           </button>
         ) : null}
       </div>
 
       {(flags.length > 0 || suggestions.length > 0 || nameHint || replaced || (fetcher.data && !fetcher.data.ok)) && (
-        <div className="flex flex-wrap items-center gap-1.5 lg:col-span-5 lg:col-start-2">
+        <div className="flex flex-wrap items-center gap-1.5 col-span-full">
+          {state === "reviewed" && (flags.length > 0 || suggestions.length > 0 || nameHint) && (
+            <span className="text-sm text-gray-600 dark:text-gray-300">Already reviewed. Optional changes</span>
+          )}
           {flags.map((flag) => (
             <span key={flag} data-testid="flag" data-flag={flag} className={`${chip} bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-100`}>
               {REVIEW_FLAGS[flag]}
@@ -532,8 +535,7 @@ export default function CutoverReview() {
         </div>
 
         <div className="rounded-lg border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800">
-          <div className="hidden gap-x-3 border-b border-gray-200 bg-gray-50 px-4 py-2 text-xs font-semibold text-gray-600 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300 lg:grid lg:grid-cols-[9rem_repeat(3,minmax(0,1fr))_minmax(0,1.3fr)_9.5rem]">
-            <span>Record</span>
+          <div className="hidden gap-x-3 border-b border-gray-200 bg-gray-50 px-4 py-2 text-xs font-semibold text-gray-600 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300 lg:grid lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.2fr)_8rem]">
             <span>Display name</span>
             <span>Company</span>
             <span>Contact</span>

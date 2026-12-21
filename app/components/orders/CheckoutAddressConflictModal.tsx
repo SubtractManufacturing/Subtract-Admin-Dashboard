@@ -19,6 +19,7 @@ export type CheckoutAddressImportProgressStep =
 
 export type CheckoutAddressConflictModalProps = {
   open: boolean;
+  orderScoped?: boolean;
   phase: CheckoutAddressImportPhase;
   /** Active progress step while phase is "working" or "submitting_choices". */
   progressStep?: CheckoutAddressImportProgressStep;
@@ -56,9 +57,11 @@ const STEP_LABELS: Record<CheckoutAddressImportProgressStep, string> = {
 function ProgressList({
   active,
   isSubmittingChoices,
+  orderScoped,
 }: {
   active?: CheckoutAddressImportProgressStep;
   isSubmittingChoices?: boolean;
+  orderScoped?: boolean;
 }) {
   const activeIndex = active ? STEP_ORDER.indexOf(active) : 0;
   return (
@@ -110,7 +113,8 @@ function ProgressList({
                       : "text-gray-500 dark:text-gray-400"
               }`}
             >
-              {STEP_LABELS[step]}
+              {orderScoped && step === "comparing" ? "Comparing order addresses and customer phone" :
+                orderScoped && step === "applying" ? "Saving selections" : STEP_LABELS[step]}
             </span>
           </li>
         );
@@ -173,6 +177,7 @@ function StatusIcon({ kind }: { kind: "success" | "noop" | "error" }) {
 
 export default function CheckoutAddressConflictModal({
   open,
+  orderScoped,
   phase,
   progressStep,
   preview,
@@ -287,11 +292,10 @@ export default function CheckoutAddressConflictModal({
         {phase === "working" && (
           <>
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              Looking up the latest payment checkout for this order&rsquo;s
-              quote and comparing the captured information with your customer
-              record.
+              {orderScoped ? "Checking this order’s addresses and customer phone against the latest checkout." :
+                "Looking up the latest payment checkout for this order’s quote and comparing the captured information with your customer record."}
             </p>
-            <ProgressList active={progressStep} />
+            <ProgressList orderScoped={orderScoped} active={progressStep} />
             <div className="flex justify-end pt-2">
               <button
                 type="button"
@@ -307,15 +311,14 @@ export default function CheckoutAddressConflictModal({
         {phase === "conflict" && preview && (
           <>
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              We compared what the customer entered at payment checkout to what
-              you have on file. Pick which version to keep for each section
-              below. Nothing is saved until you confirm.
+              {orderScoped ? "Choose the addresses for this order. New addresses are saved to the address book. Phone changes apply to the customer profile." :
+                "We compared what the customer entered at payment checkout to what you have on file. Pick which version to keep for each section below. Nothing is saved until you confirm."}
             </p>
 
             <ChoiceRow
               label="Billing address"
               checkoutLabel={`From checkout:\n${preview.stripeBillingText || "—"}`}
-              onFileLabel={`On file:\n${preview.onFileBillingText || "—"}`}
+              onFileLabel={`${orderScoped ? "On this order" : "On file"}:\n${preview.onFileBillingText || "—"}`}
               value={billing}
               onChange={setBilling}
               show={needBilling}
@@ -325,7 +328,7 @@ export default function CheckoutAddressConflictModal({
             <ChoiceRow
               label="Shipping address"
               checkoutLabel={`From checkout:\n${preview.stripeShippingText || "—"}`}
-              onFileLabel={`On file:\n${preview.onFileShippingText || "—"}`}
+              onFileLabel={`${orderScoped ? "On this order" : "On file"}:\n${preview.onFileShippingText || "—"}`}
               value={shipping}
               onChange={setShipping}
               show={needShipping}
@@ -366,9 +369,9 @@ export default function CheckoutAddressConflictModal({
         {phase === "submitting_choices" && preview && (
           <>
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              Saving your selections to the customer record…
+              {orderScoped ? "Saving your selections…" : "Saving your selections to the customer record…"}
             </p>
-            <ProgressList active="applying" isSubmittingChoices />
+            <ProgressList orderScoped={orderScoped} active="applying" isSubmittingChoices />
           </>
         )}
 
@@ -378,17 +381,17 @@ export default function CheckoutAddressConflictModal({
               <StatusIcon kind="success" />
               <div className="space-y-1">
                 <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  Customer record updated
+                  {orderScoped ? "Checkout import complete" : "Customer record updated"}
                 </p>
                 <p className="text-sm text-gray-600 dark:text-gray-400">
-                  Imported {[
+                  {orderScoped ? "Review new addresses under Ship to and Bill to before changing defaults." : <>Imported {[
                     summary?.billingUpdated ? "billing address" : null,
                     summary?.shippingUpdated ? "shipping address" : null,
                     summary?.phoneUpdated ? "phone" : null,
                   ]
                     .filter(Boolean)
                     .join(", ") || "address information"}{" "}
-                  from the latest payment checkout.
+                  from the latest payment checkout.</>}
                 </p>
               </div>
             </div>
@@ -414,7 +417,7 @@ export default function CheckoutAddressConflictModal({
                 </p>
                 <p className="text-sm text-gray-600 dark:text-gray-400">
                   {errorMessage ??
-                    "The customer record already matches the latest payment checkout."}
+                    (orderScoped ? "No checkout changes to apply." : "The customer record already matches the latest payment checkout.")}
                 </p>
               </div>
             </div>

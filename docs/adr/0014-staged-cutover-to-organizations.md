@@ -126,7 +126,7 @@ RFQ intake also gets a permanent `rfq_intake_enabled` flag, so intake can be pau
 ### Releases
 
 - **Release A** keeps staff on the old tables. The schema, Sync, Check, the stage row and the status page ship with both the names review and the groups list. Storage for restricted Switch audit records can follow before Switch. The last release A version is the one a rollback returns to, so it must be published as its own release.
-- **Release B** is PR #202 rebased on A, plus the double save, the locks, the legacy-id translation, the gate, Switch, and Unlock. It ships no migration, so release A's image runs against the same schema.
+- **Release B** is PR #202 rebased on A, plus the double save, the locks, the legacy-id translation, the gate, Switch, and Unlock. Apply additive migration 0025 before starting release B. Unlock freezes customer addresses on existing orders and quotes before approved groups merge. New transactions take independent copies, including selected addresses when converting a quote. Release A ignores the nullable Discord ID on Contacts. Switch continues to mirror the legacy Vendor field on Accounts. Unlock moves each ID to the original primary Contact before processing approved groups.
 - **Release C** drops the old tables and columns, makes only mandatory account references `NOT NULL`, and removes the cutover code. Quotes and Orders keep nullable `vendor_account_id` with foreign key validation for assigned Vendors. The migration aborts unless the stage is Unlocked.
 
 Rolling back from Switch means setting the image tag in the infra repo's `docker-compose.yml` back to release A's version; DOCO-CD deploys it. If other work has been released since, revert PR B on `master` and release that instead.

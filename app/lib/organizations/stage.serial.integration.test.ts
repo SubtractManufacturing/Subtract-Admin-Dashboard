@@ -208,14 +208,14 @@ describe("the stage row", () => {
 });
 
 describe("the startup step", () => {
-  it("records Shadow and exits 0", async () => {
+  it("preserves Switch across restarts", async () => {
     await setCutoverStage("switch", { actor: fixture.actor, source: "user" });
     const { stdout } = await startupStep({});
-    expect(stdout).toContain("Stage recorded as Shadow (was switch)");
-    expect((await getCutoverStage())?.stage).toBe("shadow");
+    expect(stdout).toContain("Release B starting in switch");
+    expect((await getCutoverStage())?.stage).toBe("switch");
 
     const again = await startupStep({});
-    expect(again.stdout).toContain("Stage is Shadow.");
+    expect(again.stdout).toContain("Release B starting in switch");
   }, 60_000);
 
   it("exits non-zero when the stage cannot be recorded, so the server does not start", async () => {
@@ -233,17 +233,9 @@ describe("the startup step", () => {
     expect((await getCutoverStage())?.stage).toBe("shadow");
   }, 60_000);
 
-  it("refuses at once when the stage is Unlocked, and leaves it Unlocked", async () => {
+  it("preserves Unlocked when Release B restarts", async () => {
     await setCutoverStage("unlocked", { actor: fixture.actor, source: "user" });
-    const started = Date.now();
-    // Prove immediate refusal even when the parent process disables retries.
-    const failure = await startupStep({ CUTOVER_STARTUP_WAIT_MS: "120000" }).then(
-      () => null,
-      (error: { code?: number; stderr?: string }) => error,
-    );
-    expect(failure?.code).toBe(1);
-    expect(failure?.stderr).toContain("The cutover stage is Unlocked");
-    expect(Date.now() - started).toBeLessThan(30_000);
+    expect((await startupStep({})).stdout).toContain("Release B starting in unlocked");
     expect((await getCutoverStage())?.stage).toBe("unlocked");
     await backToShadow();
   }, 60_000);

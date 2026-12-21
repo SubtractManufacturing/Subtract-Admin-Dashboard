@@ -49,7 +49,8 @@ export function formatDate(date: Date | null | undefined): string | null {
  */
 export function formatAddress(addr: NormalizedAddress): string | null {
   const cityStateZip = buildCityStateZip(addr.city, addr.state, addr.postalCode);
-  const lines = [addr.company, addr.line1, addr.line2, cityStateZip].filter(
+  const country = addr.country?.trim();
+  const lines = [addr.company, addr.line1, addr.line2, cityStateZip, country?.toUpperCase() === "US" ? null : country].filter(
     (l): l is string => typeof l === "string" && l.trim().length > 0,
   );
   return lines.length > 0 ? lines.join("\n") : null;

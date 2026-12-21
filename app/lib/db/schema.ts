@@ -312,6 +312,7 @@ export const contacts = pgTable(
     /** Primary email as entered; its normalized form is also an alias row. */
     email: text("email"),
     phone: text("phone"),
+    discordId: text("discord_id"),
     mergedIntoContactId: uuid("merged_into_contact_id").references(
       (): AnyPgColumn => contacts.id,
     ),
@@ -391,6 +392,7 @@ export const addresses = pgTable(
     state: text("state"),
     postalCode: text("postal_code"),
     country: text("country").default("US"),
+    lastUsedAt: timestamp("last_used_at"),
     isDefaultShipping: boolean("is_default_shipping").default(false).notNull(),
     isArchived: boolean("is_archived").default(false).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -447,7 +449,17 @@ export const accounts = pgTable(
   }),
 ).enableRLS();
 
+function transactionAddressColumns() {
+  return {
+    billingSnapshot: jsonb("billing_snapshot").$type<import("../organizations/types").AddressFields>(),
+    shippingSnapshot: jsonb("shipping_snapshot").$type<import("../organizations/types").AddressFields>(),
+    addressSnapshotAt: timestamp("address_snapshot_at"),
+    acknowledgedReviews: jsonb("acknowledged_reviews").$type<string[]>(),
+  };
+}
+
 export const quotes = pgTable("quotes", {
+  ...transactionAddressColumns(),
   id: serial("id").primaryKey(),
   quoteNumber: text("quote_number").notNull().unique(),
   /**
@@ -517,6 +529,9 @@ export const quotes = pgTable("quotes", {
 }));
 
 export const orders = pgTable("orders", {
+  ...transactionAddressColumns(),
+  addressReviews: jsonb("address_reviews").$type<import("../transaction-addresses").AddressReview[]>(),
+  checkoutImportedAt: timestamp("checkout_imported_at"),
   id: serial("id").primaryKey(),
   orderNumber: text("order_number").notNull(),
   customerId: integer("customer_id").references(() => customers.id),
@@ -1614,3 +1629,15 @@ export type CadFileVersion = typeof cadFileVersions.$inferSelect;
 export type NewCadFileVersion = typeof cadFileVersions.$inferInsert;
 export type DeveloperSetting = typeof developerSettings.$inferSelect;
 export type NewDeveloperSetting = typeof developerSettings.$inferInsert;
+
+// No staff-facing RLS policy. Never include these payloads in Events.
+export const switchAudit = pgTable("switch_audit", {
+  id: serial("id").primaryKey(),
+  actor: text("actor").notNull(),
+  accountId: uuid("account_id").notNull(),
+  operation: text("operation").notNull(),
+  request: jsonb("request").notNull(),
+  before: jsonb("before").notNull(),
+  after: jsonb("after").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}).enableRLS();

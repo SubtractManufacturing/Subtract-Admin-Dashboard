@@ -1,3 +1,5 @@
+import { externalCustomer } from "./organizations/links.server";
+import { db } from "./db";
 import Stripe from "stripe";
 import { getStripeDefaults } from "./developerSettings";
 import { getEnv } from "./env.server";
@@ -21,7 +23,8 @@ interface CreatePaymentLinkParams {
   quoteId: number;
   quoteNumber: string;
   totalDollars: string;
-  customerId: number;
+  /** Customer account uuid (ADR-0013); stored in the payment link metadata. */
+  customerId: string | null;
 }
 
 interface PaymentLinkResult {
@@ -42,6 +45,7 @@ export async function createQuotePaymentLink(
   if (amountCents <= 0)
     throw new Error("Quote total must be greater than $0.");
 
+  const ref = params.customerId ? await db.transaction(tx => externalCustomer(tx, params.customerId!)) : null;
   const linkParams: Stripe.PaymentLinkCreateParams = {
     line_items: [
       {
@@ -62,7 +66,7 @@ export async function createQuotePaymentLink(
     metadata: {
       quoteId: params.quoteId.toString(),
       quoteNumber: params.quoteNumber,
-      customerId: params.customerId.toString(),
+      ...(ref?.customerId ? { customerId: String(ref.customerId) } : ref?.customerAccountId ? { customerAccountId: ref.customerAccountId } : {}),
     },
   };
 

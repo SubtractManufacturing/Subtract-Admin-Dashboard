@@ -1,6 +1,8 @@
+import { documentCustomer } from "~/lib/document-addresses";
+import { extractBillingAddress, extractShippingAddress } from "~/lib/address-utils";
 import { getOrder } from "~/lib/orders";
 import { getOrderLineItems } from "~/lib/line-items";
-import type { NormalizedAddress, NormalizedPart, ResolvedTokenMap } from "./types";
+import type { NormalizedPart, ResolvedTokenMap } from "./types";
 import {
   formatCurrency,
   formatDate,
@@ -48,7 +50,7 @@ export async function resolveOrderTokens(entityId: string): Promise<ResolvedToke
   if (totalFormatted != null) tokens.total = totalFormatted;
 
   // ── Customer ────────────────────────────────────────────────────────
-  const customer = order.customer;
+  const customer = order.customer && documentCustomer(order, order.customer);
   if (customer) {
     tokens.customerName = customer.displayName;
 
@@ -57,25 +59,11 @@ export async function resolveOrderTokens(entityId: string): Promise<ResolvedToke
     if (customer.phone?.trim()) tokens.customerPhone = customer.phone;
     if (customer.paymentTerms?.trim()) tokens.paymentTerms = customer.paymentTerms;
 
-    const billing = formatAddress({
-      company: customer.companyName,
-      line1: customer.billingAddressLine1,
-      line2: customer.billingAddressLine2,
-      city: customer.billingCity,
-      state: customer.billingState,
-      postalCode: customer.billingPostalCode,
-    } satisfies NormalizedAddress);
-    if (billing) tokens.billingAddress = billing;
+    const billing = formatAddress({ company: customer.companyName, ...extractBillingAddress(customer) });
+    if (billing && (!order.addressSnapshotAt || order.billingSnapshot)) tokens.billingAddress = billing;
 
-    const shipping = formatAddress({
-      company: customer.companyName,
-      line1: customer.shippingAddressLine1,
-      line2: customer.shippingAddressLine2,
-      city: customer.shippingCity,
-      state: customer.shippingState,
-      postalCode: customer.shippingPostalCode,
-    } satisfies NormalizedAddress);
-    if (shipping) tokens.shippingAddress = shipping;
+    const shipping = formatAddress({ company: customer.companyName, ...extractShippingAddress(customer) });
+    if (shipping && (!order.addressSnapshotAt || order.shippingSnapshot)) tokens.shippingAddress = shipping;
   }
 
   // ── Vendor ──────────────────────────────────────────────────────────

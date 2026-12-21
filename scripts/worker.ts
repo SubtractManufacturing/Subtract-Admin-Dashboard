@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { setTimeout as delay } from "node:timers/promises";
+import { trafficOpen, requireTraffic } from "../app/lib/organizations/gate.server";
 import type { Job } from "pg-boss";
 import { createEvent } from "../app/lib/events";
 import {
@@ -62,6 +64,13 @@ async function handleMockJob(jobs: Job<MockJobPayload>[]) {
   }
 }
 
+function gated<T>(handler: (jobs: Job<T>[]) => Promise<void>) {
+  return async (jobs: Job<T>[]) => {
+    await requireTraffic();
+    await handler(jobs);
+  };
+}
+
 async function main() {
   console.log("[Worker] Starting pg-boss worker process...");
   console.log(`[Worker] NODE_ENV=${process.env.NODE_ENV ?? "undefined"}`);
@@ -76,69 +85,6 @@ async function main() {
   console.log(`[Worker] Health endpoint listening on :${health.port()}/health`);
 
   const boss = await startWorkerQueue();
-
-  await boss.work<MockJobPayload>(QUEUES.MOCK_JOB, { batchSize: 1 }, handleMockJob);
-  console.log(`[Worker] Listening on queue: ${QUEUES.MOCK_JOB}`);
-
-  await boss.work<CadConversionPayload>(
-    QUEUES.CAD_CONVERSION,
-    { batchSize: 1 },
-    handleCadConversion,
-  );
-  console.log(`[Worker] Listening on queue: ${QUEUES.CAD_CONVERSION}`);
-
-  await boss.work<DrawingThumbnailPayload>(
-    QUEUES.DRAWING_THUMBNAIL,
-    { batchSize: 1 },
-    handleDrawingThumbnail,
-  );
-  console.log(`[Worker] Listening on queue: ${QUEUES.DRAWING_THUMBNAIL}`);
-
-  await boss.work<SendEmailPayload>(
-    QUEUES.SEND_EMAIL,
-    { batchSize: 1 },
-    handleSendEmail,
-  );
-  console.log(`[Worker] Listening on queue: ${QUEUES.SEND_EMAIL}`);
-
-  await boss.work<PurgeArchivedLineItemsPayload>(
-    QUEUES.PURGE_ARCHIVED_LINE_ITEMS,
-    { batchSize: 1 },
-    handlePurgeArchivedLineItems,
-  );
-  console.log(`[Worker] Listening on queue: ${QUEUES.PURGE_ARCHIVED_LINE_ITEMS}`);
-
-  await boss.schedule(
-    QUEUES.PURGE_ARCHIVED_LINE_ITEMS,
-    "0 * * * *",
-    { triggeredAt: new Date().toISOString() },
-  );
-  console.log(
-    `[Worker] Scheduled hourly purge: ${QUEUES.PURGE_ARCHIVED_LINE_ITEMS}`,
-  );
-
-  await boss.work<RfqImportPayload>(
-    QUEUES.RFQ_IMPORT,
-    { batchSize: 1 },
-    handleRfqImport,
-  );
-  console.log(`[Worker] Listening on queue: ${QUEUES.RFQ_IMPORT}`);
-
-  await boss.work<RfqReceiptScanPayload>(
-    QUEUES.RFQ_RECEIPT_SCAN,
-    { batchSize: 1 },
-    handleRfqReceiptScan,
-  );
-  const rfqReceiptScanCron = getRfqReceiptScanCron();
-  await boss.schedule(
-    QUEUES.RFQ_RECEIPT_SCAN,
-    rfqReceiptScanCron,
-    { triggeredAt: new Date().toISOString() },
-    { missed: "once" },
-  );
-  console.log(
-    `[Worker] Scheduled ${QUEUES.RFQ_RECEIPT_SCAN} cron: ${rfqReceiptScanCron}`,
-  );
 
   const shutdown = async (signal: string) => {
     if (isShuttingDown) {
@@ -161,7 +107,74 @@ async function main() {
     void shutdown("SIGINT");
   });
 
+  // Keep health checks available without consuming retry budgets in Shadow.
   health.setPhase("ready");
+  while (!isShuttingDown && !(await trafficOpen())) await delay(2000);
+  if (isShuttingDown) return;
+
+  await boss.work<MockJobPayload>(QUEUES.MOCK_JOB, { batchSize: 1 }, gated(handleMockJob));
+  console.log(`[Worker] Listening on queue: ${QUEUES.MOCK_JOB}`);
+
+  await boss.work<CadConversionPayload>(
+    QUEUES.CAD_CONVERSION,
+    { batchSize: 1 },
+    gated(handleCadConversion),
+  );
+  console.log(`[Worker] Listening on queue: ${QUEUES.CAD_CONVERSION}`);
+
+  await boss.work<DrawingThumbnailPayload>(
+    QUEUES.DRAWING_THUMBNAIL,
+    { batchSize: 1 },
+    gated(handleDrawingThumbnail),
+  );
+  console.log(`[Worker] Listening on queue: ${QUEUES.DRAWING_THUMBNAIL}`);
+
+  await boss.work<SendEmailPayload>(
+    QUEUES.SEND_EMAIL,
+    { batchSize: 1 },
+    gated(handleSendEmail),
+  );
+  console.log(`[Worker] Listening on queue: ${QUEUES.SEND_EMAIL}`);
+
+  await boss.work<PurgeArchivedLineItemsPayload>(
+    QUEUES.PURGE_ARCHIVED_LINE_ITEMS,
+    { batchSize: 1 },
+    gated(handlePurgeArchivedLineItems),
+  );
+  console.log(`[Worker] Listening on queue: ${QUEUES.PURGE_ARCHIVED_LINE_ITEMS}`);
+
+  await boss.schedule(
+    QUEUES.PURGE_ARCHIVED_LINE_ITEMS,
+    "0 * * * *",
+    { triggeredAt: new Date().toISOString() },
+  );
+  console.log(
+    `[Worker] Scheduled hourly purge: ${QUEUES.PURGE_ARCHIVED_LINE_ITEMS}`,
+  );
+
+  await boss.work<RfqImportPayload>(
+    QUEUES.RFQ_IMPORT,
+    { batchSize: 1 },
+    gated(handleRfqImport),
+  );
+  console.log(`[Worker] Listening on queue: ${QUEUES.RFQ_IMPORT}`);
+
+  await boss.work<RfqReceiptScanPayload>(
+    QUEUES.RFQ_RECEIPT_SCAN,
+    { batchSize: 1 },
+    gated(handleRfqReceiptScan),
+  );
+  const rfqReceiptScanCron = getRfqReceiptScanCron();
+  await boss.schedule(
+    QUEUES.RFQ_RECEIPT_SCAN,
+    rfqReceiptScanCron,
+    { triggeredAt: new Date().toISOString() },
+    { missed: "once" },
+  );
+  console.log(
+    `[Worker] Scheduled ${QUEUES.RFQ_RECEIPT_SCAN} cron: ${rfqReceiptScanCron}`,
+  );
+
   console.log("[Worker] Ready and waiting for jobs");
 }
 

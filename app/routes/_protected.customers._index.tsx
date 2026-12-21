@@ -1,3 +1,5 @@
+import { isUnlocked } from "~/lib/organizations/gate.server";
+import { authorize } from "~/lib/authorization/authorize";
 import { json, redirect } from "@remix-run/node"
 import { useLoaderData, useFetcher, Link, useNavigate, useSearchParams } from "@remix-run/react"
 import { useState } from "react"
@@ -7,7 +9,6 @@ import { Archive, ArrowUpDown } from "lucide-react"
 import { getCustomers, createCustomer, updateCustomer, archiveCustomer } from "~/lib/customers"
 import type { Customer, CustomerInput, CustomerEventContext } from "~/lib/customers"
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server"
-import { authorize } from "~/lib/authorization/authorize"
 import { parseCustomerSortBy } from "~/lib/customer-sort"
 
 import SearchHeader from "~/components/SearchHeader"
@@ -19,25 +20,22 @@ import { InputField, PhoneInputField } from "~/components/shared/FormField"
 import { listCardStyles } from "~/utils/tw-styles"
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  const { user, userDetails, actor, headers } = await requireAuth(request)
+  const { user, userDetails, headers, actor } = await requireAuth(request)
+  const canViewCutover = authorize(actor, "cutover.view").allowed
+  const canMerge = await isUnlocked() && authorize(actor, "organization.merge").allowed
   const url = new URL(request.url)
   const sortBy = parseCustomerSortBy(url.searchParams.get("sort"))
-  // Staged cutover (ADR-0014): Admin and Dev get a link to its status page.
-  // The key is left out for everyone else, so their page data is what it was.
-  const cutoverLink = authorize(actor, "cutover.view").allowed
-    ? { canViewCutover: true as const }
-    : {}
   
   try {
     const customers = await getCustomers({ sortBy })
     return withAuthHeaders(
-      json({ customers, sortBy, user, userDetails, ...cutoverLink }),
+      json({ customers, sortBy, user, userDetails, canViewCutover, canMerge }),
       headers
     )
   } catch (error) {
     console.error("Customers loader error:", error)
     return withAuthHeaders(
-      json({ customers: [], sortBy, user, userDetails, ...cutoverLink }),
+      json({ customers: [], sortBy, user, userDetails, canViewCutover, canMerge }),
       headers
     )
   }
@@ -73,7 +71,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return redirect(`/customers/${newCustomer.id}`)
       }
       case "update": {
-        const id = parseInt(formData.get("id") as string)
+        const id = String(formData.get("id") ?? "")
         const customerData: Partial<CustomerInput> = {
           displayName: formData.get("displayName") as string,
           email: formData.get("email") as string || null,
@@ -83,7 +81,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return redirect("/customers")
       }
       case "delete": {
-        const id = parseInt(formData.get("id") as string)
+        const id = String(formData.get("id") ?? "")
         await archiveCustomer(id, eventContext)
         return redirect("/customers")
       }
@@ -95,10 +93,8 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function Customers() {
-  const loaderData = useLoaderData<typeof loader>()
-  const { customers, sortBy, userDetails } = loaderData
-  const canViewCutover = "canViewCutover" in loaderData && loaderData.canViewCutover === true
-  const canMerge = userDetails?.role === "Admin" || userDetails?.role === "Dev"
+  const { customers, sortBy, canViewCutover, canMerge } = useLoaderData<typeof loader>()
+
   const fetcher = useFetcher()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -162,9 +158,10 @@ export default function Customers() {
       />
         
         <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-        <div className="flex justify-between items-center mb-5 gap-3">
-          <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">Customers ({filteredCustomers.length})</h2>
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <h2 className="text-xl sm:text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">Customers ({filteredCustomers.length})</h2>
+          <Button onClick={handleAdd}>Add Customer</Button>
+          <div className="flex basis-full flex-wrap items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-2">
               <label htmlFor="customer-sort" className="text-sm text-gray-600 dark:text-gray-400 flex items-center gap-1 whitespace-nowrap">
                 <ArrowUpDown className="w-4 h-4" />
@@ -186,7 +183,7 @@ export default function Customers() {
             {canMerge && (
               <Link
                 to="/customers/merge"
-                className="whitespace-nowrap text-sm font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700"
               >
                 Find duplicates
               </Link>
@@ -194,12 +191,11 @@ export default function Customers() {
             {canViewCutover && (
               <Link
                 to="/cutover"
-                className="whitespace-nowrap text-sm font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700"
               >
                 Cutover status
               </Link>
             )}
-            <Button onClick={handleAdd}>Add Customer</Button>
           </div>
         </div>
 
@@ -214,11 +210,6 @@ export default function Customers() {
               : "No customers found. Add one to get started."
           }
           columns={[
-            {
-              key: "id",
-              header: "ID",
-              render: (customer) => customer.id,
-            },
             {
               key: "name",
               header: "Name",
@@ -261,7 +252,7 @@ export default function Customers() {
               <div className={listCardStyles.header}>
                 <div className={listCardStyles.title}>{customer.displayName}</div>
               </div>
-              <div className={listCardStyles.sectionGrid}>
+              <div className="grid gap-3 [overflow-wrap:anywhere]">
                 <div>
                   <div className={listCardStyles.label}>Email</div>
                   <div className={listCardStyles.value}>{customer.email || "--"}</div>

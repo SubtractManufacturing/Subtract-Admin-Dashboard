@@ -1,6 +1,8 @@
+import { documentCustomer } from "~/lib/document-addresses";
 import { useEffect, useMemo } from "react";
 import type { OrderWithRelations } from "~/lib/orders";
-import type { Part, OrderLineItem, Customer } from "~/lib/db/schema";
+import type { Part, OrderLineItem } from "~/lib/db/schema";
+import type { Customer } from "~/lib/organizations/types";
 import {
   formatDate,
   commonPdfStyles,
@@ -10,6 +12,7 @@ import {
   extractBillingAddress,
   extractShippingAddress,
   isAddressComplete,
+  isAddressMeaningfullyEmpty,
   type Address,
 } from "~/lib/address-utils";
 import { normalizePoNumber } from "~/lib/customer-po";
@@ -144,7 +147,7 @@ export function PackingSlipPdfTemplate({
     };
   }, [editable, presetId, packingLineItems.length]);
 
-  const customer = order.customer;
+  const customer = order.customer && documentCustomer(order, order.customer);
   const showImageColumn = presetFields.showImageColumn;
 
   return (
@@ -602,7 +605,9 @@ export function PackingSlipPdfTemplate({
               {customer &&
                 (() => {
                   const billingAddress = extractBillingAddress(customer);
-                  const hasBilling = isAddressComplete(billingAddress);
+                  const hasBilling = order.addressSnapshotAt
+                    ? !isAddressMeaningfullyEmpty(billingAddress)
+                    : isAddressComplete(billingAddress);
 
                   if (hasBilling) {
                     return (
@@ -716,7 +721,9 @@ export function PackingSlipPdfTemplate({
               {customer &&
                 (() => {
                   const shippingAddress = extractShippingAddress(customer);
-                  const hasShipping = isAddressComplete(shippingAddress);
+                  const hasShipping = order.addressSnapshotAt
+                    ? !isAddressMeaningfullyEmpty(shippingAddress)
+                    : isAddressComplete(shippingAddress);
 
                   if (hasShipping) {
                     return (

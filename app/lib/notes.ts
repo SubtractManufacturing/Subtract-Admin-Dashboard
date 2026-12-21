@@ -1,3 +1,4 @@
+import { entityReference } from "./organizations/links.server";
 import { eq, and, desc, inArray } from "drizzle-orm";
 import { db } from "./db";
 import { notes, users, type Note, type NewNote } from "./db/schema";
@@ -14,6 +15,7 @@ export type NoteWithAuthor = Note & {
 };
 
 export async function getNotes(entityType: string, entityId: string): Promise<NoteWithAuthor[]> {
+  entityId = await db.transaction(tx => entityReference(tx, entityType, entityId));
   const result = await db
     .select()
     .from(notes)
@@ -55,13 +57,14 @@ export async function getNotes(entityType: string, entityId: string): Promise<No
 }
 
 export async function createNote(data: Omit<NewNote, "id" | "createdAt" | "updatedAt">, eventContext?: NoteEventContext): Promise<Note> {
-  const [newNote] = await db
+  const [newNote] = await db.transaction(async tx => tx
     .insert(notes)
     .values({
       ...data,
+      entityId: await entityReference(tx, data.entityType, data.entityId),
       updatedAt: new Date(),
     })
-    .returning();
+    .returning());
 
   // Log event
   await createEvent({
@@ -163,25 +166,17 @@ export async function validateEntityExists(entityType: string, entityId: string)
         break;
       }
         
-      case "customer": {
-        const { customers } = await import("./db/schema");
-        const customer = await db
-          .select()
-          .from(customers)
-          .where(eq(customers.id, parseInt(entityId)))
-          .limit(1);
-        exists = customer.length > 0;
-        break;
-      }
-        
+      case "customer":
       case "vendor": {
-        const { vendors } = await import("./db/schema");
-        const vendor = await db
-          .select()
-          .from(vendors)
-          .where(eq(vendors.id, parseInt(entityId)))
+        const { accounts } = await import("./db/schema");
+        const { isUuid } = await import("./organizations/types");
+        if (!isUuid(entityId)) break;
+        const account = await db
+          .select({ id: accounts.id })
+          .from(accounts)
+          .where(and(eq(accounts.id, entityId), eq(accounts.type, entityType as "customer" | "vendor")))
           .limit(1);
-        exists = vendor.length > 0;
+        exists = account.length > 0;
         break;
       }
         

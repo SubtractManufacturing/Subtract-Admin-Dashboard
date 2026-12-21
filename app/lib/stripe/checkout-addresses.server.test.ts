@@ -33,7 +33,7 @@ import {
   snapshotToPartialCustomerInput,
   type CheckoutSessionAddressSource,
 } from "./checkout-addresses.server";
-import type { Customer } from "~/lib/db/schema";
+import type { Customer } from "~/lib/organizations/types";
 import { isAddressMeaningfullyEmpty } from "~/lib/address-utils";
 
 describe("checkout-addresses.server", () => {
@@ -174,6 +174,15 @@ describe("checkout-addresses.server", () => {
     expect(snap.billing?.city).toBe("Salem");
     expect(snap.shipping?.line1).toBe("5595 Shannon Avenue Southeast");
     expect(snap.shipping?.city).toBe("Salem");
+  });
+
+  it("keeps billing-only checkouts out of shipping in Unlocked", () => {
+    const session = { customer_details: { address: {
+      line1: "New billing", line2: null, city: "Portland", state: "OR", postal_code: "97205", country: "US",
+    } } } as CheckoutSessionAddressSource;
+    const snapshot = mapStripeSessionToSnapshot(session, false);
+    expect(snapshot.billing?.line1).toBe("New billing");
+    expect(snapshot.shipping).toBeNull();
   });
 
   it("addressesEqual normalizes comparison", () => {

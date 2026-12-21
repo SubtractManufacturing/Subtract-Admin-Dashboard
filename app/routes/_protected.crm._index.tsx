@@ -10,7 +10,8 @@ import { useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
-import { getCustomers } from "~/lib/customers";
+import { getCustomer, getCustomers } from "~/lib/customers";
+import { isUuid } from "~/lib/organizations/types";
 import {
   createCustomerCommunication,
   listCustomerCommunications,
@@ -55,15 +56,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   );
 
   const customerIdRaw = url.searchParams.get("customerId");
-  const customerId =
-    customerIdRaw && /^\d+$/.test(customerIdRaw)
-      ? parseInt(customerIdRaw, 10)
-      : undefined;
+  const customerId = isUuid(customerIdRaw) ? customerIdRaw : undefined;
+  const filterCustomer = customerId ? await getCustomer(customerId) : null;
 
   const [listResult, customers] = await Promise.all([
     listCustomerCommunications({
       page: pageParam,
-      customerId,
+      organizationId: filterCustomer?.organizationId,
     }),
     getCustomers({ sortBy: "name" }),
   ]);
@@ -98,17 +97,17 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 
   const customerIdRaw = formData.get("customerId");
+  const contactIdRaw = formData.get("contactId");
   const methodRaw = formData.get("method");
   const noteRaw = formData.get("note");
 
-  const customerId =
-    typeof customerIdRaw === "string" && /^\d+$/.test(customerIdRaw)
-      ? parseInt(customerIdRaw, 10)
-      : NaN;
+  const customerId = typeof customerIdRaw === "string" ? customerIdRaw.trim() : "";
+  const contactId =
+    typeof contactIdRaw === "string" && isUuid(contactIdRaw.trim()) ? contactIdRaw.trim() : null;
   const method = typeof methodRaw === "string" ? methodRaw : "";
   const note = typeof noteRaw === "string" ? noteRaw : "";
 
-  if (!Number.isFinite(customerId)) {
+  if (!isUuid(customerId)) {
     return json({ error: "Customer is required" }, { status: 400 });
   }
   if (!isCommunicationMethod(method)) {
@@ -127,6 +126,7 @@ export async function action({ request }: ActionFunctionArgs) {
     await createCustomerCommunication(
       {
         customerId,
+        contactId,
         method,
         note,
         createdBy: user.id,
@@ -229,7 +229,7 @@ export default function CrmIndex() {
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
-                <thead className="bg-gray-50 dark:bg-slate-900/50">
+                <thead className="max-md:sr-only bg-gray-50 dark:bg-slate-900/50">
                   <tr>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
                       Date/time
@@ -252,14 +252,14 @@ export default function CrmIndex() {
                   {items.map((item: CustomerCommunicationListItem) => (
                     <tr
                       key={item.id}
-                      className="hover:bg-gray-50 dark:hover:bg-slate-700/40"
+                      className="max-md:grid max-md:gap-1 max-md:p-4 max-md:[overflow-wrap:anywhere] max-md:[&>td]:whitespace-normal max-md:[&>td]:p-0 hover:bg-gray-50 dark:hover:bg-slate-700/40"
                     >
                       <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
                         {formatDateTime(item.createdAt)}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-sm">
+                      <td className="whitespace-nowrap px-4 py-3 text-sm max-md:order-first">
                         <Link
-                          to={`/customers/${item.customerId}`}
+                          to={item.customerAccountId ? `/customers/${item.customerAccountId}` : "/customers"}
                           className="font-medium text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 hover:underline"
                         >
                           {item.customerDisplayName}
@@ -279,7 +279,7 @@ export default function CrmIndex() {
                         {truncateNote(item.note)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                        {item.authorName || item.authorEmail || "—"}
+                        <span className="md:hidden">Logged by </span>{item.authorName || item.authorEmail || "—"}
                       </td>
                     </tr>
                   ))}

@@ -1,3 +1,5 @@
+import { repairLegacy, repairToken } from "~/lib/organizations/repair.server";
+import { drainSwitch, lastDrainId, unlock } from "~/lib/organizations/unlock.server";
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-run/react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
@@ -13,7 +15,7 @@ import type { CheckReport } from "~/lib/organizations/check.server";
 import { differencePage } from "~/lib/organizations/difference-page";
 import type { DifferenceArea } from "~/lib/organizations/differences";
 import { loadReviewRows, reviewProgress } from "~/lib/organizations/review.server";
-import { getCutoverStage, STAGE_LABELS } from "~/lib/organizations/stage.server";
+import { enterSwitch, GateError, getCutoverStage, STAGE_LABELS } from "~/lib/organizations/stage.server";
 import {
   getLastSync,
   runSync,
@@ -23,14 +25,15 @@ import {
 
 /**
  * Staged cutover to Organizations (ADR-0014): the status page. Admin and Dev
- * only. In this release (Shadow) it offers Sync, Check and the review list.
+ * only. Switch and Unlock require separate confirmations.
  */
 export async function loader({ request }: LoaderFunctionArgs) {
   const { actor, headers } = await requireAuth(request);
   assertAuthorized(actor, "cutover.view");
 
-  const [stage, lastSync, check, reviewRows, groups] = await Promise.all([
-    getCutoverStage(),
+  const stage = await getCutoverStage();
+  if (stage?.stage === "unlocked") return withAuthHeaders(json({ unlocked: true as const }), headers);
+  const [lastSync, check, reviewRows, groups] = await Promise.all([
     getLastSync(),
     runCheck(),
     loadReviewRows(),
@@ -39,11 +42,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   return withAuthHeaders(
     json({
+      unlocked: false as const,
+      drainId: stage?.maintenanceGate ? await lastDrainId() : null,
       stage: stage
-        ? { value: stage.stage, label: STAGE_LABELS[stage.stage], changedAt: stage.changedAt }
+        ? { value: stage.stage, label: STAGE_LABELS[stage.stage], changedAt: stage.changedAt, gated: stage.maintenanceGate }
         : null,
       lastSync,
-      check,
+      check: stage?.stage !== "switch" ? check : { ...check, differences: check.differences.map(row => ({
+        ...row, repair: row.legacyType && row.legacyId ? repairToken(check.differences,row.legacyType,row.legacyId) : null,
+      })) },
       review: reviewProgress(reviewRows),
       groups: groups.progress,
     }),
@@ -53,10 +60,38 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 export async function action({ request }: ActionFunctionArgs) {
   const { actor, headers } = await requireAuth(request);
-  // Sync is the only action on this page; refuse before reading the request.
+  // Refuse non-staff before consuming the body.
   assertAuthorized(actor, "cutover.sync");
   const form = await request.formData();
-  if (form.get("intent") !== "sync") {
+  const intent = form.get("intent");
+  if (intent === "repair" || intent === "switch" || intent === "drain" || intent === "unlock") {
+    assertAuthorized(actor, (intent === "switch" || intent === "repair") ? "cutover.switch" : "cutover.unlock");
+    try {
+      if (intent === "repair") {
+        const type = form.get("type");
+        const id = Number(form.get("id"));
+        if ((type !== "customer" && type !== "vendor") || !Number.isSafeInteger(id) || form.get("confirmation")!=="REPAIR")
+          throw new GateError("Confirm the record to repair");
+        await repairLegacy(type,id,String(form.get("token") ?? ""),actor);
+      } else if (intent === "switch") {
+        if (form.get("confirmation") !== "SWITCH") throw new GateError("Type SWITCH to confirm.");
+        await enterSwitch(actor);
+      } else if (intent === "drain") {
+        if (form.get("confirmation") !== "DRAIN") throw new GateError("Type DRAIN to pause writes.");
+        await drainSwitch(actor);
+      } else {
+        const report = await unlock(actor, { drainId: String(form.get("drainId") ?? ""),
+          snapshotId: String(form.get("snapshotId") ?? ""), verified: form.get("verified") === "on",
+          confirmation: String(form.get("confirmation") ?? "") });
+        return withAuthHeaders(json({ ok: true, report }), headers);
+      }
+      return withAuthHeaders(json({ ok:true }), headers);
+    } catch (error) {
+      if (!(error instanceof GateError)) throw error;
+      return withAuthHeaders(json({ ok:false, error:error.message }, { status:409 }), headers);
+    }
+  }
+  if (intent !== "sync") {
     return withAuthHeaders(json({ ok: false as const, error: "Unknown action" }, { status: 400 }), headers);
   }
 
@@ -81,6 +116,21 @@ const muted = "text-sm text-gray-600 dark:text-gray-400";
 
 export default function CutoverStatus() {
   const data = useLoaderData<typeof loader>();
+  if (data.unlocked) return <UnlockedStatus />;
+  return <BeforeUnlock data={data} />;
+}
+
+function UnlockedStatus() {
+  const result = useActionData<typeof action>();
+  return <section className={`${card} mx-4 my-6 space-y-3 sm:mx-6 lg:mx-10`}>
+    <Breadcrumbs items={[{ label: "Dashboard", href: "/" }, { label: "Cutover" }]} />
+    <h1 className="text-2xl font-semibold">Unlocked</h1>
+    <p>Organizations are live. Legacy records are frozen. Recovery requires a verified restore.</p>
+    {result && "report" in result && <p>{result.report.applied.length} groups applied, {result.report.held.length} held for review.</p>}
+  </section>;
+}
+
+function BeforeUnlock({ data }: { data: Exclude<ReturnType<typeof useLoaderData<typeof loader>>, {unlocked:true}> }) {
   const { stage, lastSync, review, groups } = data;
   // Dates arrive as strings; nothing below reads them as Date.
   const check = data.check as unknown as CheckReport;
@@ -95,6 +145,8 @@ export default function CutoverStatus() {
   const [filter, setArea] = useState<DifferenceArea | "all">("all");
 
   const inShadow = stage?.value === "shadow";
+  const next = inShadow ? "switch" : stage?.gated ? "unlock" : "drain";
+  const ready = stage && check.total === 0 && (!inShadow || review.reviewed === review.total);
   const area = check.byArea.some(row => row.area === filter) ? filter : "all";
   const { page, pages, rows: differences } = differencePage(check.differences, area, requestedPage);
 
@@ -132,12 +184,12 @@ export default function CutoverStatus() {
               <dd className="font-semibold text-gray-900 dark:text-gray-100" data-testid="live-tables">
                 {inShadow
                   ? "The old tables (customers, vendors)"
-                  : "Not served by this release"}
+                  : "Organizations, Contacts and accounts"}
               </dd>
               <dd className={muted}>
                 {inShadow
-                  ? "The new tables are a copy that Sync fills. Nothing reads them yet."
-                  : "This release only works in Shadow. It records Shadow each time it starts."}
+                  ? "Staff access and intake are paused. Complete reviews, Sync and Check before Switch."
+                  : "Switch keeps legacy records for rollback. Approved groups remain separate until Unlock."}
               </dd>
             </div>
             <div>
@@ -153,7 +205,25 @@ export default function CutoverStatus() {
           </dl>
         </section>
 
-        <section aria-labelledby="sync-heading" className={card} data-testid="cutover-sync">
+        {stage && <section className={card}>
+          <h2 className={heading}>{inShadow ? "Switch to Organizations" : stage.gated ? "Verify the snapshot before Unlock" : "Prepare for Unlock"}</h2>
+          <p className={muted}>{inShadow
+            ? "Confirm all release A writers are stopped, the snapshot is verified and auditing is ready. Groups stay separate."
+            : stage.gated ? "Writes are paused. Reconcile final saves and verify the snapshot taken after this pause. Unlock applies approved groups and ends rollback to Shadow."
+            : "After the soak and audit review, drain writers before taking the snapshot. This step pauses staff and intake."}</p>
+          <Form method="post" className="mt-3 flex flex-wrap items-center gap-3">
+            <input type="hidden" name="intent" value={next} />
+            {next === "unlock" && <>
+              <input type="hidden" name="drainId" value={data.drainId ?? ""} />
+              <label>Snapshot ID <input name="snapshotId" required /></label>
+              <label><input name="verified" type="checkbox" required /> Snapshot verified</label>
+            </>}
+            <label>Type {next.toUpperCase()} <input key={next} name="confirmation" required pattern={next.toUpperCase()} /></label>
+            <Button type="submit" disabled={!ready || navigation.state !== "idle"}>{next === "drain" ? "Pause writes" : next === "switch" ? "Switch" : "Unlock"}</Button>
+          </Form>
+          {actionData && !actionData.ok && <p role="alert">{actionData.error}</p>}
+        </section>}
+        {inShadow && <section aria-labelledby="sync-heading" className={card} data-testid="cutover-sync">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1">
               <h2 id="sync-heading" className={heading}>
@@ -178,12 +248,7 @@ export default function CutoverStatus() {
               </Button>
             </Form>
           </div>
-          {actionData && !actionData.ok && (
-            <p role="alert" className="mt-3 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-200">
-              {actionData.error}
-            </p>
-          )}
-          {actionData?.ok && (
+          {actionData?.ok && actionData.result && (
             <p role="status" data-testid="sync-result" className={actionData.result.notFixable
               ? "mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
               : "mt-3 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900 dark:border-green-800 dark:bg-green-950 dark:text-green-200"}>
@@ -195,7 +260,7 @@ export default function CutoverStatus() {
                 ` ${plural(actionData.result.notFixable, "difference")} left that Sync does not repair.`}
             </p>
           )}
-        </section>
+        </section>}
 
         <section aria-labelledby="check-heading" className={card} data-testid="cutover-check">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -286,6 +351,16 @@ export default function CutoverStatus() {
                       </p>
                       <p className="break-words text-gray-700 dark:text-gray-300">{difference.detail}</p>
                     </div>
+                    {!inShadow && !stage?.gated && "repair" in difference && typeof difference.repair === "string" && (
+                      <Form method="post">
+                        <input type="hidden" name="intent" value="repair" />
+                        <input type="hidden" name="token" value={difference.repair} />
+                        <input type="hidden" name="type" value={difference.legacyType ?? ""} />
+                        <input type="hidden" name="id" value={difference.legacyId ?? ""} />
+                        <label>Type REPAIR for all differences on this record <input name="confirmation" required pattern="REPAIR" /></label>
+                        <Button type="submit">Repair legacy profile</Button>
+                      </Form>
+                    )}
                     {difference.href && (
                       <Link
                         to={difference.href}
@@ -301,7 +376,7 @@ export default function CutoverStatus() {
           )}
         </section>
 
-        <section aria-labelledby="review-heading" className={card} data-testid="cutover-review">
+        {inShadow && <section aria-labelledby="review-heading" className={card} data-testid="cutover-review">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1">
               <h2 id="review-heading" className={heading}>
@@ -325,7 +400,7 @@ export default function CutoverStatus() {
               Open the review list
             </Link>
           </div>
-        </section>
+        </section>}
 
         {inShadow && (
           <section className={card}>

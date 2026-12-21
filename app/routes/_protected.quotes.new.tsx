@@ -1,3 +1,5 @@
+import { loadTransactionAddresses } from "~/lib/transaction-addresses.server";
+import { isUuid } from "~/lib/organizations/types";
 import { json, unstable_parseMultipartFormData, type ActionFunctionArgs, type LoaderFunctionArgs, type UploadHandler } from "@remix-run/node";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { createQuoteWithParts, type QuoteInput, type QuoteEventContext } from "~/lib/quotes";
@@ -73,7 +75,7 @@ export async function action({ request }: ActionFunctionArgs) {
       userEmail: user?.email || userDetails?.name || undefined,
     };
 
-    let customerId: number;
+    let customerId: string;
     const shouldCreateCustomer = formData.get("createCustomer") === "true";
 
     if (shouldCreateCustomer) {
@@ -98,7 +100,7 @@ export async function action({ request }: ActionFunctionArgs) {
         eventCategory: "system",
         eventType: "customer_created",
         entityType: "customer",
-        entityId: customerId.toString(),
+        entityId: customerId,
         title: "Customer Created",
         description: `Customer ${newCustomer.displayName} created from quote`,
         metadata: {
@@ -111,13 +113,13 @@ export async function action({ request }: ActionFunctionArgs) {
     } else {
       const idString = formData.get("customerId") as string;
       if (!idString) throw new Error("Customer ID is required");
-      customerId = parseInt(idString, 10);
-      if (isNaN(customerId)) throw new Error("Invalid customer ID");
+      if (!isUuid(idString)) throw new Error("Invalid customer ID");
+      customerId = idString;
     }
 
     const quoteData: QuoteInput = {
-      customerId,
-      vendorId: null,
+      customerAccountId: customerId,
+      vendorAccountId: null,
       status: "RFQ",
       expirationDays: 14,
       createdById: user?.id,
@@ -218,8 +220,20 @@ export async function action({ request }: ActionFunctionArgs) {
       }
     }
 
+    // The quote is already committed. A failed review lookup must never invite a duplicate submission.
+    let reviewQuoteId: number | undefined;
+    if (result.quoteId) {
+      try {
+        const addresses = await loadTransactionAddresses("quote", result.quoteId);
+        if (addresses?.reviews.length) reviewQuoteId = result.quoteId;
+      } catch (error) {
+        console.error("Unable to check address reviews after quote creation", error);
+        reviewQuoteId = result.quoteId;
+      }
+    }
     return json({
       success: true,
+      reviewQuoteId,
       quoteId: result.quoteId,
       emailWarning,
     });
@@ -245,8 +259,8 @@ export default function NewQuotePage() {
     navigate("/quotes");
   };
 
-  const handleSuccess = () => {
-    navigate("/quotes");
+  const handleSuccess = (reviewQuoteId?: number) => {
+    navigate(reviewQuoteId ? `/quotes/${reviewQuoteId}` : "/quotes");
   };
 
   const breadcrumbItems = [

@@ -1,3 +1,4 @@
+import Breadcrumbs from "~/components/Breadcrumbs";
 import { json } from "@remix-run/node";
 import { useLoaderData, useNavigate, useFetcher } from "@remix-run/react";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -236,6 +237,7 @@ export default function EventsPage() {
   } = useLoaderData<typeof loader>();
   const navigate = useNavigate();
 
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(filters.searchTerm || "");
   const [selectedCategory, setSelectedCategory] = useState(
     filters.eventCategory || ""
@@ -492,12 +494,12 @@ export default function EventsPage() {
       }
       case "customer": {
         const customer = customers.find(
-          (c: {id: number; displayName: string}) => c.id.toString() === event.entityId
+          (c: {id: string; displayName: string}) => c.id.toString() === event.entityId
         );
         return customer ? customer.displayName : `Customer #${event.entityId}`;
       }
       case "vendor": {
-        const vendor = vendors.find((v: {id: number; displayName: string}) => v.id.toString() === event.entityId);
+        const vendor = vendors.find((v: {id: string; displayName: string}) => v.id.toString() === event.entityId);
         return vendor ? vendor.displayName : `Vendor #${event.entityId}`;
       }
       case "part": {
@@ -517,17 +519,21 @@ export default function EventsPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <div className="px-8 py-6">
+      <div className="space-y-4 px-4 py-6 sm:px-8">
+        <Breadcrumbs items={[{ label: "Dashboard", href: "/" }, { label: "Event Log" }]} />
         {/* Header with Filters */}
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 mb-6">
-          <div className="mb-6">
+          <div className="flex items-center justify-between gap-3">
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
               Event Log
             </h1>
+            <button type="button" className="rounded-md border px-3 py-2 text-sm font-medium md:hidden" aria-expanded={filtersOpen} aria-controls="event-filters" onClick={() => setFiltersOpen(!filtersOpen)}>
+              {filtersOpen ? "Hide filters" : "Filters"}
+            </button>
           </div>
 
-          {/* Filters */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4">
+          <div id="event-filters" className={filtersOpen ? "mt-5" : "mt-5 hidden md:block"}>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
             <div className="flex flex-col">
               <label htmlFor="search-input" className="text-xs text-gray-600 dark:text-gray-400 mb-1 px-1">
                 Search
@@ -646,7 +652,7 @@ export default function EventsPage() {
             </div>
           </div>
 
-          <div className="flex justify-between items-center mt-4">
+          <div className="flex flex-wrap gap-3 justify-between items-center mt-4">
             <div className="flex gap-2">
               <Button onClick={applyFilters} size="sm">
                 Apply Filters
@@ -668,7 +674,7 @@ export default function EventsPage() {
               </Button>
             </div>
 
-            <div className="flex gap-2 items-center">
+            <div className="flex flex-wrap gap-2 items-center">
               <button
                 onClick={handleExport}
                 className="flex items-center gap-1 text-sm px-3 py-2 text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-gray-100 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 rounded hover:bg-gray-50 dark:hover:bg-gray-600 transition-colors"
@@ -716,12 +722,13 @@ export default function EventsPage() {
               </select>
             </div>
           </div>
+          </div>
         </div>
 
         {/* Events Table */}
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden">
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-x-auto">
           <table className={tableStyles.container}>
-            <thead className={tableStyles.header}>
+            <thead className={`${tableStyles.header} max-md:sr-only`}>
               <tr>
                 <th className={tableStyles.headerCell}>Time</th>
                 <th className={tableStyles.headerCell}>Entity</th>
@@ -740,7 +747,7 @@ export default function EventsPage() {
                 displayedEvents.map((event: EventLog) => (
                   <tr
                     key={event.id}
-                    className={`${tableStyles.row} cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 dark:focus-visible:outline-blue-400 ${event.isDismissed ? 'opacity-60' : ''}`}
+                    className={`${tableStyles.row} max-md:grid max-md:gap-1 max-md:p-4 max-md:border-b max-md:border-gray-200 dark:max-md:border-gray-700 max-md:[&>td]:border-0 max-md:[overflow-wrap:anywhere] max-md:[&>td]:p-0 max-md:[&>td]:whitespace-normal max-md:[&>td:nth-child(3)]:order-first cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 dark:focus-visible:outline-blue-400 ${event.isDismissed ? 'opacity-60' : ''}`}
                     onClick={() => {
                       if (hasTextSelection()) return;
                       handleViewDetails(event);
@@ -755,8 +762,8 @@ export default function EventsPage() {
                     aria-label={`View details: ${event.title}`}
                   >
                     <td className={tableStyles.cell}>
-                      <div>{new Date(event.createdAt).toLocaleString()}</div>
-                      <div className="text-xs text-gray-500">
+                      <div className="whitespace-nowrap max-md:text-sm max-md:text-gray-500 dark:max-md:text-gray-300">{new Date(event.createdAt).toLocaleString()}</div>
+                      <div className="hidden text-sm text-gray-600 dark:text-gray-300 md:block">
                         {formatTimeAgo(event.createdAt)}
                       </div>
                       {event.isDismissed && (
@@ -766,25 +773,25 @@ export default function EventsPage() {
                       )}
                     </td>
                     <td className={tableStyles.cell}>
-                      <div className="font-medium">
-                        {getEntityDisplay(event)}
+                      <div className="font-medium max-md:text-sm">
+                        <span className="md:hidden">Record: </span>{getEntityDisplay(event)}
                       </div>
-                      <div className="text-xs text-gray-500 capitalize">
-                        {event.entityType}
-                      </div>
+                      {!getEntityDisplay(event).toLowerCase().startsWith(event.entityType.toLowerCase() + " #") && (
+                        <div className="hidden text-xs text-gray-500 capitalize md:block">{event.entityType}</div>
+                      )}
                     </td>
                     <td className={tableStyles.cell}>
                       <div>
-                        <div className="font-medium">{event.title}</div>
+                        <div className="font-semibold">{event.title}</div>
                         {event.description && (
-                          <div className="text-xs text-gray-500">
+                          <div className="text-sm text-gray-600 dark:text-gray-300">
                             {event.description}
                           </div>
                         )}
                       </div>
                     </td>
                     <td className={tableStyles.cell}>
-                      {event.userEmail || "System"}
+                      <span className="md:hidden">By </span>{event.userEmail || "System"}
                     </td>
                   </tr>
                 ))

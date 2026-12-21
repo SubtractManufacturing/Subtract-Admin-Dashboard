@@ -12,7 +12,7 @@ type Props = {
   preview: MergePreviewView;
   onConfirm: (choices: Record<string, MergeFieldChoice>) => void;
   onCancel: () => void;
-  /** Flip which Customer is kept. Omit to hide the swap button. */
+  /** Flip which Organization is kept. Omit to hide the swap button. */
   onSwap?: () => void;
   isSubmitting?: boolean;
   error?: string | null;
@@ -22,8 +22,8 @@ const plural = (count: number, singular: string, pluralForm = `${singular}s`) =>
   `${count} ${count === 1 ? singular : pluralForm}`;
 
 const CELL_CLASSES =
-  "block h-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 transition-colors hover:bg-gray-50 " +
-  "peer-checked:border-blue-600 peer-checked:bg-blue-50 peer-checked:ring-1 peer-checked:ring-blue-600 " +
+  "block h-full rounded-md border border-gray-200 bg-white pl-8 pr-2 py-2 text-sm text-gray-900 transition-colors hover:bg-gray-50 " +
+  "peer-checked:font-semibold peer-checked:border-blue-600 peer-checked:bg-blue-50 peer-checked:ring-1 peer-checked:ring-blue-600 " +
   "peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 " +
   "dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700/50 " +
   "dark:peer-checked:border-blue-500 dark:peer-checked:bg-blue-950/40 dark:peer-checked:ring-blue-500";
@@ -49,9 +49,14 @@ function CustomerCard({
       <p className="truncate font-semibold text-gray-900 dark:text-gray-100" title={customer.displayName}>
         {customer.displayName}
       </p>
-      <p className="truncate text-sm text-gray-600 dark:text-gray-400">
+      <p className="[overflow-wrap:anywhere] text-sm text-gray-600 dark:text-gray-400">
         {[customer.companyName, customer.email].filter(Boolean).join(" · ") || "No details"}
       </p>
+      {customer.contacts.length > 0 && (
+        <p className="[overflow-wrap:anywhere] text-sm text-gray-600 dark:text-gray-400" title={customer.contacts.map((c) => c.name || c.email).join(", ")}>
+          Contacts: {customer.contacts.map((c) => c.name || c.email || "Unnamed").join(", ")}
+        </p>
+      )}
       <p className="text-xs text-gray-500 dark:text-gray-400">
         {`${plural(customer.quoteCount, "Quote")} · ${plural(customer.orderCount, "Order")}`}
       </p>
@@ -73,44 +78,56 @@ export function CustomerMergeReview({
     Object.fromEntries(
       preview.conflicts
         .filter((conflict) => !conflict.requiresExplicitChoice)
-        .map((conflict) => [conflict.field, "survivor" as const]),
+        .map((conflict) => [conflict.field, conflict.defaultChoice ?? ("survivor" as const)]),
     ),
   );
   const canConfirm = preview.conflicts.every((conflict) => choices[conflict.field]);
 
-  // Only record the choices that differ from the default so the event log stays readable.
-  const submit = () => {
-    const explicit = Object.fromEntries(
-      Object.entries(choices).filter(
-        ([field, choice]) =>
-          choice === "merged" ||
-          preview.conflicts.find((conflict) => conflict.field === field)
-            ?.requiresExplicitChoice,
-      ),
-    );
-    onConfirm(explicit);
-  };
+  // Every conflict's choice is sent, so the server never has to guess a default.
+  const submit = () => onConfirm(choices);
 
-  // Customers keep their sides when swapped, so the lower id is always first.
+  // Organizations keep their sides when swapped, so the lower id is always first.
+  const identify = (record: typeof preview.survivor) =>
+    preview.merged.displayName === preview.survivor.displayName
+      ? record.displayName + " (" + (record.email && preview.merged.email !== preview.survivor.email ? record.email : record.id) + ")"
+      : record.displayName;
   const [first, second] =
     preview.survivor.id < preview.merged.id
       ? [preview.survivor, preview.merged]
       : [preview.merged, preview.survivor];
+  const sides = first.id === preview.survivor.id
+    ? (["survivor", "merged"] as const)
+    : (["merged", "survivor"] as const);
   const { counts } = preview;
   const moving = [
+    plural(counts.contacts, "Contact") +
+      (preview.contactsAlreadyLinked > 0 ? ` (${preview.contactsAlreadyLinked} already on both)` : ""),
+    plural(counts.addresses, "address", "addresses"),
     plural(counts.quotes, "Quote"),
     plural(counts.orders, "Order"),
     plural(counts.parts, "Part"),
+    ...(counts.vendorQuotes + counts.vendorOrders > 0
+      ? [plural(counts.vendorQuotes, "vendor Quote"), plural(counts.vendorOrders, "vendor Order")]
+      : []),
     plural(counts.attachments, "Attachment") +
       (preview.attachmentsAlreadyLinked > 0
         ? ` (${preview.attachmentsAlreadyLinked} already linked to both)`
         : ""),
     plural(counts.communications, "communication"),
     plural(counts.notes, "Note"),
+    plural(counts.events, "history entry", "history entries"),
   ];
+  const accountLines = (preview.accounts ?? [])
+    .filter((account) => account.mode !== "none")
+    .map((account) => {
+      const label = account.type === "customer" ? "Customer" : "Vendor";
+      return account.mode === "fold"
+        ? `${label} account: folded into ${identify(preview.survivor)}'s ${label} account.`
+        : `${label} account: becomes ${identify(preview.survivor)}'s ${label} account (same link).`;
+    });
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div className="grid items-center gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
         <CustomerCard
           customer={first}
@@ -120,7 +137,7 @@ export function CustomerMergeReview({
           pointsToFirst={first.id === preview.survivor.id}
           onClick={onSwap}
           disabled={isSubmitting}
-          label="Swap which Customer is kept"
+          label="Swap which one is kept"
         />
         <CustomerCard
           customer={second}
@@ -128,11 +145,18 @@ export function CustomerMergeReview({
         />
       </div>
 
-      <p className="text-sm text-gray-700 dark:text-gray-300">
-        <strong>{preview.merged.displayName}</strong> will be merged into{" "}
-        <strong>{preview.survivor.displayName}</strong> and archived. This cannot be
+      <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100 [overflow-wrap:anywhere]">
+        <strong>{identify(preview.merged)}</strong> will be merged into{" "}
+        <strong>{identify(preview.survivor)}</strong> and archived. This cannot be
         undone from the app.
       </p>
+      {accountLines.length > 0 && (
+        <ul aria-label="Accounts" className="list-disc pl-5 text-sm text-gray-700 dark:text-gray-300">
+          {accountLines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
 
       {preview.conflicts.length > 0 && (
         <section aria-labelledby="merge-conflicts-heading">
@@ -142,17 +166,16 @@ export function CustomerMergeReview({
           >
             Resolve differences
           </h3>
-          <div className="grid grid-cols-[7rem_minmax(0,1fr)_minmax(0,1fr)] gap-x-2 gap-y-2 sm:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1fr)]">
-            <span aria-hidden="true" />
-            <span className="truncate px-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-              Keep: {preview.survivor.displayName}
-            </span>
-            <span className="truncate px-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-              Use: {preview.merged.displayName}
-            </span>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-2 sm:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1fr)]">
+            <span aria-hidden="true" className="hidden sm:block" />
+            {sides.map((side) => (
+              <span key={side} className="px-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+                {side === "survivor" ? "Keep current" : "Use incoming"}
+              </span>
+            ))}
             {preview.conflicts.map((conflict) => (
               <div key={conflict.field} role="radiogroup" aria-label={conflict.label} className="contents">
-                <div className="self-center text-sm font-medium text-gray-700 dark:text-gray-300">
+                <div className="col-span-full sm:col-span-1 self-center text-sm font-medium text-gray-700 dark:text-gray-300">
                   {conflict.label}
                   {conflict.requiresExplicitChoice && (
                     <span className="mt-0.5 block text-xs font-normal text-amber-700 dark:text-amber-400">
@@ -160,12 +183,7 @@ export function CustomerMergeReview({
                     </span>
                   )}
                 </div>
-                {(
-                  [
-                    ["survivor", conflict.survivorValue],
-                    ["merged", conflict.mergedValue],
-                  ] as const
-                ).map(([side, value]) => (
+                {sides.map((side) => (
                   <label key={side} className="relative block min-w-0 cursor-pointer">
                     <input
                       type="radio"
@@ -174,9 +192,11 @@ export function CustomerMergeReview({
                       onChange={() =>
                         setChoices((current) => ({ ...current, [conflict.field]: side }))
                       }
-                      className="peer sr-only"
+                      className="peer absolute left-2 top-3 h-4 w-4 accent-blue-600"
                     />
-                    <span className={`${CELL_CLASSES} break-words`}>{value}</span>
+                    <span className={`${CELL_CLASSES} [overflow-wrap:anywhere]`}>
+                      {side === "survivor" ? conflict.survivorValue : conflict.mergedValue}
+                    </span>
                   </label>
                 ))}
               </div>
@@ -188,7 +208,7 @@ export function CustomerMergeReview({
       {preview.autoFills.length > 0 && (
         <section>
           <h3 className="mb-1 text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-            Filled in from {preview.merged.displayName}
+            Filled in from {identify(preview.merged)}
           </h3>
           <ul className="list-disc pl-5 text-sm text-gray-700 dark:text-gray-300">
             {preview.autoFills.map((fill) => (
@@ -204,11 +224,11 @@ export function CustomerMergeReview({
         <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
           What will move
         </h3>
-        <ul aria-label="Records that will move" className="flex flex-wrap gap-2">
+        <ul aria-label="Records that will move" className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {moving.map((label) => (
             <li
               key={label}
-              className="rounded-full bg-gray-100 px-3 py-1 text-sm text-gray-800 dark:bg-gray-700 dark:text-gray-100"
+              className={label.startsWith("0 ") ? "py-1 text-sm text-gray-600 dark:text-gray-300" : "rounded-md bg-blue-50 px-2 py-1 text-sm font-semibold text-blue-900 dark:bg-blue-900 dark:text-blue-100"}
             >
               {label}
             </li>
@@ -217,7 +237,7 @@ export function CustomerMergeReview({
         {preview.retainedEmails.length > 0 && (
           <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
             Future RFQs from {preview.retainedEmails.join(", ")} will attach to{" "}
-            {preview.survivor.displayName}.
+            {identify(preview.survivor)}.
           </p>
         )}
       </section>
@@ -228,7 +248,11 @@ export function CustomerMergeReview({
         </p>
       )}
 
-      <div className="sticky bottom-0 -mb-1 flex justify-end gap-3 border-t border-gray-200 bg-white pt-4 dark:border-gray-700 dark:bg-gray-800">
+      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-gray-200 bg-white pt-4 dark:border-gray-700 dark:bg-gray-800">
+        <div className="mr-auto min-w-0 flex-1 basis-64 text-sm [overflow-wrap:anywhere]">
+          <p><strong>Keep</strong> {identify(preview.survivor)}</p>
+          <p><strong>Merge in and archive</strong> {identify(preview.merged)}</p>
+        </div>
         <Button type="button" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
@@ -238,7 +262,7 @@ export function CustomerMergeReview({
           disabled={!canConfirm || isSubmitting}
           onClick={submit}
         >
-          Merge Customers
+          Merge
         </Button>
       </div>
     </div>
