@@ -296,7 +296,11 @@ describe("Organization merge", () => {
     await previewThenMerge(buyer, shop);
 
     const movedVendor = await loadAccountRecord("vendor", shop.id);
-    expect(movedVendor).toMatchObject({ organizationId: buyer.organizationId, isArchived: false, discordId: "42" });
+    expect(movedVendor).toMatchObject({
+      organizationId: buyer.organizationId, isArchived: false, primaryContactId: buyer.primaryContactId, discordId: null,
+    });
+    const people = await listOrganizationContacts(buyer.organizationId);
+    expect(people.find(person => person.id === shop.primaryContactId)).toMatchObject({ discordId: "42", isPrimary: false });
     const [quote] = await db.select().from(quotes).where(eq(quotes.id, vendorQuote));
     expect(quote.vendorAccountId).toBe(shop.id);
   });
