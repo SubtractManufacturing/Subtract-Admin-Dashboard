@@ -7,6 +7,8 @@ import {
   accounts,
   actionItems,
   addresses,
+  contacts,
+  organizations,
   cutoverState,
   eventLogs,
   notes,
@@ -153,7 +155,14 @@ async function applyPlans(
   const held: string[] = [];
   for (const plan of plans) {
     if (plan.status === "Draft") continue;
-    if (plan.status !== "Approved") {
+    const members = rows.filter((r) => plan.keys.includes(r.key));
+    const { groups } = planContacts(members, plan.contacts);
+    // Older plans have one Discord choice for the entire organization.
+    // Never guess if a separate person also has conflicting identities.
+    const ambiguous = groups.some((group) =>
+      !group.members.some((r) => r.key === plan.sources.discordId) &&
+      new Set(group.members.map((r) => r.discordId).filter(Boolean)).size > 1);
+    if (plan.status !== "Approved" || ambiguous) {
       held.push(plan.id);
       await tx
         .update(plannedMerges)
@@ -161,7 +170,6 @@ async function applyPlans(
         .where(eq(plannedMerges.id, plan.id));
       continue;
     }
-    const members = rows.filter((r) => plan.keys.includes(r.key));
     const sources = resolveGroup(members, { ...plan, intent: "approve" });
     const party = (key: string) => {
       const row = parties.get(key as PartyKey);
@@ -171,7 +179,7 @@ async function applyPlans(
     const survivorId = party(plan.survivor).organizationId;
     // Fold duplicate people first, while their original memberships still
     // exist. Every field choice points directly at a member of this group.
-    for (const group of planContacts(members, plan.contacts).groups) {
+    for (const group of groups) {
       for (const member of group.members) {
         if (member.key === group.person.key) continue;
         const take = (field: string) =>
@@ -194,6 +202,18 @@ async function applyPlans(
           actor,
           tx,
         );
+      }
+      if (group.members.length > 1) {
+        // The manual merge normalizes text and fills blanks. Preserve the
+        // approved spelling and only apply a Discord choice to its own person.
+        const selected = group.members.find((r) => r.key === sources.discordId);
+        const person = group.person;
+        const [saved] = await tx.update(contacts).set({
+          name: person.person, title: person.title, email: person.email, phone: person.phone,
+          ...(selected ? { discordId: selected.discordId } : {}),
+        }).where(and(eq(contacts.id, party(person.key).contactId), eq(contacts.isArchived, false)))
+          .returning({ id: contacts.id });
+        if (!saved) throw new GateError("Approved contact did not survive");
       }
     }
     // A missing role is reparented by the first merge. Start with the
@@ -227,6 +247,11 @@ async function applyPlans(
         tx,
       );
     }
+    const [kept] = await tx.update(organizations)
+      .set({ name: members.find((r) => r.key === sources.name)!.name })
+      .where(and(eq(organizations.id, survivorId), eq(organizations.isArchived, false)))
+      .returning({ id: organizations.id });
+    if (!kept) throw new GateError("Approved organization did not survive");
     // A manual merge fills blanks. An approved plan can explicitly keep
     // a blank, so restore the exact choices from the checked pre-merge rows.
     const accountAt = (key: string) => {

@@ -28,6 +28,9 @@ import { db } from "../db";
 import {
   accounts,
   addresses,
+  contacts,
+  organizations,
+  organizationContacts,
   customers,
   cutoverState,
   plannedMerges,
@@ -232,6 +235,11 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
     displayName: "Jane",
     companyName: "Company",
   });
+  const secondShop = await fixture.seedVendor({
+    displayName: "JANE", companyName: "COMPANY", discordId: "123456789012345678",
+  });
+  await saveReview({ type: "vendor", id: secondShop.id, seen: secondShop, changes: {} }, actor);
+  const shopKey = "vendor:" + secondShop.id;
   const extra = await fixture.seedCustomer({
     displayName: "Jane", companyName: "Company", paymentTerms: "Net 30",
     shippingAddressLine1: "Other dock", billingAddressLine1: "Other office",
@@ -250,7 +258,7 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
   const survivor = "customer:" + buyer.id;
   const other = "vendor:" + shop.id;
   const members = (await loadGroups()).rows
-    .filter((r) => [survivor, other, extraKey].includes(r.key))
+    .filter((r) => [survivor, other, extraKey, shopKey].includes(r.key))
     .map(({ key, fingerprint }) => ({ key, fingerprint }));
   await saveGroup(
     {
@@ -258,9 +266,11 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
       survivor,
       members,
       plan: null,
-      sources: { shipping: survivor, customerTerms: survivor, customerBilling: survivor },
+      sources: { name: shopKey, shipping: survivor, customerTerms: survivor, customerBilling: survivor,
+        vendorAccount: other, discordId: other },
       note: "Same person",
-      contacts: { into: { [other]: survivor, [extraKey]: survivor }, fields: {} },
+      contacts: { into: { [other]: survivor, [extraKey]: survivor, [shopKey]: survivor },
+        fields: { [survivor]: { person: shopKey } } },
     },
     actor.userId,
   );
@@ -365,6 +375,12 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
   const fresh = await drainSwitch(staff);
   await expect(unlock(staff, proof)).rejects.toThrow("Stale");
   const report = await unlock(staff, { ...proof, drainId: fresh, snapshotId: "fresh" });
+  const [org] = await db.select().from(organizations).where(eq(organizations.id, a.organizationId));
+  expect(org.name).toBe("COMPANY");
+  const people = await db.select({ name: contacts.name, discordId: contacts.discordId })
+    .from(contacts).innerJoin(organizationContacts, eq(contacts.id, organizationContacts.contactId))
+    .where(eq(organizationContacts.organizationId, a.organizationId));
+  expect(people).toEqual([{ name: "JANE", discordId: null }]);
   const [kept] = await db.select().from(accounts).where(eq(accounts.id, a.id));
   expect(kept).toMatchObject({ paymentTerms: a.paymentTerms, billingAddressId: null });
   const locations = await db.select().from(addresses).where(eq(addresses.organizationId, a.organizationId));
