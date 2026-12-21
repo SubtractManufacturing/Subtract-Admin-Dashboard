@@ -325,7 +325,7 @@ export async function importOrderAddresses(
     for (const role of roles) {
       const incoming = clean(input[role]);
       if (
-        !incoming ||
+        !incoming?.line1?.trim() ||
         (row.checkoutImportedAt && same(snapshot[role], incoming))
       )
         continue;

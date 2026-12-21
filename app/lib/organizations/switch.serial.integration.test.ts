@@ -1,6 +1,6 @@
 import { createQuote, updateQuote } from "../quotes";
 import { repairLegacy, repairToken } from "./repair.server";
-import { drainSwitch, unlock } from "./unlock.server";
+import { drainSwitch, resumeWrites, unlock } from "./unlock.server";
 import { loadGroups, saveGroup } from "./groups.server";
 import { eq, sql, inArray } from "drizzle-orm";
 import {
@@ -27,6 +27,7 @@ import { createCutoverFixture } from "~/test/cutover-fixtures";
 import { db } from "../db";
 import {
   accounts,
+  addresses,
   customers,
   cutoverState,
   plannedMerges,
@@ -231,6 +232,12 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
     displayName: "Jane",
     companyName: "Company",
   });
+  const extra = await fixture.seedCustomer({
+    displayName: "Jane", companyName: "Company", paymentTerms: "Net 30",
+    shippingAddressLine1: "Other dock", billingAddressLine1: "Other office",
+  });
+  await saveReview({ type: "customer", id: extra.id, seen: extra, changes: {} }, actor);
+  const extraKey = "customer:" + extra.id;
   const note = await fixture.seedNote("customer", buyer.id);
   await saveReview(
     { type: "customer", id: buyer.id, seen: buyer, changes: {} },
@@ -243,7 +250,7 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
   const survivor = "customer:" + buyer.id;
   const other = "vendor:" + shop.id;
   const members = (await loadGroups()).rows
-    .filter((r) => [survivor, other].includes(r.key))
+    .filter((r) => [survivor, other, extraKey].includes(r.key))
     .map(({ key, fingerprint }) => ({ key, fingerprint }));
   await saveGroup(
     {
@@ -251,9 +258,9 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
       survivor,
       members,
       plan: null,
-      sources: {},
+      sources: { shipping: survivor, customerTerms: survivor, customerBilling: survivor },
       note: "Same person",
-      contacts: { into: { [other]: survivor }, fields: {} },
+      contacts: { into: { [other]: survivor, [extraKey]: survivor }, fields: {} },
     },
     actor.userId,
   );
@@ -354,7 +361,15 @@ it("keeps groups separate until a verified Unlock and preserves both role UUIDs"
     .update(customers)
     .set({ phone: "555-0100" })
     .where(eq(customers.id, stale.id));
-  const report = await unlock(staff, proof);
+  await resumeWrites(staff, drainId, "RESUME");
+  const fresh = await drainSwitch(staff);
+  await expect(unlock(staff, proof)).rejects.toThrow("Stale");
+  const report = await unlock(staff, { ...proof, drainId: fresh, snapshotId: "fresh" });
+  const [kept] = await db.select().from(accounts).where(eq(accounts.id, a.id));
+  expect(kept).toMatchObject({ paymentTerms: a.paymentTerms, billingAddressId: null });
+  const locations = await db.select().from(addresses).where(eq(addresses.organizationId, a.organizationId));
+  expect(locations.some((row) => row.isDefaultShipping)).toBe(false);
+  expect(locations.some((row) => row.line1 === "Other dock")).toBe(true);
   expect(report.applied).toHaveLength(1);
   expect(report.held).toHaveLength(1);
   const [moved] = await db.select().from(accounts).where(eq(accounts.id, b.id));

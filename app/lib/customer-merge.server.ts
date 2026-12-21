@@ -557,6 +557,7 @@ async function loadOrgState(executor: Executor, organizationId: string): Promise
 
 function assertMergeable(survivor: OrgState | null, merged: OrgState | null) {
   if (!survivor || !merged) throw new CustomerMergeError("Organization not found", 404);
+  if (survivor.id === merged.id) throw new CustomerMergeError("An Organization cannot be merged into itself", 400);
   if (merged.isArchived && merged.mergedInto !== null) {
     throw new CustomerMergeError("That Organization was already merged into another one", 409);
   }
@@ -630,6 +631,7 @@ async function countMovable(executor: Executor, survivor: OrgState, merged: OrgS
 
 /** What merging `mergedId` into `survivorId` would do. Changes nothing. */
 export async function previewMerge(input: { survivorId: string; mergedId: string }): Promise<MergePreview> {
+  input = { survivorId: input.survivorId.toLowerCase(), mergedId: input.mergedId.toLowerCase() };
   if (input.survivorId === input.mergedId) {
     throw new CustomerMergeError("An Organization cannot be merged into itself", 400);
   }
@@ -742,7 +744,8 @@ async function moveAccount(
  */
 export async function mergeOrganizations(input: MergeInput, actor: MergeActor, transaction?: Tx): Promise<MergeResult> {
   requireAllowed(actor, "organization.merge");
-  const { survivorId, mergedId } = input;
+  const survivorId = input.survivorId.toLowerCase();
+  const mergedId = input.mergedId.toLowerCase();
   if (survivorId === mergedId) {
     throw new CustomerMergeError("An Organization cannot be merged into itself", 400);
   }
@@ -1001,6 +1004,7 @@ function assertContactsMergeable(
   merged: Awaited<ReturnType<typeof loadContactState>>,
 ) {
   if (!survivor || !merged) throw new CustomerMergeError("Contact not found", 404);
+  if (survivor.row.id === merged.row.id) throw new CustomerMergeError("A Contact cannot be merged into itself", 400);
   if (merged.row.mergedIntoContactId) {
     throw new CustomerMergeError("That Contact was already merged into another one", 409);
   }
@@ -1013,6 +1017,7 @@ export async function previewContactMerge(input: {
   survivorId: string;
   mergedId: string;
 }): Promise<ContactMergePreview> {
+  input = { survivorId: input.survivorId.toLowerCase(), mergedId: input.mergedId.toLowerCase() };
   if (input.survivorId === input.mergedId) {
     throw new CustomerMergeError("A Contact cannot be merged into itself", 400);
   }
@@ -1054,7 +1059,8 @@ export type ContactMergeInput = {
  */
 export async function mergeContacts(input: ContactMergeInput, actor: MergeActor, transaction?: Tx) {
   requireAllowed(actor, "contact.merge");
-  const { survivorId, mergedId } = input;
+  const survivorId = input.survivorId.toLowerCase();
+  const mergedId = input.mergedId.toLowerCase();
   if (survivorId === mergedId) throw new CustomerMergeError("A Contact cannot be merged into itself", 400);
 
   const run = async (tx: Tx) => {

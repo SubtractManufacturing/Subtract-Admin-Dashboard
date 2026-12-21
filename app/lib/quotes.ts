@@ -1,3 +1,4 @@
+import { writeStage } from "./organizations/write-stage.server";
 import { saveLinks } from "./organizations/links.server";
 /**
  * Quotes Management Module
@@ -742,7 +743,12 @@ export async function convertQuoteToOrder(
 
     // Start a transaction
     const result = await db.transaction(async (tx) => {
-      // Create the order
+      await writeStage(tx);
+      // Lock the document before its account, as address edits do.
+      const [current] = await tx.select().from(quotes).where(eq(quotes.id, quoteId)).for("update");
+      if (!current || current.convertedToOrderId || current.status !== quote.status ||
+          current.customerAccountId !== quote.customerAccountId || current.vendorAccountId !== quote.vendorAccountId)
+        throw new Error("Quote changed. Reload before converting.");
       // Calculate total from quote line items to ensure accuracy
       const calculatedTotal =
         quote.lineItems?.reduce((sum, item) => {

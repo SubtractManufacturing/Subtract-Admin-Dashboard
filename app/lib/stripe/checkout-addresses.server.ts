@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import { eq } from "drizzle-orm";
 import { db } from "~/lib/db";
 import { documentCustomer } from "~/lib/document-addresses";
+import { resolveFinalAccountId } from "~/lib/organizations/accounts.server";
 import { isUnlocked } from "~/lib/organizations/gate.server";
 import { orders, quotes } from "~/lib/db/schema";
 import type { Customer } from "~/lib/organizations/types";
@@ -264,9 +265,16 @@ export async function fetchCheckoutSnapshotForPaymentLink(
   // A payment link may predate a customer reassignment.
   if (expected && (
     (session.metadata?.quoteId && session.metadata.quoteId !== String(expected.quoteId)) ||
-    (session.metadata?.customerAccountId && session.metadata.customerAccountId !== expected.customerId)
+    (session.metadata?.customerAccountId && session.metadata.customerAccountId !== expected.customerId &&
+      await resolveFinalAccountId(session.metadata.customerAccountId) !== expected.customerId)
   )) return null;
-  return mapStripeSessionToSnapshot(session as CheckoutSessionAddressSource, useBillingFallback);
+  const snapshot = mapStripeSessionToSnapshot(session as CheckoutSessionAddressSource, useBillingFallback);
+  // Card verification may supply just a country and postal code.
+  if (expected) {
+    if (!snapshot.billing?.line1?.trim()) snapshot.billing = null;
+    if (!snapshot.shipping?.line1?.trim()) snapshot.shipping = null;
+  }
+  return snapshot;
 }
 
 export type CheckoutImportPreviewReason =
@@ -422,7 +430,7 @@ export async function previewCheckoutAddressImportForOrder(params: {
     return {
       ok: false,
       reason: "no_customer",
-      message: "Customer not found.",
+      message: "Check that the order is editable and still linked to this quote and customer.",
     };
   }
 
@@ -620,7 +628,7 @@ export async function applyCheckoutAddressImportForOrder(params: {
 
   const customer = await importTarget(params.orderId, params.customerId, preview.quoteId);
   if (!customer) {
-    return { ok: false, reason: "no_customer", message: "Customer not found." };
+    return { ok: false, reason: "no_customer", message: "Check that the order is editable and still linked to this quote and customer." };
   }
 
   let patch: Partial<CustomerInput>;

@@ -52,11 +52,12 @@ it("keeps checkout changes local, surfaces them on Net 30, and preserves snapsho
       .returning();
     await init("order", order.id, db, quote.id);
     expect(
-      await checkout(order.id, { shipping: newAddress }, account, quote.id),
+      await checkout(order.id, { shipping: newAddress, billing: { ...newAddress, line1: null, postalCode: "97035" } }, account, quote.id),
     ).toBe(true);
     expect(
       await checkout(order.id, { shipping: newAddress }, account, quote.id),
     ).toBe(false);
+    expect((await load("order", order.id))?.billing?.line1).toBe("2 Billing");
     const [next] = await createQuote();
     await init("quote", next.id);
     const prior = await load("quote", next.id);

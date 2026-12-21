@@ -352,7 +352,7 @@ describe("Organization merge", () => {
     it("refuses self-merges, archived sides and already-merged Organizations", async () => {
       const a = await customer({ name: `Safe A ${tag}` });
       const b = await customer({ name: `Safe B ${tag}` });
-      await expect(previewMerge({ survivorId: a.organizationId, mergedId: a.organizationId })).rejects.toBeInstanceOf(CustomerMergeError);
+      await expect(previewMerge({ survivorId: a.organizationId, mergedId: a.organizationId.toUpperCase() })).rejects.toBeInstanceOf(CustomerMergeError);
       await previewThenMerge(a, b);
       await expect(previewMerge({ survivorId: a.organizationId, mergedId: b.organizationId })).rejects.toMatchObject({ status: 409 });
     });
@@ -403,6 +403,7 @@ describe("Contact merge", () => {
       createdBy: adminId,
     });
 
+    await expect(previewContactMerge({ survivorId: first.primaryContactId!, mergedId: first.primaryContactId!.toUpperCase() })).rejects.toMatchObject({ status: 400 });
     foldedContacts.push(second.primaryContactId!);
     const preview = await previewContactMerge({ survivorId: first.primaryContactId!, mergedId: second.primaryContactId! });
     expect(preview.retainedEmails).toEqual([emailAt("jane.one"), emailAt("jane.two")]);

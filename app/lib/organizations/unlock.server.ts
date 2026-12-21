@@ -6,6 +6,7 @@ import { db } from "../db";
 import {
   accounts,
   actionItems,
+  addresses,
   cutoverState,
   eventLogs,
   notes,
@@ -15,6 +16,7 @@ import { createEvent } from "../events";
 import {
   computeChanges,
   type ExistingParty,
+  type Snapshot,
   type PartyKey,
 } from "./differences";
 import { loadGroupsIn, resolveGroup } from "./groups.server";
@@ -143,6 +145,7 @@ async function applyPlans(
   tx: Tx,
   actor: Staff,
   parties: Map<PartyKey, ExistingParty>,
+  snapshot: Snapshot,
 ) {
   const { plans, rows } = await loadGroupsIn(tx);
   await moveVendorDiscordIds(tx);
@@ -224,12 +227,38 @@ async function applyPlans(
         tx,
       );
     }
-    if (sources.vendorAccount && sources.legacyAddress) {
-      const source = members.find((row) => row.key === sources.legacyAddress)!;
-      await tx
-        .update(accounts)
-        .set({ legacyAddress: source.legacyAddress })
-        .where(eq(accounts.id, party(sources.vendorAccount).accountId));
+    // A manual merge fills blanks. An approved plan can explicitly keep
+    // a blank, so restore the exact choices from the checked pre-merge rows.
+    const accountAt = (key: string) => {
+      const id = party(key).accountId;
+      const row = snapshot.accounts.find((a) => a.id === id);
+      if (!row) throw new GateError("Missing approved account");
+      return row;
+    };
+    for (const role of ["customer", "vendor"] as const) {
+      const owner = sources[role === "customer" ? "customerAccount" : "vendorAccount"];
+      if (!owner) continue;
+      const [saved] = await tx.update(accounts).set({
+        paymentTerms: accountAt(sources[role === "customer" ? "customerTerms" : "vendorTerms"]!).paymentTerms,
+        billingAddressId: accountAt(sources[role === "customer" ? "customerBilling" : "vendorBilling"]!).billingAddressId,
+        ...(role === "vendor" ? {
+          notes: accountAt(sources.notes!).notes,
+          legacyAddress: accountAt(sources.legacyAddress!).legacyAddress,
+        } : {}),
+      }).where(and(eq(accounts.id, party(owner).accountId), eq(accounts.organizationId, survivorId),
+        eq(accounts.isArchived, false))).returning({ id: accounts.id });
+      if (!saved) throw new GateError("Approved account did not survive");
+    }
+    const shippingOrg = party(sources.shipping!).organizationId;
+    const selected = snapshot.addresses.find((a) =>
+      a.organizationId === shippingOrg && a.isDefaultShipping && !a.isArchived);
+    await tx.update(addresses).set({ isDefaultShipping: false }).where(and(
+      eq(addresses.organizationId, survivorId), eq(addresses.isDefaultShipping, true), eq(addresses.isArchived, false)));
+    if (selected) {
+      const [saved] = await tx.update(addresses).set({ isDefaultShipping: true }).where(and(
+        eq(addresses.id, selected.id), eq(addresses.organizationId, survivorId), eq(addresses.isArchived, false)))
+        .returning({ id: addresses.id });
+      if (!saved) throw new GateError("Approved shipping address did not survive");
     }
     await tx
       .update(plannedMerges)
@@ -249,11 +278,28 @@ export async function lastDrainId(reader: Tx | typeof db = db) {
         eq(eventLogs.entityType, "system"),
         eq(eventLogs.entityId, "cutover"),
         eq(eventLogs.eventType, "cutover_drain"),
+        sql`not exists (select 1 from event_logs r where r.event_type = 'cutover_resume'
+          and r.metadata->>'drainId' = ${eventLogs.id}::text)`,
       ),
     )
     .orderBy(sql`${eventLogs.createdAt} desc`)
     .limit(1);
   return drain?.id;
+}
+
+export async function resumeWrites(actor: Staff, drainId: string, confirmation: string) {
+  assertAuthorized(actor, "cutover.unlock");
+  if (confirmation !== "RESUME") throw new GateError("Type RESUME to cancel this pause.");
+  await db.transaction(async (tx) => {
+    const state = await lockStage(tx, "update");
+    if (!state.maintenanceGate || state.stage === "unlocked" || !drainId || await lastDrainId(tx) !== drainId)
+      throw new GateError("Stale snapshot boundary");
+    await tx.update(cutoverState).set({ maintenanceGate: false }).where(eq(cutoverState.id, 1));
+    await createEvent({
+      ...CUTOVER_EVENT_ENTITY, eventType: "cutover_resume", eventCategory: "system",
+      title: "Snapshot pause cancelled", userId: actor.userId, metadata: { drainId, stage: state.stage },
+    }, tx);
+  });
 }
 
 export async function unlock(
@@ -278,7 +324,8 @@ export async function unlock(
       throw new GateError("Expected drained Switch");
     if (!proof.drainId || (await lastDrainId(tx)) !== proof.drainId)
       throw new GateError("Stale snapshot boundary");
-    const check = computeChanges(await loadSnapshot(tx));
+    const snapshot = await loadSnapshot(tx);
+    const check = computeChanges(snapshot);
     if (check.changes.length) throw new GateError("Check found differences");
     await rekey(tx);
     // Other transactions still see closed Switch until commit. Ordinary
@@ -290,7 +337,7 @@ export async function unlock(
       .where(eq(cutoverState.id, 1));
     const { backfillTransactionAddresses } = await import("../transaction-addresses.server");
     await backfillTransactionAddresses(tx);
-    const report = await applyPlans(tx, actor, check.parties);
+    const report = await applyPlans(tx, actor, check.parties, snapshot);
     await createEvent(
       {
         ...CUTOVER_EVENT_ENTITY,

@@ -1,5 +1,5 @@
 import { repairLegacy, repairToken } from "~/lib/organizations/repair.server";
-import { drainSwitch, lastDrainId, unlock } from "~/lib/organizations/unlock.server";
+import { drainSwitch, lastDrainId, resumeWrites, unlock } from "~/lib/organizations/unlock.server";
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-run/react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
@@ -64,7 +64,7 @@ export async function action({ request }: ActionFunctionArgs) {
   assertAuthorized(actor, "cutover.sync");
   const form = await request.formData();
   const intent = form.get("intent");
-  if (intent === "repair" || intent === "switch" || intent === "drain" || intent === "unlock") {
+  if (intent === "repair" || intent === "switch" || intent === "drain" || intent === "resume" || intent === "unlock") {
     assertAuthorized(actor, (intent === "switch" || intent === "repair") ? "cutover.switch" : "cutover.unlock");
     try {
       if (intent === "repair") {
@@ -79,6 +79,8 @@ export async function action({ request }: ActionFunctionArgs) {
       } else if (intent === "drain") {
         if (form.get("confirmation") !== "DRAIN") throw new GateError("Type DRAIN to pause writes.");
         await drainSwitch(actor);
+      } else if (intent === "resume") {
+        await resumeWrites(actor, String(form.get("drainId") ?? ""), String(form.get("confirmation") ?? ""));
       } else {
         const report = await unlock(actor, { drainId: String(form.get("drainId") ?? ""),
           snapshotId: String(form.get("snapshotId") ?? ""), verified: form.get("verified") === "on",
@@ -219,8 +221,15 @@ function BeforeUnlock({ data }: { data: Exclude<ReturnType<typeof useLoaderData<
               <label><input name="verified" type="checkbox" required /> Snapshot verified</label>
             </>}
             <label>Type {next.toUpperCase()} <input key={next} name="confirmation" required pattern={next.toUpperCase()} /></label>
-            <Button type="submit" disabled={!ready || navigation.state !== "idle"}>{next === "drain" ? "Pause writes" : next === "switch" ? "Switch" : "Unlock"}</Button>
+            <Button type="submit" disabled={(inShadow && stage.gated) || !ready || navigation.state !== "idle"}>{next === "drain" ? "Pause writes" : next === "switch" ? "Switch" : "Unlock"}</Button>
           </Form>
+          {stage.gated && data.drainId && <Form method="post" className="mt-4 flex flex-wrap items-center gap-3 border-t pt-4">
+            <input type="hidden" name="intent" value="resume" />
+            <input type="hidden" name="drainId" value={data.drainId} />
+            <p className={muted}>Cancel this pause to allow {stage.label} writes. A new pause and snapshot will be required before Unlock.</p>
+            <label>Type RESUME <input name="confirmation" required pattern="RESUME" /></label>
+            <Button type="submit" variant="secondary" disabled={navigation.state !== "idle"}>Cancel pause</Button>
+          </Form>}
           {actionData && !actionData.ok && <p role="alert">{actionData.error}</p>}
         </section>}
         {inShadow && <section aria-labelledby="sync-heading" className={card} data-testid="cutover-sync">

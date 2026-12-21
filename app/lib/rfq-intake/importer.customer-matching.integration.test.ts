@@ -320,6 +320,8 @@ describe("RFQ intake Customer resolution", () => {
 
   it("fills only the blank name and phone of the matched Contact and never changes the Organization", async () => {
     const email = emailFor("single-fill");
+    const vendor = await createTestVendor({ name: "Unrelated " + tag, email, phone: null });
+    createdOrganizationIds.push(vendor.organizationId);
     const existing = await seedCustomer({
       email,
       name: "Existing Person",
@@ -337,6 +339,7 @@ describe("RFQ intake Customer resolution", () => {
     });
 
     expect(customerId).toBe(existing.id);
+    expect((await loadAccountRecord("vendor", vendor.id))?.phone).toBeNull();
     const after = await loadAccountRecord("customer", existing.id);
     expect(after).toMatchObject({
       kind: "individual",

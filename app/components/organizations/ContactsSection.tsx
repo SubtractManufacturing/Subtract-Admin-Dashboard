@@ -15,7 +15,7 @@ type ContactMergePreview = {
   retainedEmails: string[];
   joinsOrganizations: Array<{ id: string; name: string }>;
   communications: number;
-  conflicts: Array<{ field: string; label: string; survivorValue: string; mergedValue: string; defaultChoice: MergeFieldChoice }>;
+  conflicts: Array<{ field: string; label: string; survivorValue: string; mergedValue: string; requiresExplicitChoice: boolean; defaultChoice: MergeFieldChoice }>;
   autoFills: Array<{ field: string; label: string; value: string }>;
   survivorUpdatedAt: string;
   mergedUpdatedAt: string;
@@ -112,7 +112,7 @@ function ContactMergeModal({
     preview && preview.survivor.id === ids.survivorId && preview.merged.id === ids.mergedId ? preview : undefined;
   useEffect(() => {
     if (current) {
-      setChoices(Object.fromEntries(current.conflicts.map((c) => [c.field, c.defaultChoice])));
+      setChoices(Object.fromEntries(current.conflicts.filter((c) => !c.requiresExplicitChoice).map((c) => [c.field, c.defaultChoice])));
     }
   }, [current]);
 
@@ -121,8 +121,9 @@ function ContactMergeModal({
     return contact ? contactDisplayName(contact) : "Contact";
   };
 
+  const unresolved = current?.conflicts.some((c) => c.requiresExplicitChoice && !choices[c.field]);
   const submit = () => {
-    if (!current) return;
+    if (!current || unresolved) return;
     const payload: Record<string, string> = {
       intent: "mergeContacts",
       survivorId: ids.survivorId,
@@ -218,7 +219,7 @@ function ContactMergeModal({
                 {current.conflicts.map((conflict) => (
                   <fieldset key={conflict.field} className="grid grid-cols-[7rem_1fr_1fr] items-center gap-2">
                     <legend className="sr-only">{conflict.label}</legend>
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{conflict.label}</span>
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{conflict.label}{conflict.requiresExplicitChoice && " (required)"}</span>
                     {(
                       [
                         ["survivor", conflict.survivorValue],
@@ -272,7 +273,7 @@ function ContactMergeModal({
           <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="button" variant="danger" disabled={!current || ids.survivorId === ids.mergedId || mergeFetcher.state !== "idle"} onClick={submit}>
+          <Button type="button" variant="danger" disabled={!current || unresolved || ids.survivorId === ids.mergedId || mergeFetcher.state !== "idle"} onClick={submit}>
             Merge Contacts
           </Button>
         </div>

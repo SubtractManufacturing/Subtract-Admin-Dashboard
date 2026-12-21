@@ -77,6 +77,7 @@ async function pickMostRecentlyActive(
 /** Fill only the blank name and phone of the Contact the email matched. */
 async function fillBlankContactFields(
   tx: DbTransaction,
+  accountId: string,
   contactIds: string[],
   contact: IntakeContact,
   now: Date,
@@ -84,7 +85,13 @@ async function fillBlankContactFields(
   const rows = await tx
     .select({ id: contacts.id, name: contacts.name, phone: contacts.phone })
     .from(contacts)
-    .where(inArray(contacts.id, contactIds));
+    .innerJoin(organizationContacts, eq(organizationContacts.contactId, contacts.id))
+    .innerJoin(accounts, eq(accounts.organizationId, organizationContacts.organizationId))
+    .where(and(eq(accounts.id, accountId), eq(organizationContacts.isArchived, false),
+      inArray(contacts.id, contactIds), eq(contacts.isArchived, false)))
+    .for("update", { of: contacts });
+  if (rows.length !== 1) return;
+  await rememberContactEmail(tx, rows[0].id, normalizeEmail(contact.email));
   for (const row of rows) {
     const name = row.name || fullName(contact) || null;
     const phone = row.phone || contact.phone || null;
@@ -171,10 +178,7 @@ export async function resolveIntakeCustomer(
   }
 
   if (matches.length === 1) {
-    await fillBlankContactFields(tx, contactIds, contact, now);
-    for (const contactId of contactIds) {
-      await rememberContactEmail(tx, contactId, normalizedEmail);
-    }
+    await fillBlankContactFields(tx, matches[0], contactIds, contact, now);
     return { customerId: matches[0], matchedCustomerIds: matches };
   }
 
@@ -182,7 +186,7 @@ export async function resolveIntakeCustomer(
     const orphanOrgs = await organizationsWithoutCustomerAccount(tx, contactIds);
     if (orphanOrgs.length === 1) {
       const created = await createAccount("customer", {}, { organizationId: orphanOrgs[0], now }, tx);
-      await fillBlankContactFields(tx, contactIds, contact, now);
+      await fillBlankContactFields(tx, created.id, contactIds, contact, now);
       return { customerId: created.id, matchedCustomerIds: [] };
     }
   }
