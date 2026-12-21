@@ -1,3 +1,4 @@
+import { requireTraffic } from "~/lib/organizations/gate.server";
 import { json, type ActionFunctionArgs } from "@remix-run/node";
 import { sendMockJob } from "~/lib/queue/producer.server";
 import type { MockJobPayload } from "~/lib/queue/types";
@@ -5,6 +6,7 @@ import type { MockJobPayload } from "~/lib/queue/types";
 // TEMPORARY: Smoke test endpoint for verifying PG Boss queue pipeline.
 // Remove this route once queue infrastructure is confirmed working.
 export async function action({ request }: ActionFunctionArgs) {
+  await requireTraffic();
   if (request.method !== "POST") {
     return json({ error: "Method not allowed" }, { status: 405 });
   }

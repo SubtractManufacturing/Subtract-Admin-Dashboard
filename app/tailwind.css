@@ -21,3 +21,16 @@
     display: none;  /* Chrome, Safari and Opera */
   }
 }
+
+/* Keep row actions discoverable on phones and mixed touch/pointer devices. */
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  .organization-record:not(:hover):not(:focus-within) .record-menu-trigger[aria-expanded="false"] {
+    opacity: 0;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .organization-record:not(:hover):not(:focus-within) .record-menu-trigger[aria-expanded="false"] {
+    opacity: 1;
+  }
+}

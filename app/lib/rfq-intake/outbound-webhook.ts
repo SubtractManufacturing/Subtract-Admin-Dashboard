@@ -15,7 +15,8 @@ export type RfqImportedWebhookEvent = {
   data: {
     quoteId: number;
     quoteNumber: string;
-    customerId: number;
+    customerId?: number;
+    customerAccountId?: string;
     customerName: string;
     partCount: number;
     ndaRequired: boolean;

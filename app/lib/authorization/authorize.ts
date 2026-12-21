@@ -51,6 +51,11 @@ const POLICY = {
   "export.vendors": { roles: ELEVATED_STAFF },
   // Staged cutover to Organizations (ADR-0014): the status page with Check and
   // the review list, running Sync, and saving a review.
+  "organization.merge": { roles: ELEVATED_STAFF },
+  "contact.merge": { roles: ELEVATED_STAFF },
+  "customer-match-review.resolve": { roles: ELEVATED_STAFF },
+  "cutover.switch": { roles: ELEVATED_STAFF },
+  "cutover.unlock": { roles: ELEVATED_STAFF },
   "cutover.view": { roles: ELEVATED_STAFF },
   "cutover.sync": { roles: ELEVATED_STAFF },
   "cutover.transfer": { roles: ELEVATED_STAFF },

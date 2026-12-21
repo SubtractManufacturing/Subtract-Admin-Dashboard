@@ -1,3 +1,4 @@
+import TransactionAddresses from "~/components/organizations/TransactionAddresses";
 import {
   useLoaderData,
   useFetcher,
@@ -60,6 +61,7 @@ import type { loader } from "~/routes/_protected.quotes.$quoteId";
 
 export default function QuoteDetailPage() {
   const {
+    transactionAddresses,
     quote,
     customer,
     vendor,
@@ -669,7 +671,7 @@ export default function QuoteDetailPage() {
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <div className="max-w-[1920px] mx-auto">
         {/* Custom breadcrumb bar with buttons */}
-        <div className="flex justify-between items-center px-10 py-2.5">
+        <div className="flex flex-col gap-3 px-4 py-3 sm:px-6 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between lg:px-10">
           <Breadcrumbs
             items={[
               { label: "Dashboard", href: "/" },
@@ -723,7 +725,7 @@ export default function QuoteDetailPage() {
                     }
                     isQuoteReceivedSending={isQuoteReceivedEmailSending}
                     isDownloading={isDownloading}
-                    hasCustomer={!!quote.customerId}
+                    hasCustomer={!!quote.customerAccountId}
                   />
                 </div>
                 {(quote.status === "RFQ" || quote.status === "Draft") && (
@@ -947,14 +949,14 @@ export default function QuoteDetailPage() {
             )}
 
           {/* Status Cards - Always at top */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 [overflow-wrap:anywhere] [&>div]:min-w-0 [&>div]:p-4 [&>div]:shadow-sm [&_h3]:mb-2 [&_h3]:text-sm [&_.text-3xl]:text-xl">
             {/* Quote Status Card */}
             <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700 p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
                 Quote Status
               </h3>
               <div
-                className={`px-4 py-3 rounded-full text-center font-semibold ${
+                className={`inline-flex max-w-full rounded-full px-2 py-1 text-xs font-semibold ${
                   quote.isArchived
                     ? "bg-gray-900 text-gray-100 dark:bg-gray-950 dark:text-gray-300"
                     : getStatusClasses(quote.status)
@@ -1419,7 +1421,7 @@ export default function QuoteDetailPage() {
                   {!areDetailsLocked ? (
                     editingVendor ? (
                       <select
-                        value={quote.vendorId?.toString() || ""}
+                        value={quote.vendorAccountId?.toString() || ""}
                         onChange={(e) => {
                           const vendorId = e.target.value;
                           fetcher.submit(
@@ -1473,6 +1475,15 @@ export default function QuoteDetailPage() {
                       {formatDateTime(quote.sentAt)}
                     </p>
                   </div>
+                )}
+                {transactionAddresses && transactionAddresses.accountId === quote.customerAccountId && (
+                  <TransactionAddresses
+                    key={`${quote.id}-${transactionAddresses.accountId}`}
+                    type="quote"
+                    id={quote.id}
+                    data={transactionAddresses}
+                    locked={areDetailsLocked}
+                  />
                 )}
                 {stripeEnabled && quote.stripePaymentLinkUrl && (
                   <div>
@@ -1837,7 +1848,7 @@ export default function QuoteDetailPage() {
         }
         context="quote"
         positiveSubtotalForDiscount={quotePositiveSubForAddLineModal}
-        customerId={quote.customerId}
+        customerId={quote.customerAccountId}
         promoteLineItemId={promoteLineItemTarget?.id ?? null}
         initialLineItemName={promoteLineItemTarget?.name ?? null}
         prefillFromLineItem={
@@ -1988,12 +1999,12 @@ export default function QuoteDetailPage() {
               </label>
               <select
                 id="quote-customer-account"
-                value={quote.customerId?.toString() || ""}
+                value={quote.customerAccountId?.toString() || ""}
                 onChange={(e) => {
                   const customerId = e.target.value;
                   if (
                     !customerId ||
-                    customerId === quote.customerId?.toString()
+                    customerId === quote.customerAccountId?.toString()
                   ) {
                     return;
                   }

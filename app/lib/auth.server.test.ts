@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  requireTraffic: vi.fn(),
   getUser: vi.fn(),
   signOut: vi.fn(),
   syncStaffUser: vi.fn(),
 }));
 
+vi.mock("./organizations/gate.server", () => ({ requireTraffic: mocks.requireTraffic }));
 vi.mock("./supabase.server", () => ({
   createServerClient: () => ({
     supabase: { auth: { getUser: mocks.getUser, signOut: mocks.signOut } },
@@ -40,6 +42,17 @@ beforeEach(() => {
 });
 
 describe("requireStaff", () => {
+  it("blocks ordinary traffic behind the gate while retaining elevated cutover access", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: supabaseUser } });
+    mocks.syncStaffUser.mockResolvedValue({ role: "Admin", status: "active", isArchived: false });
+    mocks.requireTraffic.mockRejectedValue(new Response("Maintenance", {status:503}));
+    expect((await thrownBy(() => requireStaff(request))).status).toBe(503);
+    const review = new Request("http://localhost/cutover/review");
+    expect((await requireStaff(review)).actor.role).toBe("Admin");
+    mocks.syncStaffUser.mockResolvedValue({ role: "User", status: "active", isArchived: false });
+    expect((await thrownBy(() => requireStaff(review))).status).toBe(403);
+  });
+
   it("redirects to login, preserving the target, when there is no session", async () => {
     mocks.getUser.mockResolvedValue({ data: { user: null } });
     const response = await thrownBy(() => requireStaff(request));

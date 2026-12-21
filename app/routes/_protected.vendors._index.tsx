@@ -1,3 +1,6 @@
+import { Archive } from "lucide-react"
+import { listVendorCandidates } from "~/lib/organizations/accounts.server"
+import { isUnlocked } from "~/lib/organizations/gate.server";
 import { json, redirect } from "@remix-run/node"
 import { useLoaderData, useFetcher, Link } from "@remix-run/react"
 import { useState } from "react"
@@ -17,18 +20,19 @@ import { listCardStyles } from "~/utils/tw-styles"
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { user, userDetails, headers } = await requireAuth(request)
+  const unlocked = await isUnlocked()
   
   try {
-    const vendors = await getVendors()
+    const [vendors, candidates] = await Promise.all([getVendors(), unlocked ? listVendorCandidates() : []])
 
     return withAuthHeaders(
-      json({ vendors, user, userDetails }),
+      json({ vendors, candidates, user, userDetails, unlocked }),
       headers
     )
   } catch (error) {
     console.error("Vendors loader error:", error)
     return withAuthHeaders(
-      json({ vendors: [], user, userDetails }),
+      json({ vendors: [], candidates: [], user, userDetails, unlocked }),
       headers
     )
   }
@@ -46,6 +50,18 @@ export async function action({ request }: ActionFunctionArgs) {
 
   try {
     switch (intent) {
+      case "createFromCustomer": {
+        if (!await isUnlocked()) return json({ error: "Locked until Unlock" }, { status: 409 })
+        const fromCustomerId = String(formData.get("customerId") ?? "")
+        if (!fromCustomerId) return json({ error: "Choose a customer." }, { status: 400 })
+        try {
+          const vendor = await createVendor({}, eventContext, { fromCustomerId })
+          return redirect(`/vendors/${vendor.id}`)
+        } catch (error) {
+          console.error("Could not add vendor from customer", error)
+          return json({ error: "Could not add this vendor. Check that the customer is still active and has no vendor account." }, { status: 409 })
+        }
+      }
       case "create": {
         const companyName = formData.get("companyName") as string || null
         const contactName = formData.get("contactName") as string || null
@@ -67,7 +83,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return redirect(`/vendors/${newVendor.id}`)
       }
       case "update": {
-        const id = parseInt(formData.get("id") as string)
+        const id = String(formData.get("id") ?? "")
         const vendorData: Partial<VendorInput> = {
           displayName: formData.get("displayName") as string,
           companyName: formData.get("companyName") as string || null,
@@ -82,7 +98,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return redirect("/vendors")
       }
       case "delete": {
-        const id = parseInt(formData.get("id") as string)
+        const id = String(formData.get("id") ?? "")
         await archiveVendor(id, eventContext)
         return redirect("/vendors")
       }
@@ -93,12 +109,66 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 }
 
+function companyKey(name: string) {
+  return name.trim().replace(/\s+/g, " ").toLowerCase()
+}
+
+function VendorFromCustomer({ candidates, initialName, initialId, onCancel }: {
+  initialId: string
+  initialName: string
+  candidates: Awaited<ReturnType<typeof listVendorCandidates>>
+  onCancel: () => void
+}) {
+  const fetcher = useFetcher<typeof action>()
+  const [query, setQuery] = useState(initialName)
+  const [selected, setSelected] = useState(initialId)
+  const pending = fetcher.state !== "idle"
+  const matches = candidates.filter(({ name, contact, email }) =>
+    companyKey([name, contact, email].join(" ")).includes(companyKey(query))
+  )
+  return (
+    <fetcher.Form method="post" className="space-y-4">
+      <input type="hidden" name="intent" value="createFromCustomer" />
+      <input type="search" aria-label="Search customers" placeholder="Search by name, contact or email"
+        className="w-full rounded-md border border-gray-300 p-2 text-sm dark:border-gray-600 dark:bg-gray-900"
+        value={query} onChange={event => { setQuery(event.target.value); setSelected("") }} />
+      <fieldset disabled={pending} className="max-h-[36vh] overflow-auto rounded-md border border-gray-200 dark:border-gray-600">
+        <legend className="sr-only">Choose a customer</legend>
+        {matches.map(({ id, name, contact, email }) => (
+          <label key={id} className="flex cursor-pointer items-center gap-3 border-b border-gray-200 p-3 last:border-0 hover:bg-gray-50 has-[:checked]:bg-blue-50 dark:border-gray-600 dark:hover:bg-gray-700 dark:has-[:checked]:bg-blue-950">
+            <input type="radio" name="customerId" value={id} required checked={selected === id} onChange={() => setSelected(id)} />
+            <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
+              <strong className="block">{name}</strong>
+              {contact && contact !== name && <span className="block">{contact}</span>}
+              <span className="text-gray-600 dark:text-gray-300">{email || (!contact && id)}</span>
+            </span>
+          </label>
+        ))}
+        {!matches.length && <p className="p-4 text-sm">{candidates.length ? "No matching customers." : "No eligible customers."}</p>}
+      </fieldset>
+      {fetcher.data?.error && <p role="alert" className="text-sm text-red-600 dark:text-red-300">{fetcher.data.error}</p>}
+      <div className="flex justify-end gap-3">
+        <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={!selected || pending} className="disabled:opacity-50">{pending ? "Creating..." : "Create Vendor"}</Button>
+      </div>
+    </fetcher.Form>
+  )
+}
+
 export default function Vendors() {
-  const { vendors } = useLoaderData<typeof loader>()
+  const { vendors, candidates: loadedCandidates, userDetails, unlocked } = useLoaderData<typeof loader>()
+  const candidates: Awaited<ReturnType<typeof listVendorCandidates>> = loadedCandidates
+  const canMerge = unlocked && (userDetails?.role === "Admin" || userDetails?.role === "Dev")
   const fetcher = useFetcher()
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
+  const [matchedId, setMatchedId] = useState("")
+  const [companyName, setCompanyName] = useState("")
+  const matchingCustomers = companyKey(companyName)
+    ? candidates.filter(customer => companyKey(customer.name) === companyKey(companyName))
+    : []
+  const [fromCustomer, setFromCustomer] = useState(false)
   const [vendorType, setVendorType] = useState<"business" | "individual">("business")
   const [view, setView] = useViewToggle("vendors-view")
 
@@ -111,6 +181,8 @@ export default function Vendors() {
 
   const handleAdd = () => {
     setEditingVendor(null)
+    setCompanyName("")
+    setFromCustomer(false)
     setVendorType("business")
     setIsModalOpen(true)
   }
@@ -138,21 +210,7 @@ export default function Vendors() {
     })
   }
 
-  const archiveIcon = (
-    <svg
-      className="w-[18px] h-[18px]"
-      fill="none"
-      stroke="currentColor"
-      viewBox="0 0 24 24"
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth={2}
-        d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-      />
-    </svg>
-  )
+  const archiveIcon = <Archive className="w-[18px] h-[18px]" />
 
   return (
     <div className="max-w-[1920px] mx-auto">
@@ -164,12 +222,20 @@ export default function Vendors() {
         onSearch={setSearchQuery}
       />
         
-      <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-        <div className="flex justify-between items-center mb-5 gap-3">
-          <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">Vendors ({filteredVendors.length})</h2>
-          <div className="flex items-center gap-3">
+      <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8 [&_table]:text-sm [&_td]:px-3 [&_th]:px-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <h2 className="text-xl sm:text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">Vendors ({filteredVendors.length})</h2>
+          <Button onClick={handleAdd}>Add Vendor</Button>
+          <div className="flex basis-full flex-wrap items-center gap-2 sm:gap-3">
             <ViewToggle view={view} onChange={setView} />
-            <Button onClick={handleAdd}>Add Vendor</Button>
+            {canMerge && (
+              <Link
+                to="/customers/merge?scope=vendors"
+                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700"
+              >
+                Find duplicates
+              </Link>
+            )}
           </div>
         </div>
 
@@ -185,13 +251,8 @@ export default function Vendors() {
           }
           columns={[
             {
-              key: "id",
-              header: "ID",
-              render: (vendor) => vendor.id,
-            },
-            {
               key: "displayName",
-              header: "Display Name",
+              header: "Name",
               render: (vendor) => (
                 <Link
                   to={`/vendors/${vendor.id}`}
@@ -215,12 +276,12 @@ export default function Vendors() {
             {
               key: "email",
               header: "Email",
-              render: (vendor) => vendor.email || "--",
+              render: (vendor) => <span className="block max-w-80 break-words">{vendor.email || "--"}</span>,
             },
             {
               key: "phone",
               header: "Phone",
-              render: (vendor) => vendor.phone || "--",
+              render: (vendor) => <span className="whitespace-nowrap">{vendor.phone || "--"}</span>,
             },
             {
               key: "created",
@@ -241,7 +302,7 @@ export default function Vendors() {
               <div className={listCardStyles.header}>
                 <div className={listCardStyles.title}>{vendor.displayName}</div>
               </div>
-              <div className={listCardStyles.sectionGrid}>
+              <div className="grid gap-3 [overflow-wrap:anywhere]">
                 <div>
                   <div className={listCardStyles.label}>Company</div>
                   <div className={listCardStyles.value}>
@@ -273,7 +334,19 @@ export default function Vendors() {
         onClose={handleCloseModal}
         title={editingVendor ? 'Quick Edit' : 'Add Vendor'}
       >
-        <fetcher.Form method="post" onSubmit={handleCloseModal}>
+        {unlocked && !editingVendor && (
+          <div className="mb-4 flex rounded-lg bg-gray-100 p-1 dark:bg-gray-900">
+            {["New vendor", "From customer"].map((label, index) => (
+              <button key={label} type="button" aria-pressed={fromCustomer === (index === 1)}
+                className="flex-1 rounded-md px-2 py-2 text-sm font-semibold text-gray-600 aria-pressed:bg-white aria-pressed:text-gray-900 aria-pressed:shadow-sm dark:text-gray-300 dark:aria-pressed:bg-gray-700 dark:aria-pressed:text-white"
+                onClick={() => { setMatchedId(""); setFromCustomer(index === 1) }}>{label}</button>
+            ))}
+          </div>
+        )}
+        {unlocked && !editingVendor && fromCustomer && (
+          <VendorFromCustomer initialId={matchedId} initialName={matchedId ? companyName : ""} candidates={candidates.filter(customer => !customer.vendorId)} onCancel={handleCloseModal} />
+        )}
+        <fetcher.Form hidden={fromCustomer && !editingVendor} method="post" onSubmit={handleCloseModal}>
           <input
             type="hidden"
             name="intent"
@@ -380,8 +453,25 @@ export default function Vendors() {
                   <InputField
                     label="Company Name"
                     name="companyName"
+                    value={companyName}
+                    onChange={event => setCompanyName(event.target.value)}
                     required
                   />
+                  {matchingCustomers.length > 0 && (
+                    <div role="status" className="mb-4 space-y-2 rounded-md bg-blue-50 p-3 text-sm dark:bg-blue-950">
+                      <strong>Existing customer found</strong>
+                      {matchingCustomers.map(customer => (
+                        <div key={customer.id} className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="min-w-0 [overflow-wrap:anywhere]">{[customer.contact, customer.email].filter(Boolean).join(" · ") || customer.name}</span>
+                          {customer.vendorId ? (
+                            <Link className="underline" to={`/vendors/${customer.vendorId}`}>View vendor</Link>
+                          ) : (
+                            <Button type="button" variant="secondary" size="sm" onClick={() => { setMatchedId(customer.id); setFromCustomer(true) }}>Use customer</Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <InputField
                     label="Contact Person (optional)"

@@ -109,6 +109,7 @@ function copied(rows: { customers?: Customer[]; vendors?: Vendor[] }): Snapshot 
       title: null,
       email: row.email,
       phone: null,
+      discordId: null,
       mergedIntoContactId: null,
       isArchived: row.isArchived,
       createdAt: row.createdAt,
@@ -158,6 +159,7 @@ function copied(rows: { customers?: Customer[]; vendors?: Vendor[] }): Snapshot 
 
 function address(n: number, organizationId: string, over: Partial<Address> = {}): Address {
   return {
+    lastUsedAt: null,
     id: uuid(n),
     organizationId,
     label: "Billing",

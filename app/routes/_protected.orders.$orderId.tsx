@@ -1,3 +1,4 @@
+import { loadTransactionAddresses } from "~/lib/transaction-addresses.server";
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import OrderDetailPage from "~/components/orders/OrderDetailPage";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
@@ -14,7 +15,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     { orderNumber: params.orderId, user, userDetails },
     createOrderLoaderDeps(),
   );
-  return withAuthHeaders(json(data), headers);
+  const transactionAddresses = data.order.customerAccountId
+    ? await loadTransactionAddresses("order", data.order.id)
+    : null;
+  return withAuthHeaders(json({ ...data, transactionAddresses }), headers);
 }
 
 export async function action(args: ActionFunctionArgs) {

@@ -1,3 +1,4 @@
+import { documentCustomer } from "~/lib/document-addresses";
 import React, { useEffect } from "react";
 import type { OrderWithRelations } from "~/lib/orders";
 import type { QuoteWithRelations } from "~/lib/quotes";
@@ -14,6 +15,7 @@ import {
   extractBillingAddress,
   extractShippingAddress,
   isAddressComplete,
+  isAddressMeaningfullyEmpty,
 } from "~/lib/address-utils";
 
 export const INVOICE_PDF_PRESETS = [
@@ -116,6 +118,7 @@ export function InvoicePdfTemplate({
   editable = false,
   presetId = "default",
 }: InvoicePdfTemplateProps) {
+  const customer = entity.customer && documentCustomer(entity, entity.customer);
   // Determine if this is an order or quote
   const isOrder = "orderNumber" in entity;
   const documentNumber = isOrder
@@ -669,12 +672,12 @@ export function InvoicePdfTemplate({
                 </p>
               )}
               {/* Billing Address */}
-              {entity.customer &&
+              {customer &&
                 (() => {
-                  const billingAddress = extractBillingAddress(
-                    entity.customer
-                  );
-                  const hasBillingAddress = isAddressComplete(billingAddress);
+                  const billingAddress = extractBillingAddress(customer);
+                  const hasBillingAddress = entity.addressSnapshotAt
+                    ? !isAddressMeaningfullyEmpty(billingAddress)
+                    : isAddressComplete(billingAddress);
 
                   if (hasBillingAddress) {
                     return (
@@ -707,8 +710,7 @@ export function InvoicePdfTemplate({
                             contentEditable={editable}
                             suppressContentEditableWarning
                           >
-                            {billingAddress.city}, {billingAddress.state}{" "}
-                            {billingAddress.postalCode}
+                            {[[billingAddress.city, billingAddress.state].filter(Boolean).join(", "), billingAddress.postalCode].filter(Boolean).join(" ")}
                           </span>
                         </p>
                         {billingAddress.country &&
@@ -811,12 +813,12 @@ export function InvoicePdfTemplate({
                 </p>
               )}
               {/* Shipping Address */}
-              {entity.customer &&
+              {customer &&
                 (() => {
-                  const shippingAddress = extractShippingAddress(
-                    entity.customer
-                  );
-                  const hasShippingAddress = isAddressComplete(shippingAddress);
+                  const shippingAddress = extractShippingAddress(customer);
+                  const hasShippingAddress = entity.addressSnapshotAt
+                    ? !isAddressMeaningfullyEmpty(shippingAddress)
+                    : isAddressComplete(shippingAddress);
 
                   if (hasShippingAddress) {
                     return (
@@ -849,8 +851,7 @@ export function InvoicePdfTemplate({
                             contentEditable={editable}
                             suppressContentEditableWarning
                           >
-                            {shippingAddress.city}, {shippingAddress.state}{" "}
-                            {shippingAddress.postalCode}
+                            {[[shippingAddress.city, shippingAddress.state].filter(Boolean).join(", "), shippingAddress.postalCode].filter(Boolean).join(" ")}
                           </span>
                         </p>
                         {shippingAddress.country &&

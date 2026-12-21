@@ -11,11 +11,11 @@ import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { archiveCustomer, updateCustomer } from "../customers";
+import { archiveCustomer, updateCustomer } from "./legacy-customers.server";
 import { client, db } from "../db";
 import { cutoverReviewMarks, eventLogs } from "../db/schema";
 import { getEnv } from "../env.server";
-import { updateVendor } from "../vendors";
+import { updateVendor } from "./legacy-vendors.server";
 import { createCutoverFixture } from "~/test/cutover-fixtures";
 import { FREE_EMAIL_DOMAINS } from "./free-email-domains";
 import {

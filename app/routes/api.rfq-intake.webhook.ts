@@ -1,3 +1,4 @@
+import { requireTraffic } from "~/lib/organizations/gate.server";
 import type { ActionFunctionArgs } from "@remix-run/node";
 
 import { sendRfqImportJob } from "~/lib/queue/producer.server";
@@ -8,6 +9,7 @@ import {
 import { handleRfqWebhook } from "~/lib/rfq-intake/webhook.server";
 
 export async function action({ request }: ActionFunctionArgs) {
+  await requireTraffic();
   const enabled = isRfqIntakeEnabled();
   return handleRfqWebhook(request, {
     enabled,

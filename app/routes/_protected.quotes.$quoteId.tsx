@@ -1,3 +1,4 @@
+import { loadTransactionAddresses } from "~/lib/transaction-addresses.server";
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import QuoteDetailPage, {
   QuoteDetailErrorBoundary,
@@ -16,7 +17,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     { quoteId: params.quoteId, user, userDetails },
     createQuoteLoaderDeps(),
   );
-  return withAuthHeaders(json(data), headers);
+  const transactionAddresses = data.quote.customerAccountId
+    ? await loadTransactionAddresses("quote", data.quote.id)
+    : null;
+  return withAuthHeaders(json({ ...data, transactionAddresses }), headers);
 }
 
 export async function action(args: ActionFunctionArgs) {

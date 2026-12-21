@@ -15,10 +15,10 @@
 import { and, eq, sql } from "drizzle-orm";
 
 import { parties, partyHash } from "./transfer-rows.server";
-import { updateCustomer } from "../customers";
+import { updateCustomer } from "./legacy-customers.server";
 import { db } from "../db";
 import { customers, cutoverState, cutoverReviewMarks, eventLogs, users, vendors } from "../db/schema";
-import { updateVendor } from "../vendors";
+import { updateVendor } from "./legacy-vendors.server";
 import {
   blankToNull,
   mapLegacyNames,
@@ -63,9 +63,9 @@ const fingerprintOf = (row: NameColumns) => resultFingerprint(mapLegacyNames(row
  * The order does not depend on flags or marks, so a row stays where it is
  * while the reviewer works through the list.
  */
-export async function loadReviewRows(): Promise<ReviewRow[]> {
+export async function loadReviewRows(reader: Tx | typeof db = db): Promise<ReviewRow[]> {
   const [customerRows, vendorRows, marks] = await Promise.all([
-    db
+    reader
       .select({
         id: customers.id,
         displayName: customers.displayName,
@@ -75,7 +75,7 @@ export async function loadReviewRows(): Promise<ReviewRow[]> {
       })
       .from(customers)
       .where(eq(customers.isArchived, false)),
-    db
+    reader
       .select({
         id: vendors.id,
         displayName: vendors.displayName,
@@ -85,7 +85,7 @@ export async function loadReviewRows(): Promise<ReviewRow[]> {
       })
       .from(vendors)
       .where(eq(vendors.isArchived, false)),
-    db
+    reader
       .select({
         legacyType: cutoverReviewMarks.legacyType,
         legacyId: cutoverReviewMarks.legacyId,

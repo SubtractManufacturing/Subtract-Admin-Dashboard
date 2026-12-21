@@ -371,7 +371,7 @@ export function createRfqImporter(dependencies: RfqImporterDependencies): {
           data: {
             quoteId: committed.quoteId,
             quoteNumber: committed.quoteNumber,
-            customerId: committed.customerId,
+            ...(committed.legacyCustomerId ? { customerId: committed.legacyCustomerId } : { customerAccountId: committed.customerId }),
             customerName: committed.customerName,
             partCount: committed.partCount,
             ndaRequired: committed.ndaRequired,

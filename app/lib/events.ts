@@ -1,3 +1,4 @@
+import { entityReference } from "./organizations/links.server";
 import { db } from "./db";
 import { eventLogs, type EventLog as EventLogSchema, type NewEventLog } from "./db/schema";
 import { eq, and, desc, gte, lte, not, or, like, sql } from "drizzle-orm";
@@ -37,6 +38,10 @@ export async function createEvent(
   eventData: EventLogInput,
   tx?: Parameters<Parameters<typeof db.transaction>[0]>[0],
 ): Promise<EventLog> {
+  if ((eventData.entityType === "customer" || eventData.entityType === "vendor") && !/^\d+$/.test(eventData.entityId)) {
+    if (!tx) return db.transaction(inner => createEvent(eventData, inner));
+    eventData = { ...eventData, entityId: await entityReference(tx, eventData.entityType, eventData.entityId) };
+  }
   const newEvent: NewEventLog = {
     ...eventData,
   };
@@ -85,6 +90,8 @@ export async function getEventsByEntity(
   entityId: string,
   limit = 10
 ): Promise<EventLog[]> {
+  if (entityType === "customer" || entityType === "vendor")
+    entityId = await db.transaction(tx => entityReference(tx, entityType, entityId));
   return await db
     .select()
     .from(eventLogs)

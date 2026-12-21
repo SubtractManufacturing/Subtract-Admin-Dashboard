@@ -1,3 +1,4 @@
+import { saveLinks } from "./organizations/links.server";
 import { db } from "./db/index.js"
 import { parts, partModels, partDrawings, attachments } from "./db/schema.js"
 import { eq, desc, ilike, or, and } from 'drizzle-orm'
@@ -10,7 +11,7 @@ import { getDownloadUrl } from "./s3.server.js"
 export type { Part }
 
 export type PartInput = {
-  customerId?: number | null
+  customerAccountId?: string | null
   partName?: string | null
   notes?: string | null
   material?: string | null
@@ -86,13 +87,14 @@ export async function getPart(id: string): Promise<Part | null> {
 
 export async function createPart(partData: PartInput, eventContext?: PartEventContext): Promise<Part> {
   try {
-    const result = await db
+    const result = await db.transaction(async tx => saveLinks(tx, "parts", null, partData, legacy => tx
       .insert(parts)
       .values({
         ...partData,
+        ...legacy,
         updatedAt: new Date()
       })
-      .returning()
+      .returning()))
 
     const newPart = result[0]
 
@@ -106,7 +108,7 @@ export async function createPart(partData: PartInput, eventContext?: PartEventCo
       description: `Created part: ${newPart.partName || "Unnamed"}`,
       metadata: {
         partName: newPart.partName,
-        customerId: newPart.customerId,
+        customerAccountId: newPart.customerAccountId,
         material: newPart.material,
         tolerance: newPart.tolerance,
         finishing: newPart.finishing
@@ -129,14 +131,15 @@ export async function createPart(partData: PartInput, eventContext?: PartEventCo
 
 export async function updatePart(id: string, partData: Partial<PartInput>, eventContext?: PartEventContext): Promise<Part> {
   try {
-    const result = await db
+    const result = await db.transaction(async tx => saveLinks(tx, "parts", id, partData, legacy => tx
       .update(parts)
       .set({
         ...partData,
+        ...legacy,
         updatedAt: new Date()
       })
       .where(eq(parts.id, id))
-      .returning()
+      .returning()))
 
     const updatedPart = result[0]
     if (!updatedPart) {
@@ -190,7 +193,7 @@ export async function deletePart(id: string, eventContext?: PartEventContext): P
         description: `Deleted part: ${part.partName || "Unnamed"}`,
         metadata: {
           partName: part.partName,
-          customerId: part.customerId
+          customerAccountId: part.customerAccountId
         },
         userId: eventContext?.userId,
         userEmail: eventContext?.userEmail
@@ -222,7 +225,7 @@ export async function archivePart(id: string, eventContext?: PartEventContext): 
         description: `Archived part: ${part.partName || "Unnamed"}`,
         metadata: {
           partName: part.partName,
-          customerId: part.customerId
+          customerAccountId: part.customerAccountId
         },
         userId: eventContext?.userId,
         userEmail: eventContext?.userEmail
@@ -233,14 +236,14 @@ export async function archivePart(id: string, eventContext?: PartEventContext): 
   }
 }
 
-export async function getPartsByCustomerId(customerId: number): Promise<Part[]> {
+export async function getPartsByCustomerId(customerId: string): Promise<Part[]> {
   try {
     const result = await db
       .select()
       .from(parts)
       .where(
         and(
-          eq(parts.customerId, customerId),
+          eq(parts.customerAccountId, customerId),
           eq(parts.isArchived, false)
         )
       )

@@ -1,3 +1,4 @@
+import { documentCustomer } from "~/lib/document-addresses";
 import { Fragment, useEffect, type CSSProperties } from "react";
 import type { QuoteWithRelations } from "~/lib/quotes";
 import {
@@ -761,7 +762,7 @@ export function QuotePdfTemplate({
               {(quote.customer || editable) &&
                 (() => {
                   const shippingAddress = quote.customer
-                    ? extractShippingAddress(quote.customer)
+                    ? extractShippingAddress(documentCustomer(quote, quote.customer))
                     : null;
                   const hasShippingLines =
                     shippingAddress != null &&

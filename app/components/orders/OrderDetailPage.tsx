@@ -1,3 +1,4 @@
+import TransactionAddresses from "~/components/organizations/TransactionAddresses";
 import {
   Link,
   useLoaderData,
@@ -19,7 +20,8 @@ import {
 import { orderPlacementAnchor } from "~/lib/order-delivery";
 import { formatDateForDisplay } from "~/lib/date-display";
 import BusinessDayCalendar from "~/components/shared/BusinessDayCalendar";
-import type { Attachment, OrderTrackingNumber, Vendor } from "~/lib/db/schema";
+import type { Attachment, OrderTrackingNumber } from "~/lib/db/schema";
+import type { Vendor } from "~/lib/organizations/types";
 
 import Button from "~/components/shared/Button";
 import { NdaRequiredBanner } from "~/components/shared/NdaRequiredBanner";
@@ -78,6 +80,7 @@ import type { loader } from "~/routes/_protected.orders.$orderId";
 
 export default function OrderDetailPage() {
   const {
+    transactionAddresses,
     order,
     customer,
     vendor,
@@ -144,7 +147,7 @@ export default function OrderDetailPage() {
     useState(false);
   const [assignShopModalOpen, setAssignShopModalOpen] = useState(false);
   const [manageVendorModalOpen, setManageVendorModalOpen] = useState(false);
-  const [selectedVendorId, setSelectedVendorId] = useState<number | null>(null);
+  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
   const [editOrderModalOpen, setEditOrderModalOpen] = useState(false);
   const [trackingModalOpen, setTrackingModalOpen] = useState(false);
   const [trackingModalMode, setTrackingModalMode] = useState<
@@ -206,13 +209,14 @@ export default function OrderDetailPage() {
     phoneChoice?: "checkout" | "on_file";
   } | null>(null);
 
+  const addressLocked = ["Shipped", "Delivered", "Completed", "Cancelled", "Archived"].includes(order.status);
   const showImportCheckoutAddresses =
-    stripePaymentLinksEnabled && !!quoteStripePaymentLinkId;
+    stripePaymentLinksEnabled && !!quoteStripePaymentLinkId && !(transactionAddresses && addressLocked);
 
   const importCheckoutAddressesDisabled =
-    !order.customerId || !stripeConfigured;
+    !order.customerAccountId || !stripeConfigured;
 
-  const importCheckoutAddressesTooltip = !order.customerId
+  const importCheckoutAddressesTooltip = !order.customerAccountId
     ? "Orders need a customer to import addresses."
     : !stripeConfigured
       ? "Payment checkout is not configured."
@@ -571,7 +575,7 @@ export default function OrderDetailPage() {
   };
 
   const handleAssignShop = () => {
-    setSelectedVendorId(order.vendorId);
+    setSelectedVendorId(order.vendorAccountId);
     setAssignShopModalOpen(true);
   };
 
@@ -583,13 +587,13 @@ export default function OrderDetailPage() {
 
     const formData = new FormData();
     formData.append("intent", "assignShop");
-    formData.append("vendorId", selectedVendorId.toString());
+    formData.append("vendorId", selectedVendorId);
     lineItemFetcher.submit(formData, { method: "post" });
     setAssignShopModalOpen(false);
   };
 
   const handleManageVendor = () => {
-    setSelectedVendorId(order.vendorId);
+    setSelectedVendorId(order.vendorAccountId);
     setManageVendorModalOpen(true);
   };
 
@@ -735,7 +739,7 @@ export default function OrderDetailPage() {
     const formData = new FormData();
     formData.append("intent", "updateVendor");
     if (selectedVendorId) {
-      formData.append("vendorId", selectedVendorId.toString());
+      formData.append("vendorId", selectedVendorId);
     }
     lineItemFetcher.submit(formData, { method: "post" });
     setManageVendorModalOpen(false);
@@ -978,7 +982,7 @@ export default function OrderDetailPage() {
           </div>
         )}
         {/* Custom breadcrumb bar with buttons */}
-        <div className="flex justify-between items-center px-10 py-2.5">
+        <div className="flex flex-col gap-3 px-4 py-3 sm:px-6 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between lg:px-10">
           <Breadcrumbs
             items={[
               { label: "Dashboard", href: "/" },
@@ -1010,8 +1014,8 @@ export default function OrderDetailPage() {
                 onSendOrderConfirmation={() =>
                   setSendOrderConfirmationModalOpen(true)
                 }
-                hasVendor={!!order.vendorId}
-                hasCustomer={!!order.customerId}
+                hasVendor={!!order.vendorAccountId}
+                hasCustomer={!!order.customerAccountId}
                 showOrderConfirmationInMenu={
                   outboundEmailEnabled &&
                   orderConfirmationEmailReady &&
@@ -1041,7 +1045,7 @@ export default function OrderDetailPage() {
                 </Button>
               )}
             {order.status === "Pending" &&
-              (order.vendorId ? (
+              (order.vendorAccountId ? (
                 <Button
                   onClick={handleStartProduction}
                   variant="primary"
@@ -1197,14 +1201,14 @@ export default function OrderDetailPage() {
           )}
 
           {/* Status Cards - Always at top */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 [overflow-wrap:anywhere] [&>div]:min-w-0 [&>div]:p-4 [&>div]:shadow-sm [&_h3]:mb-2 [&_h3]:text-sm [&_.text-3xl]:text-xl">
             {/* Order Status Card */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6 transform transition-all hover:scale-105">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
                 Order Status
               </h3>
               <div
-                className={`px-4 py-3 rounded-full text-center font-semibold ${getStatusClasses(
+                className={`inline-flex max-w-full rounded-full px-2 py-1 text-xs font-semibold ${getStatusClasses(
                   order.status
                 )}`}
               >
@@ -1213,21 +1217,21 @@ export default function OrderDetailPage() {
             </div>
 
             {/* Priority Level Card */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6 transform transition-all hover:scale-105">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
                 Priority Level
               </h3>
               <div
-                className={`px-4 py-3 rounded-full text-center font-semibold ${getPriorityClasses(
+                className={`inline-flex max-w-full rounded-full px-2 py-1 text-xs font-semibold ${getPriorityClasses(
                   priority
                 )}`}
               >
-                {priority} Priority
+                {priority}<span className="sr-only"> Priority</span>
               </div>
             </div>
 
             {/* Order Value Card */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6 transform transition-all hover:scale-105">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
                 Order Value
               </h3>
@@ -1237,7 +1241,7 @@ export default function OrderDetailPage() {
             </div>
 
             {/* Progress Card */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6 transform transition-all hover:scale-105">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
                 Progress
               </h3>
@@ -1263,7 +1267,7 @@ export default function OrderDetailPage() {
                 </h3>
                 <button
                   onClick={handleEditOrder}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-md transition-colors"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-200 dark:hover:text-blue-100 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-md transition-colors"
                 >
                   Edit
                   <svg
@@ -1361,7 +1365,7 @@ export default function OrderDetailPage() {
                           parseFloat(orderTotalPrice) - vendorPayAmount
                         ).toString()
                       )}{" "}
-                      ({(100 - vendorPayPercentage).toFixed(1)}%)
+                      {parseFloat(orderTotalPrice) > 0 && `(${(100 - vendorPayPercentage).toFixed(1)}%)`}
                     </p>
                   </div>
                 </div>
@@ -1377,7 +1381,7 @@ export default function OrderDetailPage() {
                 {customer && (
                   <a
                     href={`/customers/${customer.id}`}
-                    className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-md transition-colors"
+                    className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-200 dark:hover:text-blue-100 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-md transition-colors"
                   >
                     View Customer
                     <svg
@@ -1410,10 +1414,19 @@ export default function OrderDetailPage() {
                       <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">
                         Customer ID
                       </p>
-                      <p className="text-lg text-gray-900 dark:text-gray-100">
+                      <p className="select-all font-mono text-sm text-gray-700 dark:text-gray-300 [overflow-wrap:anywhere]">
                         CUST-{customer.id.toString().padStart(5, "0")}
                       </p>
                     </div>
+                    {transactionAddresses && transactionAddresses.accountId === order.customerAccountId && (
+                      <TransactionAddresses
+                        key={`${order.id}-${transactionAddresses.accountId}`}
+                        type="order"
+                        id={order.id}
+                        data={transactionAddresses}
+                        locked={addressLocked}
+                      />
+                    )}
                     {customer.email && (
                       <div className="bg-blue-50 dark:bg-blue-900/30 rounded-lg p-4">
                         <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">
@@ -1516,7 +1529,7 @@ export default function OrderDetailPage() {
                 </h3>
                 <a
                   href={`/vendors/${vendor.id}`}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-md transition-colors"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-200 dark:hover:text-blue-100 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 rounded-md transition-colors"
                 >
                   View Vendor
                   <svg
@@ -1704,7 +1717,7 @@ export default function OrderDetailPage() {
         onSubmit={handleAddLineItemSubmit}
         context="order"
         positiveSubtotalForDiscount={orderPositiveSubForAddLineModal}
-        customerId={order.customerId}
+        customerId={order.customerAccountId}
         existingParts={parts}
       />
 
@@ -1801,6 +1814,7 @@ export default function OrderDetailPage() {
       />
 
       <CheckoutAddressConflictModal
+        orderScoped={!!transactionAddresses}
         open={checkoutAddressModalOpen}
         phase={checkoutAddressPhase}
         progressStep={checkoutAddressStep}
@@ -1852,10 +1866,10 @@ export default function OrderDetailPage() {
               setIsPackingSlipModalOpen(true);
             }
           }}
-          invoiceGenerateDisabled={!order.customerId}
-          orderConfirmationGenerateDisabled={!order.customerId}
-          purchaseOrderGenerateDisabled={!order.vendorId}
-          packingSlipGenerateDisabled={!order.customerId}
+          invoiceGenerateDisabled={!order.customerAccountId}
+          orderConfirmationGenerateDisabled={!order.customerAccountId}
+          purchaseOrderGenerateDisabled={!order.vendorAccountId}
+          packingSlipGenerateDisabled={!order.customerAccountId}
         />
       )}
 
@@ -1904,9 +1918,7 @@ export default function OrderDetailPage() {
                   id="vendor-select"
                   value={selectedVendorId || ""}
                   onChange={(e) =>
-                    setSelectedVendorId(
-                      e.target.value ? parseInt(e.target.value) : null
-                    )
+                    setSelectedVendorId(e.target.value || null)
                   }
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 >
@@ -1974,9 +1986,7 @@ export default function OrderDetailPage() {
                   id="vendor-manage-select"
                   value={selectedVendorId || ""}
                   onChange={(e) =>
-                    setSelectedVendorId(
-                      e.target.value ? parseInt(e.target.value) : null
-                    )
+                    setSelectedVendorId(e.target.value || null)
                   }
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 >
@@ -1991,7 +2001,7 @@ export default function OrderDetailPage() {
 
               <div className="flex gap-3 justify-between mt-6">
                 <div className="flex gap-3">
-                  {order.vendorId && (
+                  {order.vendorAccountId && (
                     <Button
                       variant="secondary"
                       onClick={handleRemoveVendor}

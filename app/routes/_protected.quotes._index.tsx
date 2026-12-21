@@ -1,8 +1,10 @@
+import { requireUuid, uuidField } from "~/lib/organizations/types";
 import { json } from "@remix-run/node";
 import {
   useLoaderData,
   useFetcher,
   useRevalidator,
+  useNavigate,
   useRouteError,
   isRouteErrorResponse,
   Link,
@@ -113,10 +115,8 @@ export async function action({ request }: ActionFunctionArgs) {
 
         const quoteData: QuoteInput = {
           quoteNumber,
-          customerId: parseInt(formData.get("customerId") as string),
-          vendorId: formData.get("vendorId")
-            ? parseInt(formData.get("vendorId") as string)
-            : null,
+          customerAccountId: requireUuid(formData.get("customerId"), "Customer"),
+          vendorAccountId: uuidField(formData.get("vendorId")),
           status: (formData.get("status") as QuoteInput["status"]) || "RFQ",
           expirationDays,
           createdById: user?.id,
@@ -176,6 +176,7 @@ export default function QuotesIndex() {
   } = useLoaderData<typeof loader>();
   const archiveFetcher = useFetcher();
   const revalidator = useRevalidator();
+  const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
   const [showNewQuoteModal, setShowNewQuoteModal] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
@@ -467,8 +468,9 @@ export default function QuotesIndex() {
         quoteManualReceivedTemplateConfigured={
           quoteManualReceivedTemplateConfigured
         }
-        onSuccess={() => {
+        onSuccess={(reviewQuoteId) => {
           setShowNewQuoteModal(false);
+          if (reviewQuoteId) return navigate(`/quotes/${reviewQuoteId}`);
           revalidator.revalidate();
         }}
       />

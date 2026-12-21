@@ -29,6 +29,11 @@ const STAFF_WIDE: Action[] = [
 const ADMIN_ONLY: Action[] = [
   "export.customers",
   "export.vendors",
+  "organization.merge",
+  "contact.merge",
+  "customer-match-review.resolve",
+  "cutover.switch",
+  "cutover.unlock",
   "cutover.view",
   "cutover.sync",
   "cutover.transfer",

@@ -1,3 +1,4 @@
+import { requireTraffic } from "./organizations/gate.server";
 import { createServerClient } from "./supabase.server";
 import { redirect } from "@remix-run/node";
 import { syncStaffUser } from "./users";
@@ -67,6 +68,13 @@ export async function requireStaff(request: Request) {
 
   const { actor } = gate;
   assertAuthorized(actor, "app.access");
+
+  const path = new URL(request.url).pathname;
+  if (path === "/cutover" || path.startsWith("/cutover/")) {
+    assertAuthorized(actor, "cutover.view");
+  } else {
+    await requireTraffic();
+  }
 
   // Build userDetails from Supabase auth metadata
   const userDetails = {

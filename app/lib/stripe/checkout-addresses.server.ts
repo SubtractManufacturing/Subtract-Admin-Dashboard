@@ -1,8 +1,11 @@
 import type Stripe from "stripe";
 import { eq } from "drizzle-orm";
 import { db } from "~/lib/db";
-import { quotes } from "~/lib/db/schema";
-import type { Customer } from "~/lib/db/schema";
+import { documentCustomer } from "~/lib/document-addresses";
+import { resolveFinalAccountId } from "~/lib/organizations/accounts.server";
+import { isUnlocked } from "~/lib/organizations/gate.server";
+import { orders, quotes } from "~/lib/db/schema";
+import type { Customer } from "~/lib/organizations/types";
 import {
   extractBillingAddress,
   extractShippingAddress,
@@ -117,7 +120,8 @@ export type CheckoutSessionAddressSource = {
 
 /** Maps a retrieved Checkout Session to our snapshot (unit-testable). */
 export function mapStripeSessionToSnapshot(
-  session: CheckoutSessionAddressSource
+  session: CheckoutSessionAddressSource,
+  useBillingFallback = true,
 ): CheckoutAddressSnapshot {
   const billingRaw = session.customer_details?.address;
   const billing = mapStripeAddressToFields(billingRaw);
@@ -131,7 +135,7 @@ export function mapStripeSessionToSnapshot(
 
   // When checkout collects shipping but Stripe omits a distinct shipping payload
   // (same physical address as billing), reuse billing for shipping.
-  if (!shipping && billing) {
+  if (useBillingFallback && !shipping && billing) {
     shipping = {
       line1: billing.line1,
       line2: billing.line2,
@@ -220,11 +224,13 @@ export function customerAddressesFullyBlank(customer: Customer): boolean {
 }
 
 async function getQuoteStripeLinkRow(quoteId: number): Promise<{
+  customerAccountId: string | null;
   stripePaymentLinkId: string | null;
   quoteNumber: string;
 } | null> {
   const [row] = await db
     .select({
+      customerAccountId: quotes.customerAccountId,
       stripePaymentLinkId: quotes.stripePaymentLinkId,
       quoteNumber: quotes.quoteNumber,
     })
@@ -238,7 +244,9 @@ async function getQuoteStripeLinkRow(quoteId: number): Promise<{
  * Latest completed Checkout Session for this Payment Link.
  */
 export async function fetchCheckoutSnapshotForPaymentLink(
-  paymentLinkId: string
+  paymentLinkId: string,
+  useBillingFallback = true,
+  expected?: { quoteId: number; customerId: string },
 ): Promise<CheckoutAddressSnapshot | null> {
   const stripe = getStripeClient();
   if (!stripe) return null;
@@ -254,7 +262,19 @@ export async function fetchCheckoutSnapshotForPaymentLink(
   const sorted = [...list.data].sort((a, b) => b.created - a.created);
   const latestId = sorted[0]!.id;
   const session = await stripe.checkout.sessions.retrieve(latestId);
-  return mapStripeSessionToSnapshot(session as CheckoutSessionAddressSource);
+  // A payment link may predate a customer reassignment.
+  if (expected && (
+    (session.metadata?.quoteId && session.metadata.quoteId !== String(expected.quoteId)) ||
+    (session.metadata?.customerAccountId && session.metadata.customerAccountId !== expected.customerId &&
+      await resolveFinalAccountId(session.metadata.customerAccountId) !== expected.customerId)
+  )) return null;
+  const snapshot = mapStripeSessionToSnapshot(session as CheckoutSessionAddressSource, useBillingFallback);
+  // Card verification may supply just a country and postal code.
+  if (expected) {
+    if (!snapshot.billing?.line1?.trim()) snapshot.billing = null;
+    if (!snapshot.shipping?.line1?.trim()) snapshot.shipping = null;
+  }
+  return snapshot;
 }
 
 export type CheckoutImportPreviewReason =
@@ -272,6 +292,7 @@ export type CheckoutImportPreview =
   | {
       ok: true;
       mode: "auto_apply";
+      stripe: CheckoutAddressSnapshot;
       patch: Partial<CustomerInput>;
       quoteId: number;
       quoteNumber: string;
@@ -323,10 +344,19 @@ export function checkoutConflictPreviewToModalPayload(
   };
 }
 
+async function importTarget(orderId: number, customerId: string, quoteId: number) {
+  const customer = await getCustomer(customerId);
+  if (!customer || !(await isUnlocked())) return customer;
+  const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
+  if (!order || order.customerAccountId !== customerId || order.sourceQuoteId !== quoteId ||
+      ["Shipped", "Delivered", "Completed", "Cancelled", "Archived"].includes(order.status)) return null;
+  return documentCustomer(order, customer);
+}
+
 export async function previewCheckoutAddressImportForOrder(params: {
   orderId: number;
   sourceQuoteId: number | null;
-  customerId: number | null;
+  customerId: string | null;
 }): Promise<CheckoutImportPreview> {
   const flagOn = await isStripePaymentLinksEnabled();
   if (!flagOn) {
@@ -358,7 +388,11 @@ export async function previewCheckoutAddressImportForOrder(params: {
     };
   }
 
+  const unlocked = await isUnlocked();
   const qrow = await getQuoteStripeLinkRow(params.sourceQuoteId);
+  if (unlocked && qrow && qrow.customerAccountId !== params.customerId) {
+    return { ok: false, reason: "no_customer", message: "Order and quote customers differ." };
+  }
   if (!qrow?.stripePaymentLinkId) {
     return {
       ok: false,
@@ -370,7 +404,8 @@ export async function previewCheckoutAddressImportForOrder(params: {
   let snapshot: CheckoutAddressSnapshot | null;
   try {
     snapshot = await fetchCheckoutSnapshotForPaymentLink(
-      qrow.stripePaymentLinkId
+      qrow.stripePaymentLinkId, !unlocked,
+      unlocked ? { quoteId: params.sourceQuoteId, customerId: params.customerId } : undefined,
     );
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -390,12 +425,12 @@ export async function previewCheckoutAddressImportForOrder(params: {
     };
   }
 
-  const customer = await getCustomer(params.customerId);
+  const customer = await importTarget(params.orderId, params.customerId, params.sourceQuoteId);
   if (!customer) {
     return {
       ok: false,
       reason: "no_customer",
-      message: "Customer not found.",
+      message: "Check that the order is editable and still linked to this quote and customer.",
     };
   }
 
@@ -403,7 +438,7 @@ export async function previewCheckoutAddressImportForOrder(params: {
   const shippingOnFile = extractShippingAddress(customer);
   const phoneOnFile = customer.phone?.trim() || null;
 
-  if (customerAddressesFullyBlank(customer)) {
+  if (customerAddressesFullyBlank(customer) && !unlocked) {
     const patch = snapshotToPartialCustomerInput(snapshot);
     if (Object.keys(patch).length === 0) {
       return {
@@ -415,6 +450,7 @@ export async function previewCheckoutAddressImportForOrder(params: {
     return {
       ok: true,
       mode: "auto_apply",
+      stripe: snapshot,
       patch,
       quoteId: params.sourceQuoteId,
       quoteNumber: qrow.quoteNumber,
@@ -463,12 +499,13 @@ export async function previewCheckoutAddressImportForOrder(params: {
       return {
         ok: false,
         reason: "already_matches",
-        message: "Customer already matches the checkout information.",
+        message: "Checkout information already matches.",
       };
     }
     return {
       ok: true,
       mode: "auto_apply",
+      stripe: snapshot,
       patch: passivePatch,
       quoteId: params.sourceQuoteId,
       quoteNumber: qrow.quoteNumber,
@@ -561,7 +598,7 @@ function mergeConflictApply(params: {
 export async function applyCheckoutAddressImportForOrder(params: {
   orderId: number;
   sourceQuoteId: number | null;
-  customerId: number | null;
+  customerId: string | null;
   /** Conflict path only */
   billingChoice?: "checkout" | "on_file";
   shippingChoice?: "checkout" | "on_file";
@@ -589,9 +626,9 @@ export async function applyCheckoutAddressImportForOrder(params: {
     return { ok: false, reason: "no_customer", message: "No customer." };
   }
 
-  const customer = await getCustomer(params.customerId);
+  const customer = await importTarget(params.orderId, params.customerId, preview.quoteId);
   if (!customer) {
-    return { ok: false, reason: "no_customer", message: "Customer not found." };
+    return { ok: false, reason: "no_customer", message: "Check that the order is editable and still linked to this quote and customer." };
   }
 
   let patch: Partial<CustomerInput>;
@@ -660,6 +697,16 @@ export async function applyCheckoutAddressImportForOrder(params: {
     return { ok: true, updated: false };
   }
 
+  if (await isUnlocked()) {
+    const { importOrderAddresses } = await import("~/lib/transaction-addresses.server");
+    const updated = await importOrderAddresses(params.orderId, {
+      billing: patch.billingAddressLine1 !== undefined ? preview.stripe.billing : null,
+      shipping: patch.shippingAddressLine1 !== undefined ? preview.stripe.shipping : null,
+    }, params.customerId, preview.quoteId, undefined, true);
+    if (!patch.phone) return { ok: true, updated };
+    patch = { phone: patch.phone };
+  }
+
   await updateCustomer(params.customerId, patch, {
     ...params.eventContext,
     checkoutAddressImport: {
@@ -684,7 +731,7 @@ export type QuickImportResult =
 export async function importCheckoutAddressesQuickFromOrder(params: {
   orderId: number;
   sourceQuoteId: number | null;
-  customerId: number | null;
+  customerId: string | null;
   eventContext?: CustomerEventContext;
 }): Promise<QuickImportResult> {
   const preview = await previewCheckoutAddressImportForOrder(params);
@@ -716,11 +763,11 @@ export async function importCheckoutAddressesQuickFromOrder(params: {
 }
 
 /**
- * Best-effort after quote→order: only blank customers; never throws.
+ * Best-effort after conversion. Switch only fills blank customers. Unlocked imports into the order.
  */
 export async function tryAutoFillBlankCustomerFromQuoteCheckout(params: {
   quoteId: number;
-  customerId: number;
+  customerId: string;
   orderId: number;
   eventContext?: CustomerEventContext;
 }): Promise<void> {
@@ -729,20 +776,31 @@ export async function tryAutoFillBlankCustomerFromQuoteCheckout(params: {
     if (!flagOn || !getStripeClient()) return;
 
     const customer = await getCustomer(params.customerId);
-    if (!customer || !customerAddressesFullyBlank(customer)) return;
+    const unlocked = await isUnlocked();
+    if (!customer || (!unlocked && !customerAddressesFullyBlank(customer))) return;
 
     const qrow = await getQuoteStripeLinkRow(params.quoteId);
-    if (!qrow?.stripePaymentLinkId) return;
+    if (!qrow?.stripePaymentLinkId || (unlocked && qrow.customerAccountId !== params.customerId)) return;
 
     let snapshot: CheckoutAddressSnapshot | null;
     try {
       snapshot = await fetchCheckoutSnapshotForPaymentLink(
-        qrow.stripePaymentLinkId
+        qrow.stripePaymentLinkId, !unlocked,
+        unlocked ? { quoteId: params.quoteId, customerId: params.customerId } : undefined,
       );
     } catch {
       return;
     }
     if (!snapshot || !snapshotHasImportableData(snapshot)) return;
+
+    if (unlocked) {
+      const { importOrderAddresses } = await import("~/lib/transaction-addresses.server");
+      const applied = await importOrderAddresses(params.orderId, snapshot, params.customerId, params.quoteId);
+      if (applied && snapshot.phone && !customer.phone) {
+        await updateCustomer(params.customerId, { phone: snapshot.phone }, params.eventContext);
+      }
+      return;
+    }
 
     const patch = snapshotToPartialCustomerInput(snapshot);
     if (Object.keys(patch).length === 0) return;

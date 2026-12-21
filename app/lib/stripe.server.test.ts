@@ -7,6 +7,7 @@ vi.mock("stripe", () => ({
     paymentLinks = { listLineItems };
   },
 }));
+vi.mock("./db", () => ({ db: {} }));
 vi.mock("./developerSettings", () => ({ getStripeDefaults: vi.fn() }));
 vi.mock("./env.server", () => ({ getEnv: vi.fn(() => "sk_test_123") }));
 

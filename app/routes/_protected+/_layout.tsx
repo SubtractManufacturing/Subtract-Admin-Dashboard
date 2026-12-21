@@ -99,7 +99,7 @@ function ProtectedLayoutContent() {
         emailAttentionCount={emailAttentionCount}
         actionItemUnreadCount={actionItemUnreadCount}
       />
-      <main className={`flex-1 transition-all duration-300 ml-0 ${isExpanded ? "md:ml-64" : "md:ml-20"}`}>
+      <main className={`min-w-0 flex-1 transition-all duration-300 ml-0 ${isExpanded ? "md:ml-64" : "md:ml-20"}`}>
         <MobileHeader />
         <Outlet />
       </main>

@@ -11,22 +11,22 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   deleteAttachment,
-  unlinkAttachmentFromCustomer,
+
 } from "../attachments";
-import { mergeCustomers } from "../customer-merge.server";
+
 import {
   archiveCustomer,
   createCustomer,
   deleteCustomer,
   updateCustomer,
-} from "../customers";
+} from "./legacy-customers.server";
 import { db } from "../db";
 import {
   accounts,
   addresses,
   attachments,
   contacts,
-  customerEmailAliases,
+  customerEmailAliases, customerAttachments, customerCommunications,
   customers,
   eventLogs,
   organizationContacts,
@@ -39,7 +39,7 @@ import {
   type Vendor,
 } from "../db/schema";
 import { getEnv } from "../env.server";
-import { updateVendor } from "../vendors";
+import { updateVendor } from "./legacy-vendors.server";
 import {
   createCutoverFixture,
   readCopy,
@@ -56,6 +56,10 @@ import {
   setCutoverStage,
 } from "./stage.server";
 import { getLastSync, runSync, SyncError, SYNC_RAN_EVENT } from "./sync.server";
+
+async function unlinkAttachmentFromCustomer(id: number, file: string) {
+  await db.delete(customerAttachments).where(and(eq(customerAttachments.customerId, id), eq(customerAttachments.attachmentId, file)));
+}
 
 const fixture = createCutoverFixture("sync");
 const { tag, actor } = fixture;
@@ -339,7 +343,7 @@ describe("Sync and the old tables", () => {
 
 describe("Sync follows the old app", () => {
   it("carries edits, archives, a merge, removed aliases and files, a cleared address and repointed links, with stable ids", async () => {
-    const admin = { userId: fixture.userId, email: actor.email, role: "Admin" as const };
+
     const edited = await fixture.seedCustomer({
       companyName: `Edit Co ${tag}`,
       email: `edit-${tag}@example.invalid`,
@@ -395,7 +399,15 @@ describe("Sync follows the old app", () => {
       shippingAddressLine1: "3 New Dock Rd",
     });
     await archiveCustomer(archived.id);
-    await mergeCustomers({ survivorId: survivor.id, mergedId: merged.id }, admin);
+    // Simulate the state left by a release A merge. Release B has no legacy merge endpoint.
+    await db.transaction(async tx => {
+      await tx.update(customers).set({ isArchived: true, mergedIntoCustomerId: survivor.id }).where(eq(customers.id, merged.id));
+      for (const table of [quotes, orders, parts, customerCommunications, customerEmailAliases]) {
+        await tx.update(table).set({ customerId: survivor.id }).where(eq(table.customerId, merged.id));
+      }
+      await tx.delete(customerAttachments).where(eq(customerAttachments.customerId, merged.id));
+      await tx.insert(customerAttachments).values({ customerId: survivor.id, attachmentId: mergedOnly.id });
+    });
     await db
       .delete(customerEmailAliases)
       .where(

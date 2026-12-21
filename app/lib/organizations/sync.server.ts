@@ -143,7 +143,7 @@ const LINK_COLUMNS: Record<LinkColumn, string> = {
 };
 
 /** Apply every fixable change. The order follows the foreign keys. */
-async function applyChanges(tx: Tx, changeSet: ChangeSet): Promise<void> {
+export async function applyChanges(tx: Tx, changeSet: ChangeSet): Promise<void> {
   const ops = changeSet.changes.flatMap((change) =>
     change.fixable && change.op ? [change.op] : [],
   );
@@ -483,7 +483,7 @@ export async function runSync(actor: SyncActor): Promise<SyncResult> {
             "The cutover stage has not been recorded yet, so Sync will not run.",
           );
         }
-        if (state.stage !== "shadow") {
+        if (state.maintenanceGate || state.stage !== "shadow") {
           throw new SyncError(
             "wrong_stage",
             `Sync runs in Shadow only. The stage is ${STAGE_LABELS[state.stage]}; a Sync now would overwrite the live tables.`,

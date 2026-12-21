@@ -1,3 +1,5 @@
+import { writeStage } from "./organizations/write-stage.server";
+import { saveLinks } from "./organizations/links.server";
 /**
  * Quotes Management Module
  *
@@ -14,8 +16,6 @@
 import { db } from "./db/index.js";
 import {
   quotes,
-  customers,
-  vendors,
   quoteLineItems,
   quoteParts,
   orders,
@@ -30,9 +30,12 @@ import {
   cadFileVersions,
 } from "./db/schema.js";
 import { eq, desc, asc, and, lte, isNull, sql } from "drizzle-orm";
+import type { AddressFields, Customer, Vendor } from "./organizations/types.js";
+import {
+  loadAccountRecord,
+  loadAccountRecordMap,
+} from "./organizations/accounts.server.js";
 import type {
-  Customer,
-  Vendor,
   QuoteLineItem,
   QuotePart,
   Quote,
@@ -62,11 +65,13 @@ import {
 } from "./business-days.js";
 
 export type QuoteWithRelations = {
+  billingSnapshot?: AddressFields | null;
+  shippingSnapshot?: AddressFields | null;
+  addressSnapshotAt?: Date | null;
   id: number;
   quoteNumber: string;
-  /** Nullable in the database since the staged cutover (ADR-0014); always set until Unlock. */
-  customerId: number | null;
-  vendorId: number | null;
+  customerAccountId: string | null;
+  vendorAccountId: string | null;
   status:
     | "RFQ"
     | "Draft"
@@ -112,8 +117,8 @@ function quoteWithoutSourceReceiptNumber(quote: Quote) {
 
 export type QuoteInput = {
   quoteNumber?: string | null;
-  customerId: number;
-  vendorId?: number | null;
+  customerAccountId: string;
+  vendorAccountId?: string | null;
   status?:
     | "RFQ"
     | "Draft"
@@ -149,19 +154,23 @@ export async function getQuotes(
     await checkAndUpdateExpiredQuotes();
 
     // Fetch all quotes with customers and vendors using joins
-    const quotesWithBasicRelations = await db
-      .select({
-        quote: quotes,
-        customer: customers,
-        vendor: vendors,
-      })
+    const quoteRows = await db
+      .select()
       .from(quotes)
-      .leftJoin(customers, eq(quotes.customerId, customers.id))
-      .leftJoin(vendors, eq(quotes.vendorId, vendors.id))
       .where(includeArchived ? sql`1=1` : eq(quotes.isArchived, false))
       .orderBy(desc(quotes.createdAt));
 
-    if (!quotesWithBasicRelations.length) return [];
+    if (!quoteRows.length) return [];
+
+    const [customersById, vendorsById] = await Promise.all([
+      loadAccountRecordMap("customer", quoteRows.map((quote) => quote.customerAccountId)),
+      loadAccountRecordMap("vendor", quoteRows.map((quote) => quote.vendorAccountId)),
+    ]);
+    const quotesWithBasicRelations = quoteRows.map((quote) => ({
+      quote,
+      customer: (quote.customerAccountId && customersById.get(quote.customerAccountId)) || null,
+      vendor: (quote.vendorAccountId && vendorsById.get(quote.vendorAccountId)) || null,
+    }));
 
     // Fetch all line items for these quotes in bulk
     const quoteIds = quotesWithBasicRelations.map((q) => q.quote.id);
@@ -232,20 +241,12 @@ export async function getQuote(id: number): Promise<QuoteWithRelations | null> {
     if (!quote) return null;
 
     const [customer, vendor, lineItems, parts] = await Promise.all([
-      quote.customerId
-        ? db
-            .select()
-            .from(customers)
-            .where(eq(customers.id, quote.customerId))
-            .limit(1)
-        : [null],
-      quote.vendorId
-        ? db
-            .select()
-            .from(vendors)
-            .where(eq(vendors.id, quote.vendorId))
-            .limit(1)
-        : [null],
+      quote.customerAccountId
+        ? loadAccountRecord("customer", quote.customerAccountId)
+        : null,
+      quote.vendorAccountId
+        ? loadAccountRecord("vendor", quote.vendorAccountId)
+        : null,
       db
         .select()
         .from(quoteLineItems)
@@ -270,8 +271,8 @@ export async function getQuote(id: number): Promise<QuoteWithRelations | null> {
 
     return {
       ...quoteWithoutSourceReceiptNumber(quote),
-      customer: customer[0],
-      vendor: vendor[0],
+      customer,
+      vendor,
       lineItems,
       parts,
     };
@@ -288,19 +289,20 @@ export async function createQuote(
   try {
     const quoteNumber = input.quoteNumber || (await getNextQuoteNumber());
 
-    const [newQuote] = await db
+    const [newQuote] = await db.transaction(async tx => saveLinks(tx, "quotes", null, input, legacy => tx
       .insert(quotes)
       .values({
         quoteNumber,
-        customerId: input.customerId,
-        vendorId: input.vendorId,
+        ...legacy,
+        customerAccountId: input.customerAccountId,
+        vendorAccountId: input.vendorAccountId,
         status: input.status || "RFQ",
         validUntil: input.validUntil,
         expirationDays: input.expirationDays,
         createdById: input.createdById || context?.userId,
         rejectionReason: input.rejectionReason,
       })
-      .returning();
+      .returning()));
 
     // Log event
     await createEvent({
@@ -312,7 +314,7 @@ export async function createQuote(
       description: `Quote ${quoteNumber} was created`,
       metadata: {
         quoteNumber,
-        customerId: input.customerId,
+        customerAccountId: input.customerAccountId,
         status: newQuote.status,
       },
       userId: context?.userId,
@@ -379,11 +381,11 @@ export async function updateQuote(
     let updatedQuote: Quote;
     if (ndaChanged) {
       updatedQuote = await db.transaction(async (tx) => {
-        const [quote] = await tx
+        const [quote] = await saveLinks(tx, "quotes", id, updates, legacy => tx
           .update(quotes)
-          .set(updateData)
+          .set({ ...updateData, ...legacy })
           .where(eq(quotes.id, id))
-          .returning();
+          .returning());
         if (!quote) {
           throw new Error("Quote not found");
         }
@@ -407,11 +409,11 @@ export async function updateQuote(
         return quote;
       });
     } else {
-      const [quote] = await db
+      const [quote] = await db.transaction(async tx => saveLinks(tx, "quotes", id, updates, legacy => tx
         .update(quotes)
-        .set(updateData)
+        .set({ ...updateData, ...legacy })
         .where(eq(quotes.id, id))
-        .returning();
+        .returning()));
       if (!quote) {
         throw new Error("Quote not found");
       }
@@ -439,32 +441,24 @@ export async function updateQuote(
 
     // Log vendor change events
     if (
-      updates.vendorId !== undefined &&
-      updates.vendorId !== oldQuote.vendorId
+      updates.vendorAccountId !== undefined &&
+      updates.vendorAccountId !== oldQuote.vendorAccountId
     ) {
       // Fetch vendor names for the event
       let oldVendorName = "None";
       let newVendorName = "None";
 
-      if (oldQuote.vendorId) {
-        const oldVendor = await db
-          .select()
-          .from(vendors)
-          .where(eq(vendors.id, oldQuote.vendorId))
-          .limit(1);
-        if (oldVendor[0]) {
-          oldVendorName = oldVendor[0].displayName;
+      if (oldQuote.vendorAccountId) {
+        const oldVendor = await loadAccountRecord("vendor", oldQuote.vendorAccountId);
+        if (oldVendor) {
+          oldVendorName = oldVendor.displayName;
         }
       }
 
-      if (updates.vendorId) {
-        const newVendor = await db
-          .select()
-          .from(vendors)
-          .where(eq(vendors.id, updates.vendorId))
-          .limit(1);
-        if (newVendor[0]) {
-          newVendorName = newVendor[0].displayName;
+      if (updates.vendorAccountId) {
+        const newVendor = await loadAccountRecord("vendor", updates.vendorAccountId);
+        if (newVendor) {
+          newVendorName = newVendor.displayName;
         }
       }
 
@@ -476,8 +470,8 @@ export async function updateQuote(
         title: "Quote Vendor Updated",
         description: `Quote vendor changed from ${oldVendorName} to ${newVendorName}`,
         metadata: {
-          oldVendorId: oldQuote.vendorId,
-          newVendorId: updates.vendorId,
+          oldVendorId: oldQuote.vendorAccountId,
+          newVendorId: updates.vendorAccountId,
           oldVendorName,
           newVendorName,
           quoteNumber: oldQuote.quoteNumber,
@@ -489,32 +483,24 @@ export async function updateQuote(
 
     // Log customer change events
     if (
-      updates.customerId !== undefined &&
-      updates.customerId !== oldQuote.customerId
+      updates.customerAccountId !== undefined &&
+      updates.customerAccountId !== oldQuote.customerAccountId
     ) {
       // Fetch customer names for the event
       let oldCustomerName = "Unknown";
       let newCustomerName = "Unknown";
 
-      if (oldQuote.customerId) {
-        const oldCustomer = await db
-          .select()
-          .from(customers)
-          .where(eq(customers.id, oldQuote.customerId))
-          .limit(1);
-        if (oldCustomer[0]) {
-          oldCustomerName = oldCustomer[0].displayName;
+      if (oldQuote.customerAccountId) {
+        const oldCustomer = await loadAccountRecord("customer", oldQuote.customerAccountId);
+        if (oldCustomer) {
+          oldCustomerName = oldCustomer.displayName;
         }
       }
 
-      if (updates.customerId) {
-        const newCustomer = await db
-          .select()
-          .from(customers)
-          .where(eq(customers.id, updates.customerId))
-          .limit(1);
-        if (newCustomer[0]) {
-          newCustomerName = newCustomer[0].displayName;
+      if (updates.customerAccountId) {
+        const newCustomer = await loadAccountRecord("customer", updates.customerAccountId);
+        if (newCustomer) {
+          newCustomerName = newCustomer.displayName;
         }
       }
 
@@ -526,8 +512,8 @@ export async function updateQuote(
         title: "Quote Customer Updated",
         description: `Quote customer changed from ${oldCustomerName} to ${newCustomerName}`,
         metadata: {
-          oldCustomerId: oldQuote.customerId,
-          newCustomerId: updates.customerId,
+          oldCustomerId: oldQuote.customerAccountId,
+          newCustomerId: updates.customerAccountId,
           oldCustomerName,
           newCustomerName,
           quoteNumber: oldQuote.quoteNumber,
@@ -757,7 +743,12 @@ export async function convertQuoteToOrder(
 
     // Start a transaction
     const result = await db.transaction(async (tx) => {
-      // Create the order
+      await writeStage(tx);
+      // Lock the document before its account, as address edits do.
+      const [current] = await tx.select().from(quotes).where(eq(quotes.id, quoteId)).for("update");
+      if (!current || current.convertedToOrderId || current.status !== quote.status ||
+          current.customerAccountId !== quote.customerAccountId || current.vendorAccountId !== quote.vendorAccountId)
+        throw new Error("Quote changed. Reload before converting.");
       // Calculate total from quote line items to ensure accuracy
       const calculatedTotal =
         quote.lineItems?.reduce((sum, item) => {
@@ -792,12 +783,13 @@ export async function convertQuoteToOrder(
         };
       }
 
-      const [order] = await tx
+      const [order] = await saveLinks(tx, "orders", null, quote, legacy => tx
         .insert(orders)
         .values({
           orderNumber,
-          customerId: quote.customerId,
-          vendorId: quote.vendorId,
+          ...legacy,
+          customerAccountId: quote.customerAccountId,
+          vendorAccountId: quote.vendorAccountId,
           sourceQuoteId: quoteId,
           status: "Pending",
           ndaRequired: quote.ndaRequired,
@@ -806,7 +798,7 @@ export async function convertQuoteToOrder(
           poNumber: normalizePoNumber(options?.poNumber),
           ...deliveryFields,
         })
-        .returning();
+        .returning());
 
       // Update quote with converted order ID and status
       // Use atomic check to prevent race condition - only update if not already converted
@@ -840,10 +832,11 @@ export async function convertQuoteToOrder(
 
             // Create a customer part from the quote part
             // First create with null URLs, then copy files and update
-            const [customerPart] = await tx
+            const [customerPart] = await saveLinks(tx, "parts", null, { customerAccountId: quote.customerAccountId }, legacy => tx
               .insert(parts)
               .values({
-                customerId: quote.customerId,
+                ...legacy,
+                customerAccountId: quote.customerAccountId,
                 partName: quotePart.partName,
                 material: quotePart.material || null,
                 tolerance: quotePart.tolerance || null,
@@ -862,7 +855,7 @@ export async function convertQuoteToOrder(
                   quotePart.meshConversionCompletedAt || null,
                 notes: quotePart.description || null,
               })
-              .returning();
+              .returning());
 
             if (!customerPart) {
               throw new Error(
@@ -1212,8 +1205,8 @@ export async function convertQuoteToOrder(
         orderNumber: result.orderNumber,
         sourceQuoteId: quoteId,
         quoteNumber: quote.quoteNumber,
-        customerId: quote.customerId,
-        vendorId: quote.vendorId,
+        customerAccountId: quote.customerAccountId,
+        vendorAccountId: quote.vendorAccountId,
         initialStatus: "Pending",
         ...(options?.poNumber
           ? { poNumber: normalizePoNumber(options.poNumber) }
@@ -1265,15 +1258,17 @@ export async function convertQuoteToOrder(
     const { tryAutoFillBlankCustomerFromQuoteCheckout } = await import(
       "~/lib/stripe/checkout-addresses.server"
     );
-    await tryAutoFillBlankCustomerFromQuoteCheckout({
-      quoteId,
-      customerId: quote.customerId!,
-      orderId: result.orderId,
-      eventContext: {
-        userId: context?.userId,
-        userEmail: context?.userEmail,
-      },
-    });
+    if (quote.customerAccountId) {
+      await tryAutoFillBlankCustomerFromQuoteCheckout({
+        quoteId,
+        customerId: quote.customerAccountId,
+        orderId: result.orderId,
+        eventContext: {
+          userId: context?.userId,
+          userEmail: context?.userEmail,
+        },
+      });
+    }
 
     return {
       success: true,
@@ -1309,12 +1304,13 @@ export async function duplicateQuote(
 
     const result = await db.transaction(async (tx) => {
       // Create the new quote record
-      const [newQuote] = await tx
+      const [newQuote] = await saveLinks(tx, "quotes", null, quote, legacy => tx
         .insert(quotes)
         .values({
           quoteNumber: newQuoteNumber,
-          customerId: quote.customerId,
-          vendorId: quote.vendorId,
+          ...legacy,
+          customerAccountId: quote.customerAccountId,
+          vendorAccountId: quote.vendorAccountId,
           status: "RFQ",
           expirationDays: quote.expirationDays,
           subtotal: quote.subtotal,
@@ -1334,7 +1330,7 @@ export async function duplicateQuote(
           estimatedDeliveryDateEnd: null,
           isArchived: false,
         })
-        .returning();
+        .returning());
 
       if (
         newQuote.leadTimeBusinessDaysMin != null &&

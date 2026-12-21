@@ -25,7 +25,7 @@ interface NewQuoteModalProps {
   isOpen: boolean;
   onClose: () => void;
   customers: Customer[];
-  onSuccess?: () => void;
+  onSuccess?: (reviewQuoteId?: number) => void;
   outboundEmailEnabled?: boolean;
   quoteManualReceivedTemplateConfigured?: boolean;
 }
@@ -175,7 +175,7 @@ export default function NewQuoteModal({
 
   useEffect(() => {
     const fetcherData = fetcher.data as
-      | { success?: boolean; error?: string; emailWarning?: string }
+      | { success?: boolean; error?: string; emailWarning?: string; reviewQuoteId?: number }
       | undefined;
 
     // Only process when fetcher is idle (not submitting) and we have data
@@ -205,7 +205,7 @@ export default function NewQuoteModal({
         });
         setSendQuoteReceivedEmail(true);
         // Call onSuccess which will close modal and revalidate
-        onSuccess?.();
+        onSuccess?.(fetcherData.reviewQuoteId);
       }
 
       // Handle errors
@@ -446,7 +446,7 @@ export default function NewQuoteModal({
         formData.append("customerPhone", newCustomerData.phone || "");
         formData.append("customerZipCode", newCustomerData.zipCode || "");
       } else if (selectedCustomer) {
-        formData.append("customerId", selectedCustomer.id.toString());
+        formData.append("customerId", selectedCustomer.id);
       } else {
         alert("Please select or create a customer");
         return;
@@ -541,7 +541,7 @@ export default function NewQuoteModal({
         formData.append("intent", "createWithParts");
 
         if (selectedCustomer) {
-          formData.append("customerId", selectedCustomer.id.toString());
+          formData.append("customerId", selectedCustomer.id);
         } else {
           alert("Please select a customer");
           return;

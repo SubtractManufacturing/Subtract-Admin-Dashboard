@@ -298,6 +298,8 @@ export async function deleteCopies(ids: { customerIds: number[]; vendorIds: numb
       .returning({ contactId: organizationContacts.contactId })
   ).map((row) => row.contactId);
   if (contactIds.length > 0) {
+    const folded = await db.select({ id: contacts.id }).from(contacts).where(inArray(contacts.mergedIntoContactId, contactIds));
+    contactIds.push(...folded.map(row => row.id));
     await db.delete(contactEmailAliases).where(inArray(contactEmailAliases.contactId, contactIds));
     await db.delete(contacts).where(inArray(contacts.id, contactIds));
   }

@@ -176,6 +176,13 @@
       "when": 1797027483000,
       "tag": "0024_organizations_shadow",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797884750231,
+      "tag": "0025_organizations_switch",
+      "breakpoints": true
     }
   ]
 }
