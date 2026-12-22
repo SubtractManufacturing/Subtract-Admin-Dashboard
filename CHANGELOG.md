@@ -6,6 +6,13 @@
 
 * **toolpath:** move quote uploads to async pg-boss queue workers with background report polling
 
+## [1.11.0](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.10.0...v1.11.0) (2026-12-21)
+
+
+### Features
+
+* **organizations:** switch to shared customer and vendor accounts with rollback support ([#213](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/213)) ([a90ab73](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/a90ab73bd0799e6e88c53dbceb9b101e9a021f78))
+
 ## [1.10.0](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.9.2...v1.10.0) (2026-12-20)
 
 
