@@ -6,9 +6,7 @@
  * resource must be the type the action targets. Anything else is a denial with
  * a machine-readable reason.
  *
- * Today the policy is backed by the three global staff roles. Later phases
- * (permission registry, groups, relationship checks) replace the body of
- * {@link authorize} without changing its callers.
+ * Staff permissions follow global roles. Vendors need an assignment or an open posting.
  */
 import type { UserRole } from "~/lib/db/schema";
 
@@ -20,15 +18,24 @@ export type Actor =
       name: string | null;
       role: UserRole;
     }
-  /**
-   * Placeholder for portal users. No external account exists yet, so nothing
-   * grants an external actor anything; it is here to keep the model honest.
-   */
+  /** A vendor member acting for one vendor account, resolved per request. */
+  | { kind: "vendor"; userId: string; vendorAccountId: string }
+  /** Placeholder for other portal users. Nothing grants it anything yet. */
   | { kind: "external"; userId: string };
 
-export type ResourceType = "attachment" | "part" | "quote-part" | "quote";
-
-export type Resource = { type: ResourceType; id?: string | number };
+export type Resource =
+  | {
+      type: "attachment" | "part" | "quote-part" | "quote";
+      id?: string | number;
+    }
+  | {
+      type: "board-post";
+      id: string;
+      open: boolean;
+      vendorAccountId: string | null;
+    }
+  | { type: "vendor-job"; id: string; vendorAccountId: string };
+export type ResourceType = Resource["type"];
 
 const ALL_STAFF: readonly UserRole[] = ["User", "Admin", "Dev"];
 const ELEVATED_STAFF: readonly UserRole[] = ["Admin", "Dev"];
@@ -41,6 +48,11 @@ type ActionPolicy = {
 };
 
 const POLICY = {
+  "vendor.simulate": { roles: ["Dev"] },
+  "board.view": { roles: [], resourceType: "board-post" },
+  "board.download": { roles: [], resourceType: "board-post" },
+  "vendor.job.view": { roles: [], resourceType: "vendor-job" },
+  "vendor.file.download": { roles: [], resourceType: "vendor-job" },
   "app.access": { roles: ALL_STAFF },
   "download.attachment": { roles: ALL_STAFF, resourceType: "attachment" },
   "download.part": { roles: ALL_STAFF, resourceType: "part" },
@@ -73,16 +85,13 @@ export type DenyReason =
   | "role_not_permitted"
   | "resource_mismatch";
 
-export type Decision = { allowed: true } | { allowed: false; reason: DenyReason };
+export type Decision =
+  | { allowed: true }
+  | { allowed: false; reason: DenyReason };
 
 const deny = (reason: DenyReason): Decision => ({ allowed: false, reason });
 
-/**
- * `resource` is optional: omit it for a capability-only check ("may this actor
- * ever do X?"). When supplied it must be the type the action targets. Checks
- * that depend on the specific resource (ownership, assignment) arrive with the
- * relationship-aware engine and will read `resource.id`.
- */
+/** Staff actions support capability-only checks. Vendor actions require a job. */
 export function authorize(
   actor: Actor,
   action: Action,
@@ -92,6 +101,24 @@ export function authorize(
     return deny("unknown_action");
   }
   const policy: ActionPolicy = POLICY[action];
+
+  if (policy.resourceType === "board-post" && actor?.kind === "vendor") {
+    return actor.vendorAccountId &&
+      actor.userId &&
+      resource?.type === "board-post" &&
+      resource.open === true &&
+      resource.vendorAccountId === null
+      ? { allowed: true }
+      : deny("resource_mismatch");
+  }
+  if (policy.resourceType === "vendor-job" && actor?.kind === "vendor") {
+    return resource?.type === "vendor-job" &&
+      actor.userId &&
+      actor.vendorAccountId &&
+      actor.vendorAccountId === resource.vendorAccountId
+      ? { allowed: true }
+      : deny("resource_mismatch");
+  }
 
   if (actor?.kind !== "staff") return deny("not_staff");
   if (!policy.roles.includes(actor.role)) return deny("role_not_permitted");

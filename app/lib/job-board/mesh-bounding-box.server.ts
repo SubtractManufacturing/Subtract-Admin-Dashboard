@@ -3,12 +3,8 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 import { downloadFromS3, extractS3Key } from "../s3.server";
 
-export type MeshSizeMm = { x: number; y: number; z: number };
-
-export function formatMeshBoundingBoxInches(size: MeshSizeMm): string {
-  const toIn = (mm: number) => (mm / 25.4).toFixed(2);
-  return `${toIn(size.x)}" × ${toIn(size.y)}" × ${toIn(size.z)}"`;
-}
+import { formatMeshBoundingBoxInches, type MeshSizeMm } from "./mesh-size";
+export { formatMeshBoundingBoxInches } from "./mesh-size";
 
 function emptyMinMax() {
   return {

@@ -111,6 +111,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       addresses,
       customerAccountId: customerAccount?.id ?? null,
       duplicateContacts,
+      canSimulate: !vendor.isArchived && authorize(actor, "vendor.simulate").allowed,
       canMerge, unlocked,
     }),
     headers
@@ -380,7 +381,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 }
 
 export default function VendorDetails() {
-  const { vendor, orders, stats, notes, user, userDetails, events, contacts, addresses, customerAccountId, duplicateContacts, canMerge, unlocked } = useLoaderData<typeof loader>();
+  const { vendor, orders, stats, notes, user, userDetails, events, contacts, addresses, customerAccountId, duplicateContacts, canMerge, canSimulate, unlocked } = useLoaderData<typeof loader>();
   const rowLink = useRowLink();
   const [isEditingCompanyInfo, setIsEditingCompanyInfo] = useState(false);
   const [isEditingContactInfo, setIsEditingContactInfo] = useState(false);
@@ -597,7 +598,14 @@ export default function VendorDetails() {
         </div>
         
         <div className="px-4 sm:px-6 lg:px-10 py-6 space-y-6">
-          <h1 className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]">{vendor.displayName}</h1>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]">{vendor.displayName}</h1>
+            {canSimulate && (
+              <Link to={`/v/${vendor.id}/board`} className="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">
+                View as vendor
+              </Link>
+            )}
+          </div>
           {/* Status Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4">

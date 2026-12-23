@@ -10,9 +10,7 @@ import {
 import { Suspense, useEffect, useState, useRef, useCallback } from "react";
 import { useDownload } from "~/hooks/useDownload";
 import { useTheme } from "~/contexts/ThemeContext";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
-import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { loadMesh } from "./mesh-loader";
 import type * as THREE from "three";
 import { Box3, Vector3 } from "three";
 
@@ -56,96 +54,24 @@ function Model3D({
   const meshRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
-    const loadModel = async () => {
-      try {
-        setError(null);
-        // Extract the actual file extension, ignoring query parameters
-        let extension = url.split("?")[0].split(".").pop()?.toLowerCase();
-
-        // If no extension found, try to extract from the path before query params
-        if (!extension) {
-          const pathMatch = url.match(/\.([a-z0-9]+)(?:\?|$)/i);
-          extension = pathMatch ? pathMatch[1].toLowerCase() : undefined;
-        }
-
-        let loader;
-        switch (extension) {
-          case "stl":
-            loader = new STLLoader();
-            break;
-          case "obj":
-            loader = new OBJLoader();
-            break;
-          case "gltf":
-          case "glb":
-            loader = new GLTFLoader();
-            break;
-          default:
-            throw new Error(
-              `Unsupported file format: ${extension || "unknown"}`
-            );
-        }
-
-        loader.load(
-          url,
-          (
-            result: THREE.BufferGeometry | THREE.Group | { scene: THREE.Group }
-          ) => {
-            if (extension === "stl") {
-              setGeometry(result as THREE.BufferGeometry);
-            } else if (extension === "obj") {
-              // OBJ loader returns a Group, extract the first mesh
-              const resultGroup = result as THREE.Group;
-              const mesh = resultGroup.children[0] as THREE.Mesh;
-              if (mesh && mesh.geometry) {
-                setGeometry(mesh.geometry);
-              }
-            } else if (extension === "gltf" || extension === "glb") {
-              // GLTF loader returns a scene with the full model
-              // Instead of extracting geometry, we'll render the entire scene
-              // For now, find the first mesh in the scene hierarchy
-              let foundGeometry: THREE.BufferGeometry | null = null;
-              (result as { scene: THREE.Group }).scene.traverse(
-                (child: THREE.Object3D) => {
-                  if (
-                    !foundGeometry &&
-                    "isMesh" in child &&
-                    child.isMesh &&
-                    "geometry" in child
-                  ) {
-                    const mesh = child as THREE.Mesh;
-                    foundGeometry = mesh.geometry;
-                  }
-                }
-              );
-
-              if (foundGeometry) {
-                setGeometry(foundGeometry);
-              } else {
-                throw new Error("No mesh found in GLTF/GLB file");
-              }
-            }
-
-            onLoad?.();
-          },
-          undefined,
-          (error) => {
-            console.error("Error loading model:", error);
-            const errorMessage =
-              error instanceof Error ? error.message : "Failed to load model";
-            setError(errorMessage);
-            onError?.(errorMessage);
-          }
-        );
-      } catch (err) {
-        const errorMessage =
-          err instanceof Error ? err.message : "Failed to load model";
-        setError(errorMessage);
-        onError?.(errorMessage);
-      }
+    const controller = new AbortController();
+    let model: THREE.BufferGeometry | undefined;
+    setError(null);
+    setGeometry(null);
+    loadMesh(url, controller.signal).then((result) => {
+      model = result;
+      setGeometry(result);
+      onLoad?.();
+    }).catch((err) => {
+      if (controller.signal.aborted) return;
+      const message = err instanceof Error ? err.message : "Failed to load model";
+      setError(message);
+      onError?.(message);
+    });
+    return () => {
+      controller.abort();
+      model?.dispose();
     };
-
-    loadModel();
   }, [url, onLoad, onError]);
 
   // Track if we've already framed the camera for this geometry
@@ -274,89 +200,20 @@ function BananaModel({
   const meshRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
-    const loadModel = async () => {
-      try {
-        let extension = url.split("?")[0].split(".").pop()?.toLowerCase();
-
-        if (!extension) {
-          const pathMatch = url.match(/\.([a-z0-9]+)(?:\?|$)/i);
-          extension = pathMatch ? pathMatch[1].toLowerCase() : undefined;
-        }
-
-        let loader;
-        switch (extension) {
-          case "stl":
-            loader = new STLLoader();
-            break;
-          case "obj":
-            loader = new OBJLoader();
-            break;
-          case "gltf":
-          case "glb":
-            loader = new GLTFLoader();
-            break;
-          default:
-            console.error(`Unsupported banana model format: ${extension}`);
-            return;
-        }
-
-        loader.load(
-          url,
-          (
-            result: THREE.BufferGeometry | THREE.Group | { scene: THREE.Group }
-          ) => {
-            let loadedGeometry: THREE.BufferGeometry | null = null;
-
-            if (extension === "stl") {
-              loadedGeometry = result as THREE.BufferGeometry;
-            } else if (extension === "obj") {
-              const resultGroup = result as THREE.Group;
-              const mesh = resultGroup.children[0] as THREE.Mesh;
-              if (mesh && mesh.geometry) {
-                loadedGeometry = mesh.geometry;
-              }
-            } else if (extension === "gltf" || extension === "glb") {
-              (result as { scene: THREE.Group }).scene.traverse(
-                (child: THREE.Object3D) => {
-                  if (
-                    !loadedGeometry &&
-                    "isMesh" in child &&
-                    child.isMesh &&
-                    "geometry" in child
-                  ) {
-                    const mesh = child as THREE.Mesh;
-                    loadedGeometry = mesh.geometry;
-                  }
-                }
-              );
-            }
-
-            if (loadedGeometry) {
-              // Center the geometry at origin so it aligns properly with the part
-              loadedGeometry.center();
-
-              // Compute banana's bounding box for positioning (after centering)
-              loadedGeometry.computeBoundingBox();
-              if (loadedGeometry.boundingBox) {
-                const size = new Vector3();
-                loadedGeometry.boundingBox.getSize(size);
-                setBananaSize(size);
-              }
-
-              setGeometry(loadedGeometry);
-            }
-          },
-          undefined,
-          (error) => {
-            console.error("Error loading banana model:", error);
-          }
-        );
-      } catch (err) {
-        console.error("Error loading banana model:", err);
-      }
+    const controller = new AbortController();
+    let model: THREE.BufferGeometry | undefined;
+    loadMesh(url, controller.signal).then((result) => {
+      model = result.center();
+      model.computeBoundingBox();
+      if (model.boundingBox) setBananaSize(model.boundingBox.getSize(new Vector3()));
+      setGeometry(model);
+    }).catch((err) => {
+      if (!controller.signal.aborted) console.error("Error loading banana model:", err);
+    });
+    return () => {
+      controller.abort();
+      model?.dispose();
     };
-
-    loadModel();
   }, [url]);
 
   if (!geometry) {

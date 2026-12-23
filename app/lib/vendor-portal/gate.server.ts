@@ -1,0 +1,47 @@
+import { and, eq } from "drizzle-orm";
+import { requireStaff } from "~/lib/auth.server";
+import { authorize, type Actor } from "~/lib/authorization/authorize";
+import { db } from "~/lib/db";
+import { accounts, organizations } from "~/lib/db/schema";
+import { isUuid } from "~/lib/organizations/types";
+
+export type VendorActor = Extract<Actor, { kind: "vendor" }>;
+
+export function notFound(headers: Headers): never {
+  throw new Response("Not found", { status: 404, headers });
+}
+
+// Replace this identity step with active membership resolution before vendor login.
+async function simulationIdentity(request: Request) {
+  const { actor, headers } = await requireStaff(request);
+  headers.set("Cache-Control", "private, no-store");
+  if (!authorize(actor, "vendor.simulate").allowed) notFound(headers);
+  return { userId: actor.userId, headers };
+}
+
+export async function requireVendorPortal(
+  request: Request,
+  accountId: string | undefined,
+) {
+  const { userId, headers } = await simulationIdentity(request);
+  if (!accountId || !isUuid(accountId)) notFound(headers);
+  const [vendor] = await db
+    .select({ id: accounts.id, name: organizations.name })
+    .from(accounts)
+    .innerJoin(organizations, eq(accounts.organizationId, organizations.id))
+    .where(
+      and(
+        eq(accounts.id, accountId),
+        eq(accounts.type, "vendor"),
+        eq(accounts.isArchived, false),
+        eq(organizations.isArchived, false),
+      ),
+    );
+  if (!vendor) notFound(headers);
+  const actor: VendorActor = {
+    kind: "vendor",
+    vendorAccountId: vendor.id,
+    userId,
+  };
+  return { actor, vendor, headers };
+}

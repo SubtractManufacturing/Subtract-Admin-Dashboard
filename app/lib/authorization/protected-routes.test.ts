@@ -20,7 +20,8 @@ function protectedRouteFiles(dir: string): string[] {
   });
 }
 
-const HANDLER = /export\s+(async\s+)?function\s+(loader|action)\b|export\s+const\s+(loader|action)\b/;
+const HANDLER =
+  /export\s+(async\s+)?function\s+(loader|action)\b|export\s+const\s+(loader|action)\b/;
 const GATE = /\brequire(Staff|Auth)\(/;
 
 describe("protected routes", () => {
@@ -41,7 +42,24 @@ describe("protected routes", () => {
   );
 
   it("keeps test files out of the routes directory", () => {
-    const stray = readdirSync(ROUTES_DIR).filter((n) => /\.test\.tsx?$/.test(n));
+    const stray = readdirSync(ROUTES_DIR).filter((n) =>
+      /\.test\.tsx?$/.test(n),
+    );
     expect(stray).toEqual([]);
+  });
+});
+
+describe("vendor portal routes", () => {
+  const files = readdirSync(ROUTES_DIR).filter((name) =>
+    /^v[_.].*\.tsx?$/.test(name),
+  );
+  it("covers the list, detail and file routes", () =>
+    expect(files.length).toBeGreaterThanOrEqual(3));
+  it.each(files)("%s independently gates reads and has no action", (name) => {
+    const source = readFileSync(path.join(ROUTES_DIR, name), "utf8");
+    expect(source).toMatch(
+      /export async function loader\b[\s\S]*requireVendorPortal\(/,
+    );
+    expect(source).not.toMatch(/export (?:async )?(?:function|const) action\b/);
   });
 });

@@ -17,7 +17,19 @@ const staff = (role: "User" | "Admin" | "Dev"): Actor => ({
 
 /** External actors do not exist in the product yet; the fixture exercises the model early. */
 const external: Actor = { kind: "external", userId: "ext-1" };
+const vendor: Actor = {
+  kind: "vendor",
+  userId: "user-1",
+  vendorAccountId: "a",
+};
+const vendorJob = {
+  type: "vendor-job",
+  id: "job",
+  vendorAccountId: "a",
+} as const;
+const VENDOR_ONLY: Action[] = ["vendor.job.view", "vendor.file.download"];
 
+const BOARD: Action[] = ["board.view", "board.download"];
 const STAFF_WIDE: Action[] = [
   "app.access",
   "download.attachment",
@@ -43,7 +55,66 @@ const ADMIN_ONLY: Action[] = [
 
 describe("authorize", () => {
   it("covers every registered action in these tests", () => {
-    expect([...STAFF_WIDE, ...ADMIN_ONLY].sort()).toEqual([...ACTIONS].sort());
+    expect(
+      [
+        ...STAFF_WIDE,
+        ...ADMIN_ONLY,
+        ...VENDOR_ONLY,
+        ...BOARD,
+        "vendor.simulate",
+      ].sort(),
+    ).toEqual([...ACTIONS].sort());
+  });
+
+  it("only lets Dev staff simulate a vendor", () => {
+    expect(authorize(staff("Dev"), "vendor.simulate").allowed).toBe(true);
+    for (const actor of [staff("Admin"), staff("User"), vendor, external])
+      expect(authorize(actor, "vendor.simulate").allowed).toBe(false);
+  });
+
+  it.each(BOARD)("limits %s to open unassigned work and vendors", (action) => {
+    const post = {
+      type: "board-post",
+      open: true,
+      id: "j",
+      vendorAccountId: null,
+    } as const;
+    expect(authorize(vendor, action, post).allowed).toBe(true);
+    for (const actor of [staff("User"), staff("Admin"), staff("Dev"), external])
+      expect(authorize(actor, action, post).allowed).toBe(false);
+    for (const resource of [
+      undefined,
+      vendorJob,
+      { ...post, open: false },
+      { ...post, vendorAccountId: "a" },
+    ])
+      expect(authorize(vendor, action, resource).allowed).toBe(false);
+  });
+  it.each(VENDOR_ONLY)("requires an assigned vendor job for %s", (action) => {
+    expect(authorize(vendor, action, vendorJob)).toEqual({ allowed: true });
+    expect(authorize(vendor, action).allowed).toBe(false);
+    expect(authorize(vendor, action, { type: "part", id: "job" }).allowed).toBe(
+      false,
+    );
+    expect(
+      authorize(vendor, action, { ...vendorJob, vendorAccountId: "b" }).allowed,
+    ).toBe(false);
+    for (const actor of [
+      external,
+      staff("User"),
+      staff("Admin"),
+      staff("Dev"),
+    ]) {
+      expect(authorize(actor, action, vendorJob).allowed).toBe(false);
+      expect(authorize(actor, action).allowed).toBe(false);
+    }
+  });
+
+  it.each([...STAFF_WIDE, ...ADMIN_ONLY])("denies vendors %s", (action) => {
+    expect(authorize(vendor, action)).toEqual({
+      allowed: false,
+      reason: "not_staff",
+    });
   });
 
   it.each(["User", "Admin", "Dev"] as const)(
@@ -129,7 +200,10 @@ describe("authorize", () => {
 
   it("denies a resource of the wrong type for the action", () => {
     expect(
-      authorize(staff("Dev"), "download.attachment", { type: "quote", id: "1" }),
+      authorize(staff("Dev"), "download.attachment", {
+        type: "quote",
+        id: "1",
+      }),
     ).toEqual({ allowed: false, reason: "resource_mismatch" });
   });
 

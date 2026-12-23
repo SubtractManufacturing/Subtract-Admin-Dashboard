@@ -62,8 +62,12 @@ _Avoid_: Auto-merge (every group is approved by a person)
 An Organization with an Account of type `vendor`: a shop or supplier that fulfills production work. May be assigned to quotes and orders.
 _Avoid_: Supplier (unless referring to external procurement), shop (use only for production context)
 
+**Vendor job**:
+The shop-facing view of an open or assigned Order, including its parts, requirements, status, delivery date and shop pay. Available to Dev staff through the [vendor portal](docs/vendor-portal.md).
+_Avoid_: Using "job" for the Order itself outside the portal and the Job Board
+
 **Job Board**:
-The Discord channel where Vendors see Orders that still need a shop. "Job" is only used in this name; the work itself remains an Order.
+The Discord channel where Vendors see Orders that still need a shop. "Job" is only used here and for a Vendor job; the work itself remains an Order.
 _Avoid_: Jobs channel, shop board
 
 **Job board post**:
