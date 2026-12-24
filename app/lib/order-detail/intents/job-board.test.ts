@@ -140,13 +140,14 @@ describe("assignShop", () => {
     expect(wrongStatus.deps.orders.update).not.toHaveBeenCalled();
   });
 
-  it("assigns the vendor, starts production and updates the post", async () => {
+  it("assigns the vendor, awaits production and updates the post", async () => {
     const ctx = makeOrderCtx(waiting);
     const res = await run(ctx, "assignShop", { vendorId: testUuid(4) });
     expect(ctx.deps.orders.update).toHaveBeenCalledWith(
       12,
-      { vendorAccountId: testUuid(4), status: "In_Production" },
+      { vendorAccountId: testUuid(4), status: "Pending" },
       ctx.actor,
+      { reservationId: null },
     );
     expect(ctx.deps.jobBoard.updateClaim).toHaveBeenCalledWith({
       orderId: 12,
@@ -154,6 +155,17 @@ describe("assignShop", () => {
       webhookUrl: "https://discord.test/hook",
     });
     expect(locationOf(res)).toBe("/orders/26Z00012");
+  });
+
+  it("does not update Discord for a stale hold or a release", async () => {
+    const ctx = makeOrderCtx(waiting);
+    vi.mocked(ctx.deps.orders.update).mockResolvedValue(false);
+    const reservationId = testUuid(6);
+    const res = await run(ctx,"assignShop",{vendorId:testUuid(4),reservationId});
+    expect(res.status).toBe(400);
+    expect((await run(ctx,"releaseDibs",{reservationId})).status).toBe(200);
+    expect(ctx.deps.jobBoard.release).toHaveBeenCalledWith(12,reservationId,ctx.actor);
+    expect(ctx.deps.jobBoard.updateClaim).not.toHaveBeenCalled();
   });
 
   it("keeps the assignment but warns when the Discord edit fails", async () => {

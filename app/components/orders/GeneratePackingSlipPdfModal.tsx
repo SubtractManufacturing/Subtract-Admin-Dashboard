@@ -7,6 +7,7 @@ import {
 } from "./PackingSlipPdfTemplate";
 import type { OrderWithRelations } from "~/lib/orders";
 import type { Part, OrderLineItem } from "~/lib/db/schema";
+import { isPackingSlipLine } from "~/lib/packing-slip";
 
 interface GeneratePackingSlipPdfModalProps {
   isOpen: boolean;
@@ -62,8 +63,17 @@ export default function GeneratePackingSlipPdfModal({
     >
       <PackingSlipPdfTemplate
         order={order}
-        lineItems={lineItems}
-        parts={parts}
+        items={lineItems
+          .filter((item) => isPackingSlipLine(item.partId, item.name))
+          .map((item) => {
+            const part = parts.find((p) => p?.id === item.partId);
+            return {
+              id: item.id,
+              name: item.name || part?.partName || "Part",
+              quantity: item.quantity,
+              thumbnailUrl: part?.thumbnailUrl,
+            };
+          })}
         editable={true}
         presetId={presetId}
       />

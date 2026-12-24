@@ -114,6 +114,30 @@ describe("job board sender", () => {
     expect(mocks.createEvent).not.toHaveBeenCalled();
   });
 
+  it("records only the exact order attachments sent by the server", async () => {
+    const discord = new MemoryDiscordWebhookClient();
+    await sendJobBoardPost({
+      orderId: 1,
+      orderInput: {
+        ...orderInput,
+        attachments: ["public", "private"].map((attachmentId) => ({
+          attachmentId,
+          fileName: "same.pdf",
+          s3Key: attachmentId,
+        })),
+      },
+      webhookUrl: "https://discord.com/api/webhooks/1/token",
+      postText: "Board post",
+      selectedAttachmentIds: ["public"],
+      startAtMessageIndex: 0,
+      discord,
+      eventContext: {},
+    });
+    expect(
+      mocks.createEvent.mock.calls[0][0].metadata.publishedAttachmentIds,
+    ).toEqual(["public"]);
+  });
+
   it("retries from a later message without reposting earlier groups", async () => {
     const discord = new MemoryDiscordWebhookClient();
     const priorSentMessages = [

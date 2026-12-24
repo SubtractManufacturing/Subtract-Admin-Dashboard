@@ -8,8 +8,10 @@ export const DialogTitle = Primitive.Title;
 export const DialogDescription = Primitive.Description;
 export const DialogContent = React.forwardRef<
   React.ElementRef<typeof Primitive.Content>,
-  React.ComponentPropsWithoutRef<typeof Primitive.Content>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof Primitive.Content> & {
+    closeLabel?: string;
+  }
+>(({ className, children, closeLabel = "Close viewer", ...props }, ref) => (
   <Primitive.Portal>
     <Primitive.Overlay className="fixed inset-0 z-40 bg-black/60" />
     <Primitive.Content
@@ -26,7 +28,7 @@ export const DialogContent = React.forwardRef<
           className="absolute top-2 right-2"
           variant="ghost"
           size="icon"
-          aria-label="Close viewer"
+          aria-label={closeLabel}
         >
           <X size={22} />
         </Button>

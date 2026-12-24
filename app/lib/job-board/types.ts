@@ -62,6 +62,7 @@ export type JobBoardSentMessageRecord = {
 };
 
 export type PostedToJobBoardMetadata = {
+  publishedAttachmentIds?: string[];
   webhookId: string;
   postText: string;
   messages: JobBoardSentMessageRecord[];

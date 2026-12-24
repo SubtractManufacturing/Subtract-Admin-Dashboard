@@ -32,6 +32,7 @@ const EXPECTED_INTENTS = [
   "markJobBoardAsSent",
   "postJobBoard",
   "regenerateMesh",
+  "releaseDibs",
   "restoreLineItem",
   "restoreOrder",
   "shipOrder",
@@ -131,6 +132,16 @@ const runIn =
 
 describe("order documents", () => {
   const runDoc = runIn(documentIntents);
+
+  it("binds the generated PO to the assigned shop and rejects stale previews", async () => {
+    const vendorAccountId = testUuid(4);
+    const ctx = makeOrderCtx({ order: { vendorAccountId } });
+    const generate = (id: string) => runDoc(ctx, "generatePurchaseOrder", { htmlContent: "PO", vendorAccountId: id });
+    expect((await generate(testUuid(5))).status).toBe(409);
+    expect(ctx.deps.documents.generateDocumentPdf).not.toHaveBeenCalled();
+    expect((await generate(vendorAccountId)).status).toBe(200);
+    expect(ctx.deps.documents.generateDocumentPdf).toHaveBeenCalledWith(expect.objectContaining({ vendorAccountId }));
+  });
 
   it.each([
     ["generatePurchaseOrder", {}, "PO-26Z00012.pdf", "purchase_order"],

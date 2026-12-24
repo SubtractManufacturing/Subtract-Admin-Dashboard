@@ -1,5 +1,6 @@
 import { db } from "./db/index.js"
-import { actionItems, orders, quotes, orderLineItems, quoteLineItems } from "./db/schema.js"
+import { orders, quotes, orderLineItems, quoteLineItems } from "./db/schema.js"
+import { activeActionItems } from "./action-item-feed.server"
 import { eq, count, sum, gte, inArray, and, ne, sql, desc, type SQLWrapper } from 'drizzle-orm'
 
 export type DashboardStats = {
@@ -42,8 +43,7 @@ export async function getDashboardStats(rfqDays: number = 7): Promise<DashboardS
     // Team-wide active Action Items (separate from each user's unread badge).
     const actionItemsResult = await db
       .select({ count: count() })
-      .from(actionItems)
-      .where(and(eq(actionItems.status, 'active'), eq(actionItems.isArchived, false)))
+      .from(activeActionItems())
 
     // Get open PO revenue and count
     const openOrdersResult = await db

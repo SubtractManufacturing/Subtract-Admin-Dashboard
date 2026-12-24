@@ -13,15 +13,20 @@ import type { OrderDeps } from "../ports";
 type Ctx = OrderCtx<Pick<OrderDeps, "documents" | "email" | "checkoutAddresses">>;
 
 export const documentIntents: IntentTable<Ctx> = {
-  generatePurchaseOrder: (ctx, formData) =>
-    generateEntityDocument(ctx.deps.documents, {
+  generatePurchaseOrder: async (ctx, formData) => {
+    const vendorAccountId = ctx.order.vendorAccountId;
+    if ((formData.get("vendorAccountId") || null) !== vendorAccountId)
+      return json({ error: "Vendor changed. Reload the order before generating a PO." }, { status: 409 });
+    return generateEntityDocument(ctx.deps.documents, {
       entityType: "order",
       entityId: ctx.order.id,
       htmlContent: formData.get("htmlContent"),
       filename: `PO-${ctx.order.orderNumber}.pdf`,
       documentKind: "purchase_order",
+      vendorAccountId: vendorAccountId ?? undefined,
       actor: ctx.actor,
-    }),
+    });
+  },
 
   /** Invoice or, with `presetId=order_confirmation`, an order confirmation PDF. */
   generateInvoice: (ctx, formData) => {

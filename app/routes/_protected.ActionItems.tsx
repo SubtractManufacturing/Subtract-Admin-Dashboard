@@ -13,10 +13,11 @@ import {
 import SearchHeader from "~/components/SearchHeader";
 import { CustomerMatchReviewLink } from "~/components/action-items/CustomerMatchReviewLink";
 import { DeleteActionItemButton } from "~/components/action-items/DeleteActionItemButton";
-import type { ActionItem, UserRole } from "~/lib/db/schema";
+import { useReservationRefresh } from "~/hooks/useReservationRefresh";
+import type { UserRole } from "~/lib/db/schema";
 
 type ActionItemsLoaderData = {
-  items: Array<ActionItem & { isUnread: boolean }>;
+  items: Awaited<ReturnType<typeof getActionItemsForUser>>;
   role: UserRole;
 };
 
@@ -52,6 +53,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
 export default function ActionItems() {
   const { items, role } = useLoaderData<ActionItemsLoaderData>();
+  useReservationRefresh(true);
   const actionData = useActionData<{ error?: string }>();
   const elevated = role === "Admin" || role === "Dev";
   return (
@@ -89,6 +91,14 @@ export default function ActionItems() {
                   </div>
                   <Form method="post" className="flex flex-wrap items-center gap-3">
                     {item.isUnread && <button name="intent" value="read" className="text-sm text-blue-600">Mark read</button>}
+                    {item.type === "dibs_review" && item.entityId && (
+                      <Link
+                        className="text-sm font-semibold text-blue-700 hover:underline dark:text-blue-300"
+                        to={`/orders/${encodeURIComponent(item.entityId)}?reviewDibs=${item.id}`}
+                      >
+                        Review dibs
+                      </Link>
+                    )}
                     {item.type === "customer_match_review" && <CustomerMatchReviewLink metadata={item.metadata} canMerge={elevated} />}
                     {elevated && item.type === "customer_match_review" && (
                       <button name="intent" value="resolve" className="text-sm text-gray-600 hover:underline dark:text-gray-300">
@@ -96,7 +106,7 @@ export default function ActionItems() {
                       </button>
                     )}
                     {elevated && item.type === "rfq_import_failure" && <button name="intent" value="retry" className="text-sm text-blue-600">Retry now</button>}
-                    {elevated && item.type !== "customer_match_review" && <DeleteActionItemButton id={item.id} />}
+                    {elevated && item.type === "rfq_import_failure" && <DeleteActionItemButton id={item.id} />}
                     <input type="hidden" name="actionItemId" value={item.id} />
                   </Form>
                 </div>

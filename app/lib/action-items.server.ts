@@ -1,9 +1,10 @@
 import { and, count, desc, eq, sql } from "drizzle-orm";
 
 import { authorize } from "./authorization/authorize";
+import { activeActionItems } from "./action-item-feed.server";
 import { resolveSatisfiedCustomerMatchReviews } from "./customer-match-review.server";
 import { db } from "./db";
-import { actionItems, type UserRole } from "./db/schema";
+import { actionItems, jobReservations, type UserRole } from "./db/schema";
 import { retryRfqImport } from "./rfq-intake/retry.server";
 
 export class ActionItemCommandError extends Error {
@@ -33,36 +34,26 @@ function requireElevated(role: UserRole) {
 
 export async function getActionItemsForUser(userId: string) {
   await resolveSatisfiedCustomerMatchReviews();
+  const feed = activeActionItems();
   const items = await db
     .select()
-    .from(actionItems)
-    .where(
-      and(
-        eq(actionItems.status, "active"),
-        eq(actionItems.isArchived, false),
-      ),
-    )
-    .orderBy(desc(actionItems.createdAt));
-  return items.map((item) => ({
+    .from(feed)
+    .orderBy(desc(feed.createdAt));
+  return items.map(({ seenBy, ...item }) => ({
     ...item,
-    isUnread: !item.seenBy.includes(userId),
+    isUnread: !seenBy.includes(userId),
   }));
 }
 
 export async function getActionItemCounts(userId: string) {
   await resolveSatisfiedCustomerMatchReviews();
+  const feed = activeActionItems();
   const [row] = await db
     .select({
       totalActive: count(),
-      unreadActive: sql<number>`count(*) filter (where not (${userId} = any(${actionItems.seenBy})))::int`,
+      unreadActive: sql<number>`count(*) filter (where not (${userId} = any(${feed.seenBy})))::int`,
     })
-    .from(actionItems)
-    .where(
-      and(
-        eq(actionItems.status, "active"),
-        eq(actionItems.isArchived, false),
-      ),
-    );
+    .from(feed);
   return {
     totalActive: Number(row?.totalActive ?? 0),
     unreadActive: Number(row?.unreadActive ?? 0),
@@ -78,7 +69,16 @@ export async function markActionItemRead(id: string, actor: ActionItemActor) {
     })
     .where(and(eq(actionItems.id, id), eq(actionItems.isArchived, false)))
     .returning();
-  return updated ?? null;
+  if (updated) return updated;
+  const [reservation] = await db
+    .update(jobReservations)
+    .set({ seenBy: sql`array_append(${jobReservations.seenBy}, ${actor.userId})` })
+    .where(and(
+      eq(jobReservations.id, id),
+      sql`not (${actor.userId} = any(${jobReservations.seenBy}))`,
+    ))
+    .returning({ id: jobReservations.id });
+  return reservation ?? null;
 }
 
 export async function resolveActionItem(

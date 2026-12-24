@@ -4,7 +4,11 @@ import {
   type MetaFunction,
 } from "@remix-run/node";
 import { useLoaderData } from "@remix-run/react";
-import { Shell, titles } from "~/components/vendor-portal/shell";
+import {
+  Shell,
+  titles,
+  useReservationRefresh,
+} from "~/components/vendor-portal/shell";
 import { JobList } from "~/components/vendor-portal/JobList";
 import { requireVendorPortal, notFound } from "~/lib/vendor-portal/gate.server";
 import { loadJobs } from "~/lib/vendor-portal/jobs.server";
@@ -15,7 +19,7 @@ export {
 } from "~/components/vendor-portal/shell";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
-  const { actor, vendor, headers } = await requireVendorPortal(
+  const { actor, vendor, profile, headers } = await requireVendorPortal(
     request,
     params.accountId,
   );
@@ -23,7 +27,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (view !== "board" && view !== "current" && view !== "past")
     notFound(headers);
   return json(
-    { vendor, view, jobs: await loadJobs(actor, { view }) } as const,
+    { vendor, profile, view, jobs: await loadJobs(actor, { view }) } as const,
     { headers },
   );
 }
@@ -31,9 +35,10 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: (data ? titles[data.view] : "Unavailable") + " · Subtract" },
 ];
 export default function VendorJobs() {
-  const { vendor, view, jobs } = useLoaderData<typeof loader>();
+  const { vendor, profile, view, jobs } = useLoaderData<typeof loader>();
+  useReservationRefresh(view !== "past");
   return (
-    <Shell vendor={vendor} view={view}>
+    <Shell vendor={vendor} profile={profile} view={view}>
       <JobList
         key={vendor.id + view}
         jobs={jobs}

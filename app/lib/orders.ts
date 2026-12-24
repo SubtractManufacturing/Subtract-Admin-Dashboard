@@ -1,4 +1,5 @@
 import { saveLinks } from "./organizations/links.server";
+import { checkOrderReservation, ReservationConflict } from "./job-board/reservations.server";
 import { db } from "./db/index.js"
 import {
   orders,
@@ -242,7 +243,12 @@ export async function createOrder(orderData: OrderInput, eventContext?: OrderEve
   }
 }
 
-export async function updateOrder(id: number, orderData: Partial<OrderInput>, eventContext?: OrderEventContext): Promise<OrderWithRelations> {
+export async function updateOrder(
+  id: number,
+  orderData: Partial<OrderInput>,
+  eventContext?: OrderEventContext,
+  review?: { reservationId: string | null },
+): Promise<OrderWithRelations> {
   try {
     // Get the current order for comparison
     const currentOrder = await getOrder(id);
@@ -262,10 +268,12 @@ export async function updateOrder(id: number, orderData: Partial<OrderInput>, ev
       ...(vendorPay !== undefined && { vendorPay })
     };
 
-    await db.transaction(async tx => saveLinks(tx, "orders", id, orderData, legacy => tx
-      .update(orders)
-      .set({ ...updateData, ...legacy })
-      .where(eq(orders.id, id)).returning()))
+    await db.transaction(async tx => saveLinks(tx, "orders", id, orderData, async legacy => {
+      await checkOrderReservation(tx, id, orderData, review);
+      return tx.update(orders)
+        .set({ ...updateData, ...legacy })
+        .where(eq(orders.id, id)).returning();
+    }))
 
     // Track all changes
     const changes: Record<string, unknown> = {};
@@ -395,6 +403,7 @@ export async function updateOrder(id: number, orderData: Partial<OrderInput>, ev
 
     return result[0]
   } catch (error) {
+    if (error instanceof ReservationConflict) throw error;
     throw new Error(`Failed to update order: ${error}`)
   }
 }

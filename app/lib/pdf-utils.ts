@@ -82,7 +82,7 @@ export const commonPdfStyles = `
   }
 
   body {
-    font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+    font-family: Segoe UI, Tahoma, Geneva, Verdana, sans-serif;
     background-color: transparent;
     padding: 20px;
     color: #2c3e50;

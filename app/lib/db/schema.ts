@@ -573,6 +573,16 @@ export const orders = pgTable("orders", {
   vendorAccountIdx: index("orders_vendor_account_idx").on(table.vendorAccountId),
 }));
 
+// An exclusive hold is separate from assignment. The shop records production start.
+export const jobReservations = pgTable("job_reservations", {
+  orderId: integer("order_id").primaryKey().references(() => orders.id, { onDelete: "cascade" }),
+  id: uuid("id").defaultRandom().notNull(),
+  vendorAccountId: uuid("vendor_account_id").notNull().references(() => accounts.id),
+  userId: text("user_id").notNull().references(() => users.id),
+  seenBy: text("seen_by").array().notNull().default(sql`ARRAY[]::text[]`),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}).enableRLS();
+
 export const orderTrackingNumbers = pgTable(
   "order_tracking_numbers",
   {

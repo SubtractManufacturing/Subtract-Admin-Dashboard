@@ -87,6 +87,13 @@ export const jobBoardIntents: IntentTable<Ctx> = {
     return json({ intent: "markJobBoardAsSent", ok: true as const });
   },
 
+  async releaseDibs(ctx, formData) {
+    const id = String(formData.get("reservationId") ?? "");
+    if (!isUuid(id) || !await ctx.deps.jobBoard.release(ctx.order.id, id, ctx.actor))
+      return badRequest("This reservation changed. Refresh the order.");
+    return json({ success: true });
+  },
+
   async assignShop(ctx, formData) {
     const raw = formData.get("vendorId");
     if (!raw) return badRequest("Please select a vendor");
@@ -98,11 +105,16 @@ export const jobBoardIntents: IntentTable<Ctx> = {
     const vendorId = String(raw).trim();
     if (!isUuid(vendorId)) return badRequest("Invalid vendor ID");
 
-    await ctx.deps.orders.update(
+    const reservationId = formData.get("reservationId");
+    if (reservationId !== null && (typeof reservationId !== "string" || !isUuid(reservationId)))
+      return badRequest("Invalid reservation");
+    const assigned = await ctx.deps.orders.update(
       ctx.order.id,
-      { vendorAccountId: vendorId, status: "In_Production" },
+      { vendorAccountId: vendorId, status: "Pending" },
       ctx.actor,
+      { reservationId },
     );
+    if (assigned === false) return badRequest("The reservation or assignment changed. Refresh the order.");
 
     // A failed Discord edit must not undo the assignment; surface it as a warning.
     const { webhookUrl } = await ctx.deps.jobBoard.settings();

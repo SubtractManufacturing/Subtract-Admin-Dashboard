@@ -13,17 +13,21 @@ export function notFound(headers: Headers): never {
 
 // Replace this identity step with active membership resolution before vendor login.
 async function simulationIdentity(request: Request) {
-  const { actor, headers } = await requireStaff(request);
+  const { actor, headers, userDetails } = await requireStaff(request);
   headers.set("Cache-Control", "private, no-store");
   if (!authorize(actor, "vendor.simulate").allowed) notFound(headers);
-  return { userId: actor.userId, headers };
+  const profile = {
+    name: typeof userDetails.name === "string" ? userDetails.name.trim() : "",
+    email: userDetails.email,
+  };
+  return { userId: actor.userId, headers, profile };
 }
 
 export async function requireVendorPortal(
   request: Request,
   accountId: string | undefined,
 ) {
-  const { userId, headers } = await simulationIdentity(request);
+  const { userId, headers, profile } = await simulationIdentity(request);
   if (!accountId || !isUuid(accountId)) notFound(headers);
   const [vendor] = await db
     .select({ id: accounts.id, name: organizations.name })
@@ -43,5 +47,5 @@ export async function requireVendorPortal(
     vendorAccountId: vendor.id,
     userId,
   };
-  return { actor, vendor, headers };
+  return { actor, vendor, headers, profile };
 }

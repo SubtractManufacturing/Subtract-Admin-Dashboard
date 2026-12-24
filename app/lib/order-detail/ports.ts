@@ -25,7 +25,12 @@ import type { EventsPort, FilesPort } from "~/lib/route-actions/ports";
 export type { Actor, EventsPort, FilesPort };
 
 export type OrdersPort = {
-  update(id: number, updates: Partial<OrderInput>, actor: Actor): Promise<unknown>;
+  update(
+    id: number,
+    updates: Partial<OrderInput>,
+    actor: Actor,
+    review?: { reservationId: string | null },
+  ): Promise<unknown>;
   restore(id: number, actor: Actor): Promise<void>;
   duplicate(
     id: number,
@@ -158,6 +163,7 @@ export type TrackingPort = {
 };
 
 export type JobBoardPort = {
+  release(orderId: number, reservationId: string, actor: Actor): Promise<boolean>;
   settings(): Promise<{ webhookUrl: string | null }>;
   assertEligible(orderId: number): Promise<{ ok: true } | { ok: false; error: string }>;
   assertEligibleForPost(orderId: number): Promise<{ ok: true } | { ok: false; error: string }>;

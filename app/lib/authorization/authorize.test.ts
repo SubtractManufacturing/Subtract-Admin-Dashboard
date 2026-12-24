@@ -27,9 +27,14 @@ const vendorJob = {
   id: "job",
   vendorAccountId: "a",
 } as const;
-const VENDOR_ONLY: Action[] = ["vendor.job.view", "vendor.file.download"];
+const VENDOR_ONLY: Action[] = [
+  "vendor.job.view",
+  "vendor.job.advance",
+  "vendor.file.download",
+  "vendor.file.upload",
+];
 
-const BOARD: Action[] = ["board.view", "board.download"];
+const BOARD: Action[] = ["board.view", "board.download", "board.reserve"];
 const STAFF_WIDE: Action[] = [
   "app.access",
   "download.attachment",

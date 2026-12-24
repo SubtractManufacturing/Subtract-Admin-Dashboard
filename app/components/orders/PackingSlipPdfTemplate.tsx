@@ -1,7 +1,11 @@
-import { documentCustomer } from "~/lib/document-addresses";
+import {
+  documentCustomer,
+  shippingDestination,
+  type ShippingDestination,
+} from "~/lib/document-addresses";
 import { useEffect, useMemo } from "react";
 import type { OrderWithRelations } from "~/lib/orders";
-import type { Part, OrderLineItem } from "~/lib/db/schema";
+import type { OrderLineItem } from "~/lib/db/schema";
 import type { Customer } from "~/lib/organizations/types";
 import {
   formatDate,
@@ -10,22 +14,11 @@ import {
 } from "~/lib/pdf-utils";
 import {
   extractBillingAddress,
-  extractShippingAddress,
   isAddressComplete,
   isAddressMeaningfullyEmpty,
   type Address,
 } from "~/lib/address-utils";
 import { normalizePoNumber } from "~/lib/customer-po";
-
-/** Rows that represent shippable parts only (exclude services and non-part lines). */
-function filterPackingSlipLineItems(items: OrderLineItem[]): OrderLineItem[] {
-  return items.filter((item) => {
-    if (item.partId == null) return false;
-    const n = (item.name || "").trim().toLowerCase();
-    if (n === "additional services") return false;
-    return true;
-  });
-}
 
 function compactCustomerHeading(customer: Customer | null | undefined): string {
   if (!customer) return "Customer Name";
@@ -74,26 +67,32 @@ function getPackingSlipPresetFields(presetId: PackingSlipPdfPresetId) {
 }
 
 interface PackingSlipPdfTemplateProps {
-  order: OrderWithRelations;
-  lineItems?: OrderLineItem[];
-  parts?: (Part | null)[];
+  order: Pick<
+    OrderWithRelations,
+    "orderNumber" | "poNumber" | "customer" | "addressSnapshotAt" | "billingSnapshot" | "shippingSnapshot"
+  >;
+  items?: {
+    id?: OrderLineItem["id"];
+    name: string;
+    quantity: number;
+    thumbnailUrl?: string | null;
+  }[];
+  logoSrc?: string;
+  shipTo?: ShippingDestination | null;
   editable?: boolean;
   presetId?: PackingSlipPdfPresetId;
 }
 
 export function PackingSlipPdfTemplate({
   order,
-  lineItems = [],
-  parts = [],
+  items = [],
+  logoSrc = "/subtract-logo.png",
+  shipTo = shippingDestination(order, order.customer),
   editable = false,
   presetId = "default",
 }: PackingSlipPdfTemplateProps) {
   const documentDateDisplay = useMemo(() => formatDate(new Date()), []);
   const presetFields = getPackingSlipPresetFields(presetId);
-  const packingLineItems = useMemo(
-    () => filterPackingSlipLineItems(lineItems),
-    [lineItems],
-  );
   const customerPoNumber = normalizePoNumber(order.poNumber);
 
   useEffect(() => {
@@ -145,7 +144,7 @@ export function PackingSlipPdfTemplate({
         element.removeEventListener("blur", handlePlaceholderBlur);
       });
     };
-  }, [editable, presetId, packingLineItems.length]);
+  }, [editable, presetId, items.length]);
 
   const customer = order.customer && documentCustomer(order, order.customer);
   const showImageColumn = presetFields.showImageColumn;
@@ -245,7 +244,7 @@ export function PackingSlipPdfTemplate({
 
           .customer-details {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: ${customer || editable ? "1fr 1fr" : "1fr"};
             gap: 40px;
             padding: 20px 40px;
             background-color: white;
@@ -494,7 +493,7 @@ export function PackingSlipPdfTemplate({
             <div className="header-top">
               <div className="logo-section">
                 <img
-                  src="/subtract-logo.png"
+                  src={logoSrc}
                   alt="Subtract Manufacturing"
                   className="logo-img"
                 />
@@ -546,8 +545,8 @@ export function PackingSlipPdfTemplate({
             </div>
           </div>
 
-          <div className="customer-details">
-            <div className="detail-section">
+          {(customer || editable || shipTo) && <div className="customer-details">
+            {(customer || editable) && <div className="detail-section">
               <h3>Bill To:</h3>
               <p className="primary">
                 <span
@@ -661,7 +660,7 @@ export function PackingSlipPdfTemplate({
                   }
                   return null;
                 })()}
-            </div>
+            </div>}
 
             <div className="detail-section">
               <h3>Ship To:</h3>
@@ -671,7 +670,7 @@ export function PackingSlipPdfTemplate({
                   contentEditable={editable}
                   suppressContentEditableWarning
                 >
-                  {compactCustomerHeading(customer)}
+                  {shipTo?.recipient ?? compactCustomerHeading(customer)}
                 </span>
               </p>
               {customer?.email && (
@@ -718,14 +717,9 @@ export function PackingSlipPdfTemplate({
                   </span>
                 </p>
               )}
-              {customer &&
-                (() => {
-                  const shippingAddress = extractShippingAddress(customer);
-                  const hasShipping = order.addressSnapshotAt
-                    ? !isAddressMeaningfullyEmpty(shippingAddress)
-                    : isAddressComplete(shippingAddress);
-
-                  if (hasShipping) {
+              {(() => {
+                  const shippingAddress = shipTo?.address;
+                  if (shippingAddress) {
                     return (
                       <>
                         {shippingAddress.line1 && (
@@ -778,7 +772,7 @@ export function PackingSlipPdfTemplate({
                   return null;
                 })()}
             </div>
-          </div>
+          </div>}
 
           <div className="parts-section">
             <h2 className="section-title">Package contents</h2>
@@ -800,16 +794,14 @@ export function PackingSlipPdfTemplate({
                 </tr>
               </thead>
               <tbody>
-                {packingLineItems.map((item, index) => {
-                  const part = parts.find((p) => p?.id === item.partId);
-                  const displayName = item.name || part?.partName || "Part";
+                {items.map((item, index) => {
                   return (
                     <tr key={`packing-line-${item.id ?? index}`}>
                       {showImageColumn ? (
                         <td className="thumb-cell">
-                          {part?.thumbnailUrl ? (
+                          {item.thumbnailUrl ? (
                             <img
-                              src={part.thumbnailUrl}
+                              src={item.thumbnailUrl}
                               alt=""
                               crossOrigin="anonymous"
                             />
@@ -825,7 +817,7 @@ export function PackingSlipPdfTemplate({
                             contentEditable={editable}
                             suppressContentEditableWarning
                           >
-                            {displayName}
+                            {item.name}
                           </span>
                         </div>
                       </td>
@@ -841,7 +833,7 @@ export function PackingSlipPdfTemplate({
                             suppressContentEditableWarning
                             data-default-text="Part notes"
                           >
-                            Part notes
+                            {editable ? "Part notes" : null}
                           </span>
                         </div>
                       </td>

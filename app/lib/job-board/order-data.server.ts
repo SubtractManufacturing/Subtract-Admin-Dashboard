@@ -92,11 +92,13 @@ export async function loadJobBoardOrderInput(
     shopPay: order.vendorPay ?? null,
     generalNotes: order.notes ?? null,
     parts: partInputs,
-    attachments: orderAttachments.map((attachment) => ({
-      attachmentId: attachment.id,
-      fileName: attachment.fileName,
-      s3Key: attachment.s3Key,
-    })),
+    attachments: orderAttachments
+      .filter((attachment) => !attachment.s3Key.startsWith("vendor-uploads/"))
+      .map((attachment) => ({
+        attachmentId: attachment.id,
+        fileName: attachment.fileName,
+        s3Key: attachment.s3Key,
+      })),
   };
 }
 

@@ -65,6 +65,8 @@ export async function sendJobBoardPost(params: {
   });
 
   const sentMessages: JobBoardSentMessageRecord[] = [...priorSentMessages];
+  // The retry prefix comes from the client and cannot authorize a file release.
+  const publishedAttachmentIds: string[] = [];
 
   for (let index = startAtMessageIndex; index < planned.length; index += 1) {
     const message = planned[index];
@@ -92,6 +94,10 @@ export async function sendJobBoardPost(params: {
         group: message.group,
         fileNames: message.files.map((file) => file.fileName),
       });
+      if (message.group === "attachments") {
+        for (const file of message.files)
+          if (file.attachmentId) publishedAttachmentIds.push(file.attachmentId);
+      }
     } catch (error) {
       return {
         ok: false,
@@ -119,6 +125,7 @@ export async function sendJobBoardPost(params: {
     webhookId,
     postText,
     messages: sentMessages,
+    publishedAttachmentIds,
   };
 
   await updateOrder(

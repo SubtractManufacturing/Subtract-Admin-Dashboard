@@ -1,4 +1,5 @@
 import { loadTransactionAddresses } from "~/lib/transaction-addresses.server";
+import { orderReservation } from "~/lib/job-board/reservations.server";
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import OrderDetailPage from "~/components/orders/OrderDetailPage";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
@@ -18,7 +19,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const transactionAddresses = data.order.customerAccountId
     ? await loadTransactionAddresses("order", data.order.id)
     : null;
-  return withAuthHeaders(json({ ...data, transactionAddresses }), headers);
+  const reservation = data.order.status === "Waiting_For_Shop_Selection"
+    ? await orderReservation(data.order.id) : null;
+  return withAuthHeaders(json({ ...data, transactionAddresses, reservation }), headers);
 }
 
 export async function action(args: ActionFunctionArgs) {

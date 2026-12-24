@@ -74,6 +74,9 @@ _Avoid_: Jobs channel, shop board
 A Discord message announcing one Order on the Job Board. The files shops need are attached to that message.
 _Avoid_: Job (the Order itself), shop notification
 
+**Dibs**:
+An exclusive hold on an entire open Order for one Vendor pending staff approval. Staff release the hold or approve it to assign the Vendor and start production.
+
 **Claimed**:
 A Job board post whose Order has been assigned to a Vendor. The post is edited to name that Vendor.
 _Avoid_: Taken, awarded

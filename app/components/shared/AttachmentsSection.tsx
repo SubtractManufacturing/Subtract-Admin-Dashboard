@@ -29,6 +29,7 @@ type AttachmentItem = {
   fileSize?: number | null;
   createdAt?: string | Date;
   isProtected?: boolean;
+  vendorTags?: string[];
 };
 
 interface AttachmentsSectionProps {
@@ -266,11 +267,19 @@ export function AttachmentsSection({
                   role={viewable ? "button" : undefined}
                   tabIndex={viewable ? 0 : undefined}
                 >
-                  <div className="flex-1 pointer-events-none">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                  <div className="flex-1 min-w-0 pointer-events-none">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-medium break-words min-w-0 text-gray-900 dark:text-gray-100">
                         {attachment.fileName}
                       </p>
+                      {attachment.vendorTags?.map((tag) => (
+                        <span
+                          key={tag}
+                          className="text-xs font-medium bg-blue-50 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200 px-2 py-0.5 rounded-full"
+                        >
+                          {tag}
+                        </span>
+                      ))}
                       {viewable && (
                         <span className="text-xs bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 px-2 py-0.5 rounded-full">
                           {getFileType(

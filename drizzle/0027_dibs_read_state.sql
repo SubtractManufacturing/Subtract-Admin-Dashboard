@@ -1,0 +1,1 @@
+ALTER TABLE "job_reservations" ADD COLUMN "seen_by" text[] DEFAULT ARRAY[]::text[] NOT NULL;

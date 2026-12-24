@@ -38,7 +38,7 @@ import SendOrderConfirmationModal from "~/components/orders/SendOrderConfirmatio
 import JobBoardModal from "~/components/orders/JobBoardModal";
 import { jobBoardDiscordFileName } from "~/lib/job-board/file-names";
 import { JOB_BOARD_POST_REQUIRES_DELIVERY_DATE } from "~/lib/job-board/types";
-import type { JobBoardPartInput } from "~/lib/job-board/types";
+import type { JobBoardAttachmentInput, JobBoardPartInput } from "~/lib/job-board/types";
 import GeneratePurchaseOrderPdfModal from "~/components/orders/GeneratePurchaseOrderPdfModal";
 import GenerateInvoicePdfModal from "~/components/orders/GenerateInvoicePdfModal";
 import GeneratePackingSlipPdfModal from "~/components/orders/GeneratePackingSlipPdfModal";
@@ -81,6 +81,7 @@ import type { loader } from "~/routes/_protected.orders.$orderId";
 export default function OrderDetailPage() {
   const {
     transactionAddresses,
+    reservation,
     order,
     customer,
     vendor,
@@ -145,9 +146,13 @@ export default function OrderDetailPage() {
   const [jobBoardModalOpen, setJobBoardModalOpen] = useState(false);
   const [jobBoardDeliveryDateNotice, setJobBoardDeliveryDateNotice] =
     useState(false);
-  const [assignShopModalOpen, setAssignShopModalOpen] = useState(false);
+  // A stale Action Item must never open a later shop's reservation.
+  const reviewDibs = reservation && searchParams.get("reviewDibs") === reservation.id;
+  const [assignShopModalOpen, setAssignShopModalOpen] = useState(!!reviewDibs);
   const [manageVendorModalOpen, setManageVendorModalOpen] = useState(false);
-  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
+  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(
+    reviewDibs ? reservation.vendorId : null,
+  );
   const [editOrderModalOpen, setEditOrderModalOpen] = useState(false);
   const [trackingModalOpen, setTrackingModalOpen] = useState(false);
   const [trackingModalMode, setTrackingModalMode] = useState<
@@ -294,7 +299,7 @@ export default function OrderDetailPage() {
       if (data.success || data.lineItem) {
         revalidator.revalidate();
       } else if (data.error) {
-        alert(`Failed to update line item: ${data.error}`);
+        alert(data.error);
       }
     }
   }, [lineItemFetcher.state, lineItemFetcher.data, revalidator]);
@@ -575,7 +580,7 @@ export default function OrderDetailPage() {
   };
 
   const handleAssignShop = () => {
-    setSelectedVendorId(order.vendorAccountId);
+    setSelectedVendorId(reservation?.vendorId ?? order.vendorAccountId);
     setAssignShopModalOpen(true);
   };
 
@@ -587,6 +592,7 @@ export default function OrderDetailPage() {
 
     const formData = new FormData();
     formData.append("intent", "assignShop");
+    if (reservation) formData.append("reservationId", reservation.id);
     formData.append("vendorId", selectedVendorId);
     lineItemFetcher.submit(formData, { method: "post" });
     setAssignShopModalOpen(false);
@@ -1068,7 +1074,7 @@ export default function OrderDetailPage() {
                 variant="primary"
                 className="bg-blue-600 hover:bg-blue-700"
               >
-                Assign Shop
+                {reservation ? `Review dibs · ${reservation.name}` : "Assign Shop"}
               </Button>
             )}
             {order.status === "In_Production" && (
@@ -1880,8 +1886,8 @@ export default function OrderDetailPage() {
           orderNumber={order.orderNumber}
           orderInput={jobBoardOrderInput}
           partPreviews={jobBoardPartPreviews}
-          attachments={(order.attachments ?? []).map((attachment: Attachment) => ({
-            id: attachment.id,
+          attachments={jobBoardOrderInput.attachments.map((attachment: JobBoardAttachmentInput) => ({
+            id: attachment.attachmentId,
             fileName: attachment.fileName,
           }))}
           webhookConfigured={jobBoardWebhookConfigured}
@@ -1896,7 +1902,7 @@ export default function OrderDetailPage() {
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 shadow-xl">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
-                Assign Shop to Order
+                {reservation ? "Review dibs" : "Assign Shop to Order"}
               </h2>
               <button
                 onClick={() => setAssignShopModalOpen(false)}
@@ -1907,7 +1913,14 @@ export default function OrderDetailPage() {
             </div>
 
             <div className="space-y-4">
-              <div>
+              {reservation ? (
+                <p className="text-gray-900 dark:text-white">
+                  <strong>{reservation.name}</strong> reserved this job.
+                  {reservation.accountArchived || reservation.organizationArchived
+                    ? " This shop is archived. Release the hold to reopen the job."
+                    : " Approve to assign the whole order, or release to reopen the job."}
+                </p>
+              ) : <div>
                 <label
                   htmlFor="vendor-select"
                   className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
@@ -1929,7 +1942,7 @@ export default function OrderDetailPage() {
                     </option>
                   ))}
                 </select>
-              </div>
+              </div>}
 
               <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
                 <p className="text-sm text-blue-800 dark:text-blue-200">
@@ -1938,19 +1951,34 @@ export default function OrderDetailPage() {
                 </p>
               </div>
 
-              <div className="flex gap-3 justify-end mt-6">
+              <div className="flex flex-wrap gap-3 justify-end mt-6">
                 <Button
                   variant="secondary"
                   onClick={() => setAssignShopModalOpen(false)}
                 >
                   Cancel
                 </Button>
+                {reservation && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      lineItemFetcher.submit(
+                        { intent: "releaseDibs", reservationId: reservation.id },
+                        { method: "post" },
+                      );
+                      setAssignShopModalOpen(false);
+                    }}
+                  >
+                    Release dibs
+                  </Button>
+                )}
                 <Button
                   variant="primary"
+                  disabled={reservation?.accountArchived || reservation?.organizationArchived}
                   onClick={handleAssignShopSubmit}
                   className="bg-blue-600 hover:bg-blue-700"
                 >
-                  Assign Shop
+                  {reservation ? "Approve dibs" : "Assign Shop"}
                 </Button>
               </div>
             </div>

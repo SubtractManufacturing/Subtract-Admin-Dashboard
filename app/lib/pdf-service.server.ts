@@ -18,6 +18,7 @@ export interface GenerateDocumentPdfOptions {
   htmlContent: string;
   filename: string;
   documentKind: AttachmentDocumentKind;
+  vendorAccountId?: string;
   userId?: string;
   userEmail?: string;
 }
@@ -100,6 +101,9 @@ export async function generateDocumentPdf(
     metadata: {
       fileName: filename,
       attachmentId: attachment.id,
+      ...(documentKind === "purchase_order" && options.vendorAccountId
+        ? { vendorAccountId: options.vendorAccountId }
+        : {}),
       fileSize: pdfBuffer.length,
     },
     userId,

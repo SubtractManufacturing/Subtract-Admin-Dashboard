@@ -29,6 +29,7 @@ import {
 } from "~/lib/line-item-archive.server";
 import { createLineItem, updateLineItem } from "~/lib/lineItems";
 import { duplicateOrder, restoreOrder, updateOrder } from "~/lib/orders";
+import { releaseReservation, ReservationConflict } from "~/lib/job-board/reservations.server";
 import {
   addTrackingNumbers,
   deleteTrackingNumbers,
@@ -50,7 +51,14 @@ type NewOrderLine = Parameters<typeof createLineItem>[0];
 export function createOrderDeps(): OrderDeps {
   return {
     orders: {
-      update: (id, updates, actor) => updateOrder(id, updates, actor),
+      async update(id, updates, actor, review) {
+        try {
+          return await updateOrder(id, updates, actor, review);
+        } catch (error) {
+          if (review && error instanceof ReservationConflict) return false;
+          throw error;
+        }
+      },
       restore: restoreOrder,
       duplicate: duplicateOrder,
     },
@@ -129,6 +137,7 @@ export function createOrderDeps(): OrderDeps {
     },
 
     jobBoard: {
+      release: releaseReservation,
       async settings() {
         const { getJobBoardSettings } = await import("~/lib/job-board/webhook-setting.server");
         const settings = await getJobBoardSettings();

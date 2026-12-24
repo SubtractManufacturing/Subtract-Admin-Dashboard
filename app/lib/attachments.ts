@@ -1,7 +1,7 @@
 import { changeAccountFile } from "./organizations/files.server"
 import { db } from "./db/index.js"
-import { attachments, customerAttachments as legacyCustomerAttachments, vendorAttachments as legacyVendorAttachments, orderAttachments, quoteAttachments, organizationAttachments, partModels } from "./db/schema.js"
-import { eq, and, desc } from 'drizzle-orm'
+import { attachments, eventLogs, customerAttachments as legacyCustomerAttachments, vendorAttachments as legacyVendorAttachments, orderAttachments, quoteAttachments, organizationAttachments, partModels } from "./db/schema.js"
+import { eq, and, desc, sql } from 'drizzle-orm'
 import type { Attachment, NewAttachment } from "./db/schema.js"
 import { createEvent } from "./events.js"
 
@@ -204,17 +204,26 @@ export async function unlinkAttachmentFromOrder(orderId: number, attachmentId: s
   }
 }
 
-export async function getOrderAttachments(orderId: number): Promise<Attachment[]> {
+export async function getOrderAttachments(orderId: number): Promise<(Attachment & { vendorTags?: string[] })[]> {
   try {
     const result = await db
       .select({
         attachment: attachments,
+        vendorTags: sql<unknown>`${eventLogs.metadata}->'tags'`,
       })
       .from(orderAttachments)
       .innerJoin(attachments, eq(orderAttachments.attachmentId, attachments.id))
+      .leftJoin(eventLogs, and(
+        eq(eventLogs.entityType, "order"),
+        eq(eventLogs.entityId, String(orderId)),
+        eq(eventLogs.eventType, "vendor_document_uploaded"),
+        sql`${eventLogs.metadata}->>'attachmentId' = ${attachments.id}::text`,
+      ))
       .where(eq(orderAttachments.orderId, orderId))
 
-    return result.map(row => row.attachment)
+    return result.map(({ attachment, vendorTags }) => Array.isArray(vendorTags)
+      ? { ...attachment, vendorTags: vendorTags.filter((tag): tag is string => typeof tag === "string") }
+      : attachment)
   } catch (error) {
     console.error('Error fetching order attachments:', error)
     return []

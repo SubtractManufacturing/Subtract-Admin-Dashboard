@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { shippingDestination } from "~/lib/document-addresses";
 import type { OrderWithRelations } from "~/lib/orders";
 import type { Part, OrderLineItem } from "~/lib/db/schema";
 import {
@@ -685,11 +686,10 @@ export function PurchaseOrderPdfTemplate({
                 </p>
               )}
               {/* Shipping Address */}
-              {order.customer && (() => {
-                const shippingAddress = extractShippingAddress(order.customer);
-                const hasShippingAddress = isAddressComplete(shippingAddress);
+              {(() => {
+                const shippingAddress = shippingDestination(order, order.customer)?.address;
 
-                if (hasShippingAddress) {
+                if (shippingAddress) {
                   return (
                     <>
                       {shippingAddress.line1 && (
@@ -720,7 +720,7 @@ export function PurchaseOrderPdfTemplate({
                           contentEditable={editable}
                           suppressContentEditableWarning
                         >
-                          {shippingAddress.city}, {shippingAddress.state} {shippingAddress.postalCode}
+                          {[shippingAddress.city, shippingAddress.state].filter(Boolean).join(", ")} {shippingAddress.postalCode}
                         </span>
                       </p>
                       {shippingAddress.country && shippingAddress.country !== "US" && (

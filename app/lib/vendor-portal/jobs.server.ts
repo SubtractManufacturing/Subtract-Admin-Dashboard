@@ -2,15 +2,19 @@ import { toAppCalendarDateIsoString } from "~/lib/business-days";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { authorize } from "~/lib/authorization/authorize";
 import { db } from "~/lib/db";
+import { isPackingSlipLine } from "~/lib/packing-slip";
 import {
   orders,
+  jobReservations,
   orderLineItems as lines,
   parts,
   cadFileVersions as cad,
   partDrawings,
+  attachments,
 } from "~/lib/db/schema";
 import type { VendorActor } from "./gate.server";
 import type { VendorJob, VendorJobPart, View } from "./types";
+import { jobEvidence, type Transaction } from "./evidence.server";
 
 const current = {
   Pending: "Assigned",
@@ -24,7 +28,7 @@ const past = {
   Completed: "Completed",
   Cancelled: "Cancelled",
 };
-type Scope = { view: View } | { orderNumber: string };
+type Scope = { view: View } | { orderNumber: string; packingSlip?: boolean };
 
 function assignedStatuses(labels: typeof current | typeof past) {
   return inArray(
@@ -32,17 +36,28 @@ function assignedStatuses(labels: typeof current | typeof past) {
     Object.keys(labels) as (keyof typeof current | keyof typeof past)[],
   );
 }
+// A pending reservation appears under Current jobs but grants no write access.
+export function assignedCurrentOrders(actor: VendorActor) {
+  return and(
+    eq(orders.vendorAccountId, actor.vendorAccountId),
+    assignedStatuses(current),
+  );
+}
 export function visibleOrders(actor: VendorActor, scope: Scope) {
-  const board = and(
+  const unassigned = and(
     eq(orders.status, "Waiting_For_Shop_Selection"),
     isNull(orders.vendorAccountId),
     isNull(orders.vendorId),
   );
-  const assigned = eq(orders.vendorAccountId, actor.vendorAccountId);
+  const reservation = sql`select 1 from ${jobReservations} where ${jobReservations.orderId} = ${orders.id}`;
+  const heldByShop = sql`exists (${reservation} and ${jobReservations.vendorAccountId} = ${actor.vendorAccountId})`;
   const filters = {
-    board,
-    current: and(assigned, assignedStatuses(current)),
-    past: and(assigned, assignedStatuses(past)),
+    board: and(unassigned, sql`not exists (${reservation})`),
+    current: or(assignedCurrentOrders(actor), and(unassigned, heldByShop)),
+    past: and(
+      eq(orders.vendorAccountId, actor.vendorAccountId),
+      assignedStatuses(past),
+    ),
   };
   return "view" in scope
     ? filters[scope.view]
@@ -90,8 +105,9 @@ export const currentCad = and(
 export async function loadJobs(
   actor: VendorActor,
   scope: Scope,
+  client: typeof db | Transaction = db,
 ): Promise<VendorJob[]> {
-  const rows = await db
+  const rows = await client
     .select({
       ...jobAccessColumns,
       id: orders.id,
@@ -99,18 +115,22 @@ export async function loadJobs(
       vendorPay: orders.vendorPay,
       leadTime: orders.leadTime,
       dueDate: orders.deliveryDate,
+      reserved: sql<boolean>`${jobReservations.orderId} is not null`,
     })
     .from(orders)
+    .leftJoin(jobReservations, eq(jobReservations.orderId, orders.id))
     .where(visibleOrders(actor, scope))
     .orderBy(desc(orders.id));
   const jobs = new Map<number, VendorJob>();
   for (const row of rows) {
     if (row.status === "Archived" || !canAccess(actor, row)) continue;
-    const view = !row.vendorAccountId
-      ? "board"
-      : row.status in past
-        ? "past"
-        : "current";
+    const reserved = !row.vendorAccountId && row.reserved;
+    const view =
+      !row.vendorAccountId && !reserved
+        ? "board"
+        : row.status in past
+          ? "past"
+          : "current";
     jobs.set(row.id, {
       orderNumber: row.orderNumber,
       nda: row.nda,
@@ -118,13 +138,30 @@ export async function loadJobs(
       dueDate: row.dueDate ? toAppCalendarDateIsoString(row.dueDate) : null,
       leadTime: row.leadTime,
       view,
-      status: view === "board" ? "Open" : { ...current, ...past }[row.status],
+      reserved,
+      status: reserved
+        ? "Pending approval"
+        : view === "board"
+          ? "Open"
+          : { ...current, ...past }[row.status],
       quantity: 0,
       parts: [],
     });
   }
   if (!jobs.size) return [];
-  const items = await db
+  const activeIds = [...jobs]
+    .filter(([, job]) => job.view === "current" && !job.reserved)
+    .map(([id]) => id);
+  const evidence = await jobEvidence(activeIds, actor.vendorAccountId, client);
+  for (const [id, progress] of evidence) {
+    const job = jobs.get(id)!;
+    if ("orderNumber" in scope) job.evidence = progress.evidence;
+    if (job.status === "In inspection" && progress.packingSlipId) {
+      job.status = "Ready for shipping";
+      job.packingSlipId = progress.packingSlipId;
+    }
+  }
+  const items = await client
     .select({
       orderId: lines.orderId,
       lineName: lines.name,
@@ -156,26 +193,42 @@ export async function loadJobs(
     ...new Set(items.flatMap((item) => (item.partId ? [item.partId] : []))),
   ];
   const drawings = ids.length
-    ? await db
-        .select({ partId: partDrawings.partId, id: partDrawings.attachmentId })
+    ? await client
+        .select({
+          partId: partDrawings.partId,
+          id: partDrawings.attachmentId,
+          thumbnail: sql<boolean>`nullif(${attachments.thumbnailS3Key}, '') is not null`,
+        })
         .from(partDrawings)
+        .innerJoin(attachments, eq(attachments.id, partDrawings.attachmentId))
         .where(inArray(partDrawings.partId, ids))
         .orderBy(partDrawings.createdAt, partDrawings.attachmentId)
     : [];
-  const byPart = new Map<string, string[]>();
+  const byPart = new Map<string, VendorJobPart["files"]>();
   for (const drawing of drawings) {
     const list = byPart.get(drawing.partId) ?? [];
-    list.push(drawing.id);
+    list.push({
+      kind: "drawing",
+      id: "drawing-" + drawing.id,
+      thumbnailId: drawing.thumbnail
+        ? "drawing-thumbnail-" + drawing.id
+        : undefined,
+    });
     byPart.set(drawing.partId, list);
   }
   for (const item of items) {
     const job = jobs.get(item.orderId)!;
     const { partId, format, quantity, material, tolerance, finishing } = item;
+    if (
+      "orderNumber" in scope &&
+      scope.packingSlip &&
+      !isPackingSlipLine(partId, item.lineName)
+    )
+      continue;
     const files: VendorJobPart["files"] = [];
     // Dev preview only. Require explicit per-revision release before vendor access.
     if (partId && item.hasCad) files.push({ kind: "cad", id: "cad-" + partId });
-    for (const id of byPart.get(partId ?? "") ?? [])
-      files.push({ kind: "drawing", id: "drawing-" + id });
+    if (partId) files.push(...(byPart.get(partId) ?? []));
     job.quantity += quantity;
     job.parts.push({
       name: item.name?.trim() || item.lineName?.trim() || "Unnamed part",

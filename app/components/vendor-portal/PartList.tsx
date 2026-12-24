@@ -1,8 +1,11 @@
-import { summarizeSpecs } from "~/lib/vendor-portal/specs";
 import type { VendorJobPart } from "~/lib/vendor-portal/types";
 import { PartRow } from "./PartRow";
 
-export type Preview = (index: number, trigger: HTMLElement) => void;
+export type Preview = (
+  index: number,
+  trigger: HTMLElement,
+  drawingId?: string,
+) => void;
 
 export function PartList({
   parts,
@@ -15,7 +18,6 @@ export function PartList({
   base: string;
   preview: Preview;
 }) {
-  const { varying } = summarizeSpecs(parts);
   return (
     <div className="sku-list">
       {nda && (
@@ -25,7 +27,7 @@ export function PartList({
       )}
       <ol>
         {parts.map((part, index) => (
-          <PartRow key={index} {...{ part, index, base, preview, varying }} />
+          <PartRow key={index} {...{ part, index, base, preview }} />
         ))}
       </ol>
     </div>

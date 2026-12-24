@@ -1,8 +1,8 @@
 import { Link } from "@remix-run/react";
-import { Moon, Sun } from "lucide-react";
 import type { ReactNode } from "react";
-import { useTheme } from "~/contexts/ThemeContext";
 import type { View } from "~/lib/vendor-portal/types";
+import wordmark from "~/assets/images/subtract-wordmark-white.svg";
+import { AccountChip, type PortalAccount } from "./AccountChip";
 import styles from "./portal.css?url";
 
 export const links = () => [{ rel: "stylesheet", href: styles }];
@@ -15,6 +15,9 @@ export const titles = {
   current: "Current jobs",
   past: "Past jobs",
 };
+
+export { useReservationRefresh } from "~/hooks/useReservationRefresh";
+
 export function ErrorBoundary() {
   return (
     <main className="vp p-8">
@@ -27,32 +30,18 @@ export function ErrorBoundary() {
 }
 export function Shell({
   vendor,
+  profile,
   view,
   children,
-}: {
-  vendor: { id: string; name: string };
+}: PortalAccount & {
   view: View;
   children: ReactNode;
 }) {
-  const { theme, toggleTheme } = useTheme();
   return (
     <div className="vp">
-      <div className="preview-bar">
-        <div className="wrap flex items-center justify-between gap-3">
-          <span>
-            Viewing as <strong>{vendor.name}</strong> · Dev preview
-          </span>
-          <Link
-            className="underline font-semibold"
-            to={"/vendors/" + vendor.id}
-          >
-            Exit
-          </Link>
-        </div>
-      </div>
       <header>
         <div className="wrap mast">
-          <img src="/subtract-logo.png" width="62" alt="Subtract" />
+          <img src={wordmark} width="166" alt="Subtract" />
           <nav aria-label="Jobs">
             {Object.entries(titles).map(([key, label]) => (
               <Link
@@ -64,15 +53,7 @@ export function Shell({
               </Link>
             ))}
           </nav>
-          <button
-            className="theme"
-            aria-label={
-              "Switch to " + (theme === "light" ? "dark" : "light") + " mode"
-            }
-            onClick={toggleTheme}
-          >
-            {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
-          </button>
+          <AccountChip vendor={vendor} profile={profile} />
         </div>
       </header>
       <main className="wrap">{children}</main>

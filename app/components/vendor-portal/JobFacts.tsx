@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 import { summarizeSpecs } from "~/lib/vendor-portal/specs";
 import type { VendorJob } from "~/lib/vendor-portal/types";
 import { PartThumbnail } from "./PartThumbnail";
+import type { Preview } from "./PartList";
 
 function Delivery({ job }: { job: VendorJob }) {
   if (job.dueDate)
@@ -28,10 +29,12 @@ export function JobFacts({
   job,
   url,
   base,
+  preview,
 }: {
   job: VendorJob;
   url?: string;
   base: string;
+  preview: Preview;
 }) {
   const { finish, tolerance, materials } = summarizeSpecs(job.parts);
   const count = job.parts.length;
@@ -92,7 +95,14 @@ export function JobFacts({
       </dl>
       <div className="preview-set">
         {job.parts.slice(0, 4).map((part, index) => (
-          <PartThumbnail key={index} base={base} part={part} />
+          <PartThumbnail
+            key={index}
+            summary
+            base={base}
+            part={part}
+            index={index}
+            preview={preview}
+          />
         ))}
         {count === 1 && (
           <div className="single-part">
@@ -103,7 +113,6 @@ export function JobFacts({
       </div>
       <div className="order-spec">
         <div className="flex flex-wrap items-center gap-x-3">
-          {job.view !== "board" && <strong>{job.status}</strong>}
           {job.nda && <span>NDA</span>}
         </div>
         <p>{materials.join(", ")}</p>

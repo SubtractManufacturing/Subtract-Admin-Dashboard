@@ -74,6 +74,7 @@ export function fakeOrderDeps(): OrderDeps {
       willHaveAfterChanges: vi.fn(async () => true),
     },
     jobBoard: {
+      release: vi.fn(async () => true),
       settings: vi.fn(async () => ({ webhookUrl: "https://discord.test/hook" })),
       assertEligible: vi.fn(async () => ({ ok: true as const })),
       assertEligibleForPost: vi.fn(async () => ({ ok: true as const })),

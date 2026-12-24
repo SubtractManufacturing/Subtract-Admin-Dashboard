@@ -44,6 +44,7 @@ export default function GeneratePurchaseOrderPdfModal({
       apiEndpoint={`/orders/${order.orderNumber}`}
       autoDownload={autoDownload}
       intent="generatePurchaseOrder"
+      formFields={{ vendorAccountId: order.vendorAccountId ?? "" }}
       previewToolbar={
         <>
           <label

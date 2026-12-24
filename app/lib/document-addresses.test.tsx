@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { InvoicePdfTemplate } from "~/components/orders/InvoicePdfTemplate";
 import { PackingSlipPdfTemplate } from "~/components/orders/PackingSlipPdfTemplate";
+import { PurchaseOrderPdfTemplate } from "~/components/orders/PurchaseOrderPdfTemplate";
 import { QuotePdfTemplate } from "~/components/quotes/QuotePdfTemplate";
-import { documentCustomer } from "./document-addresses";
+import { documentCustomer, shippingDestination } from "./document-addresses";
 import { resolveOrderTokens } from "./email/resolve/order.server";
 import { resolveQuoteTokens } from "./email/resolve/quote.server";
 import type { Customer } from "./organizations/types";
@@ -48,6 +49,15 @@ describe("transaction address output", () => {
       expect(html).toContain("Project site");
       expect(html).not.toMatch(/New default|Later suite|New accounting office/);
     }
+  });
+
+  it("uses the same order destination for the vendor PO and packing slip", () => {
+    const html = renderToStaticMarkup(<PurchaseOrderPdfTemplate order={order} />);
+    expect(html).toContain("Project site");
+    expect(html).not.toMatch(/New default|Later suite|Original billing/);
+    expect(shippingDestination({ addressSnapshotAt: null }, customer)?.address.line1).toBe("New default");
+    expect(shippingDestination({ ...order, shippingSnapshot: null }, customer)).toBeNull();
+    expect(shippingDestination(order, null)?.address.line1).toBe("Project site");
   });
 
   it("resolves quote and order email tokens from the same snapshots", async () => {

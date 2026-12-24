@@ -21,6 +21,7 @@ export type DocumentGenerationDeps = {
     htmlContent: string;
     filename: string;
     documentKind: AttachmentDocumentKind;
+    vendorAccountId?: string;
     userId?: string;
     userEmail?: string;
   }): Promise<{ attachmentId: string }>;
@@ -37,6 +38,7 @@ export async function generateEntityDocument(
     htmlContent: FormDataEntryValue | null;
     filename: string;
     documentKind: AttachmentDocumentKind;
+    vendorAccountId?: string;
     actor: Actor;
   },
 ): Promise<Response> {
@@ -51,6 +53,7 @@ export async function generateEntityDocument(
       htmlContent: input.htmlContent,
       filename: input.filename,
       documentKind: input.documentKind,
+      ...(input.vendorAccountId && { vendorAccountId: input.vendorAccountId }),
       userId: input.actor.userId,
       userEmail: input.actor.userEmail,
     });

@@ -1,5 +1,5 @@
 import type { VendorJobPart } from "./types";
-const fields = ["material", "finishing", "tolerance"] as const;
+export const fields = ["material", "finishing", "tolerance"] as const;
 export const labels = {
   material: "Material",
   finishing: "Finish",

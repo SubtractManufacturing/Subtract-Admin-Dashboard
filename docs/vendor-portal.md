@@ -1,31 +1,66 @@
 # Vendor portal
 
-The portal is a read-only Dev preview of live Orders. In a normal development instance with the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. **Exit** returns to the vendor. No portal settings or separate sign-in are required.
+The portal is a Dev preview of live Orders. **Dibs, status changes and tracking updates write to real Orders.** Development schema updates run with `npm run dev`. With the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. No separate sign-in is required.
+
+Open the account chip in the header to see the Dev preview context. **My profile** shows the signed-in user's name and email. **Vendor record** shows only the selected shop's name, active status and account ID. **Exit preview** returns to the staff vendor page. **Log out** ends the signed-in session.
 
 ## Access
 
-Each page and file loader under `/v/:accountId` calls `requireVendorPortal`. It uses `requireStaff` for session refresh, staff status and the maintenance gate, then checks `vendor.simulate` and the active vendor account. The URL selects the shop. Nothing persists between requests. Queries restrict the Orders before applying the board and vendor policies to a vendor actor for that account. Other staff, invalid accounts and inaccessible jobs or files get 404. A future membership check can replace the identity step while retaining the account, traffic and resource checks.
+Each loader and action under `/v/:accountId` calls `requireVendorPortal`. It uses `requireStaff` for session refresh, staff status and the maintenance gate, then checks `vendor.simulate` and the active vendor account. The URL selects the shop. Queries restrict the Orders before applying the board and vendor policies to a vendor actor for that account. Other staff, invalid accounts and inaccessible jobs or files get 404.
+
+## Dibs and staff approval
+
+**Dibs** reserves the whole Order for the first shop and removes it from every shop's board. The reserving shop sees **Pending approval** in Current jobs and on the job page. It can still review the published parts and ZIP. Approval unlocks production updates and uploads. Other shops lose access to the job, files and ZIP. The reservation survives refresh and sign-out. It has no automatic expiry.
+
+Staff see each pending reservation in **Action Items** with the order number and shop name. **Mark read** clears only that employee's unread badge. **Review dibs** opens the decision on the internal Order page. **Release dibs** reopens the job. **Approve dibs** assigns the reserving shop and runs the existing Discord claim update for posted jobs. Either decision clears the Action Item for everyone. Assignment leaves the Order Pending until production starts. Reserving and releasing leave Discord unchanged. Staff can release an archived shop's hold.
 
 ## What appears
 
-- **Job board** shows Waiting for Shop Selection when both vendor references are empty, regardless of Discord posting.
-- **Current jobs** requires the selected vendor account. Pending and Waiting for Shop Selection appear as Assigned, alongside In Production and In Inspection.
+- **Job board** shows Waiting for Shop Selection when both vendor references are empty and no shop holds the job, regardless of Discord posting.
+- **Current jobs** includes the selected shop's pending Dibs and assigned orders. Assigned orders in Pending and Waiting for Shop Selection appear as Assigned, alongside In Production and In Inspection.
 - **Past jobs** uses the same account for Shipped, Delivered, Completed and Cancelled. Archived Orders never appear.
 - Each live Order line counts once, including duplicate parts and lines without a part. Quantity comes from the line. Active Parts supply names, material, finish and tolerance. The line name is the fallback.
+- Select a thumbnail on a job card or part row to open that part's model, specifications and available downloads. An image stands in for a missing model, and a cube opens a model that has no thumbnail.
 - Shop pay is `vendor_pay`. The delivery date is the customer deadline in the app calendar. Lead time in business days is the fallback. There is no closure date. Approximate dimensions use the converter's millimetre convention for GLB, glTF and STL only after loading the model.
-- Files must belong to a live part on the visible Order. The server returns thumbnail, mesh, current CAD (falling back to the original) and linked part drawing bytes. **No file has release approval yet.** Order attachments can contain commercial documents and are excluded, as are customer details, prices, private notes and instructions. Interest is disabled.
+- Each row repeats the material, finish and tolerance. Drawing thumbnails appear beside the model, with a document icon when the preview is unavailable. Select a drawing to open the PDF or image with the same specifications. Switch views within the dialog or download individual files there.
+
+## Assigned jobs
+
+Choose **View job** on a current or past job to open its status, documents, parts and ZIP. The job board keeps its inline parts list. Past jobs are read-only.
+
+On current jobs, take a photo or choose files in each required row. Files save immediately. The portal checks the file category, type and assignment. Staff review the contents.
+
+| Current stage | Required to advance |
+| --- | --- |
+| Assigned | A photo showing setup, first chips or the first part |
+| In production | A photo of all completed parts |
+| In inspection | A certificate of conformance, inspection report and final part photos. Generate the packing slip to continue. |
+| Ready for shipping | A carrier and tracking number for each package |
+
+Admin order attachments show vendor tags from the upload history, including for existing files. New stage photos use the order number, purpose and a short unique suffix in the filename. The upload event retains the original name.
+
+Ready for shipping is a vendor milestone recorded in the Order history. The internal Order stays In Inspection until shipment. The vendor packing slip uses the admin template with the recipient, shipping address, order number, shippable parts, available thumbnails and quantities. Billing details and pricing stay off the slip. The PO, packing slip and tracking form use the order's saved destination. Older orders without a snapshot use the customer's default shipping address. Mark shipped saves tracking and moves the job into Past jobs in one transaction. Delivery, completion and cancellation stay with staff.
+
+The Documents section shows the latest eligible purchase order generated for the assigned shop and the extra documents published with the job. Staff can generate the PO from the internal order page. Generation records the assigned vendor account and exact attachment together. Regenerate older POs that lack this recipient information. Customer POs, invoices, protected files and unrelated attachments stay private. The PO is separate from the job ZIP.
+
+**Upload documents** accepts up to 10 PDFs or images (JPG, PNG, WebP) on a current job. The limit is 10 MB per file and 25 MB per batch. Optionally choose several tags per file. Staff see the attachments on the order and the tags in its history. The submitting shop can view and download its files while the order remains assigned, including in Past jobs. Vendor uploads stay out of board posts and job ZIPs.
+
+## Download ZIP
+
+The ZIP contains a single job folder with a README and a versioned `job.json` manifest. File paths are relative to the job folder. Each live order line gets a numbered folder, even when names repeat. Each folder contains the available current CAD (original as fallback), drawings, mesh and thumbnail. Lines without files get a JSON record. The manifest preserves the original display names and quantities, specifications, delivery terms, shop pay, status and NDA flag.
+
+Extra order attachments require exact server-recorded attachment IDs from the latest successful board post and a current link to the order. Legacy filenames and client-reported retries cannot authorize files. Protected or classified order documents, private notes, customer details, internal prices and storage keys are excluded. The packet uses live part data. **No file has per-revision release approval yet.**
 
 ## Before inviting vendors
 
 Verify hosted grants and RLS with an ordinary user token. Close direct Data API access or revoke inappropriate grants and enforce RLS across exposed tables. Disable public signup. Build vendor invitations separate from staff provisioning, a landing page for sign-in and account recovery, immediate revocation, maintenance enforcement and an audit trail for access and downloads.
 
-Require explicit approval for every file revision, including names, title blocks, metadata and derived previews. Provide dedicated vendor instructions. Decide the vendor deadline, whether pay is an offer or an agreed amount, publishing rules, and access after reassignment, merge or archive. Define interest storage and withdrawal before enabling the button.
+Require explicit approval for every file revision, including names, title blocks, metadata and derived previews. Provide dedicated vendor instructions. Decide the vendor deadline, whether pay is an offer or an agreed amount, publishing rules, and access after reassignment, merge or archive.
 
-Proposed tables, all with RLS from creation. No migrations are included.
+Future tables should have RLS from creation, as the existing `job_reservations` table does.
 
 | Table | Proposed data |
 | --- | --- |
 | `vendor_memberships` | Supabase user and vendor account (unique pair), status, inviter, activation and revocation timestamps |
 | `vendor_jobs` | Order, vendor account, due date, instructions, publication time and approver |
 | `vendor_job_files` | Job, exact attachment or CAD revision, approved display name, releaser and release time |
-| `vendor_job_interests` | Posting and vendor account (unique pair), acting member, expression and withdrawal times |
