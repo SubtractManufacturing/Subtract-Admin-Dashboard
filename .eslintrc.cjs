@@ -89,7 +89,7 @@ module.exports = {
 
     // Test files — silence no-undef for Vitest globals (describe, it, expect, vi, etc.)
     {
-      files: ["**/*.test.ts", "**/*.spec.ts", "**/*.integration.test.ts"],
+      files: ["**/*.test.{ts,tsx}"],
       env: { node: true },
       globals: {
         describe: "readonly",
@@ -102,6 +102,13 @@ module.exports = {
         beforeEach: "readonly",
         afterEach: "readonly",
       },
+    },
+
+    // Playwright fixtures receive a `use` callback that is not a React hook
+    {
+      files: ["e2e/**/*.ts"],
+      env: { node: true },
+      rules: { "react-hooks/rules-of-hooks": "off" },
     },
   ],
 };

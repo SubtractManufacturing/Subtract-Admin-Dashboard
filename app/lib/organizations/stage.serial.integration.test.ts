@@ -1,6 +1,6 @@
 /**
  * The stage row and the startup step that records Shadow (ADR-0014).
- * Changes the one stage row, so it runs through vitest.serial.config.ts.
+ * Changes the one stage row, so it runs in the `serial` Vitest project.
  */
 import { execFile } from "node:child_process";
 import path from "node:path";
