@@ -14,7 +14,6 @@ export default defineConfig({
   test: {
     ...base.test,
     projects: undefined,
-    coverage: undefined,
     include: chosen ?? ["app/**/*.test.{ts,tsx}"],
     exclude: [
       ...configDefaults.exclude,
