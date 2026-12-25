@@ -158,7 +158,9 @@ describe("drawings", () => {
 
   it("deleteDrawing tolerates a missing attachment record", async () => {
     const ctx = makeQuoteCtx();
-    await runPart(ctx, "deleteDrawing", { drawingId: "d1", quotePartId: "qp-1" });
+    const res = await runPart(ctx, "deleteDrawing", { drawingId: "d1", quotePartId: "qp-1" });
+    expect(res.status).toBe(302);
+    expect(ctx.deps.parts.unlinkDrawing).toHaveBeenCalledWith("d1");
     expect(ctx.deps.files.delete).not.toHaveBeenCalled();
   });
 });

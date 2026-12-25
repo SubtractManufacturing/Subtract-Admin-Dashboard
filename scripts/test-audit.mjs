@@ -66,7 +66,12 @@ function ciEvidence() {
       if (Date.parse(createdAt) < cutoff) continue;
       let log;
       try {
-        log = capture("gh", ["run", "view", String(databaseId), "--log-failed"]);
+        // `gh run view --log-failed` can print nothing at all, so ask for each job.
+        const { jobs } = JSON.parse(capture("gh", ["run", "view", String(databaseId), "--json", "jobs"]));
+        log = jobs
+          .filter(({ conclusion }) => conclusion === "failure")
+          .map((job) => capture("gh", ["api", `repos/{owner}/{repo}/actions/jobs/${job.databaseId}/logs`]))
+          .join("\n");
       } catch {
         continue; // expired
       }

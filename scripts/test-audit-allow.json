@@ -1,1 +1,8 @@
-{}
+{
+  "app/lib/quote-detail/view.test.ts": {
+    "line items does not mutate its input": "Fails when the copy before sort() is removed, a break Stryker does not make."
+  },
+  "app/lib/quote-sort.test.ts": {
+    "sortQuotesForList does not mutate the input array": "Fails when the copy before sort() is removed, a break Stryker does not make."
+  }
+}

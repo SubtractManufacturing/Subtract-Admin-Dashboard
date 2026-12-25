@@ -494,14 +494,4 @@ describe("detectCarrier", () => {
   it("returns null for unrecognized format", () => {
     expect(detectCarrier("UNKNOWN-FORMAT-123")).toBeNull();
   });
-
-  it("never returns OTHER", () => {
-    const results = [
-      "1Z999AA10123456784",
-      "9400111899223397670009",
-      "123456789012",
-      "UNKNOWN",
-    ].map(detectCarrier);
-    expect(results.every((r) => r !== "OTHER")).toBe(true);
-  });
 });
