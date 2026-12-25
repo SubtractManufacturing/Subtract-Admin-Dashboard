@@ -5,6 +5,7 @@
  *   with `test.use({ role: "admin" })`, or `role: null` for a signed-out visitor.
  * - Every uncaught page error, console error, failed request and 5xx fails the
  *   test, unless the test expects it: `test.use({ allowedErrors: [/…/] })`.
+ *   One pattern only: Playwright reads a second one as fixture options.
  * - `sql` is a connection to the app's database, for seeding and asserting.
  * - `outbox` reads what the app sent to the mocked third parties.
  * - `unique("Acme")` gives a name no other test uses. Specs share one database
@@ -33,6 +34,14 @@ type Fixtures = {
   outbox: Outbox;
   unique: (label: string) => string;
 };
+
+/**
+ * Known bug: pages that print a time or date render it in the server's time
+ * zone (UTC), so React finds different text in the browser and throws the
+ * server's page away. `smoke.spec.ts` keeps a failing test for it; specs that
+ * open those pages allow it with `test.use({ allowedErrors: [HYDRATION_BUG] })`.
+ */
+export const HYDRATION_BUG = /Minified React error #(418|423|425)/;
 
 const outbox: Outbox = {
   all: (service, operation) =>
@@ -110,6 +119,11 @@ export const test = base.extend<Fixtures, { workerSql: postgres.Sql }>({
 export async function open(page: Page, path: string) {
   const response = await page.goto(path);
   await page.waitForLoadState("networkidle");
+  if (!response?.ok()) return response; // error pages are plain HTML
+  await page.waitForFunction(() => {
+    const element = document.querySelector("main, form") ?? document.body;
+    return Object.keys(element).some((key) => key.startsWith("__reactFiber"));
+  });
   return response;
 }
 

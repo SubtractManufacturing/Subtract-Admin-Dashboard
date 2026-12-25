@@ -12,6 +12,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import postgres from "postgres";
 
+import { SESSION_COOKIE, TEST_USERS, sessionCookieValue } from "../../app/test/mocks/users";
+import { emptyBuckets } from "./intake";
 import { seedBaseline } from "./seed";
 import {
   BASE_URL,
@@ -76,25 +78,37 @@ function stop(code: number) {
 
 const answers = (url: string) => fetch(url).then((response) => response.ok, () => false);
 
+/**
+ * The first visit to Settings creates the missing feature flags. Two first
+ * visits at once collide on the unique key and one gets a 500, so make it here.
+ */
+async function createFeatureFlags() {
+  const cookie = `${SESSION_COOKIE}=${sessionCookieValue(TEST_USERS.dev)}`;
+  const response = await fetch(`${BASE_URL}/settings`, { headers: { cookie }, redirect: "manual" });
+  if (response.status !== 200) throw new Error(`The first visit to /settings answered ${response.status}.`);
+}
+
 async function main() {
   for (const file of ["build/server/index.js", "build/worker.js"]) {
     if (!existsSync(path.join(ROOT, file))) throw new Error(`${file} is missing; run \`npm run build\` first.`);
   }
   mkdirSync(RUN_DIR, { recursive: true });
   writeFileSync(OUTBOX, "");
-  await recreateDatabase();
+  await Promise.all([recreateDatabase(), emptyBuckets()]);
   await seedBaseline();
 
   // The worker creates the pg-boss schema that the web server's producer needs.
   start("worker", ["build/worker.js"]);
   start("web", ["node_modules/@remix-run/serve/dist/cli.js", "build/server/index.js"]);
 
+  let flagsCreated: Promise<void> | undefined;
   http
     .createServer(async (_request, response) => {
       const ready = (await Promise.all([
         answers(`${BASE_URL}/health`),
         answers(`http://localhost:${WORKER_HEALTH_PORT}/health`),
       ])).every(Boolean);
+      if (ready) await (flagsCreated ??= createFeatureFlags());
       response.writeHead(ready ? 200 : 503).end();
     })
     .listen(READY_PORT);

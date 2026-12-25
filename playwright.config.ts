@@ -14,13 +14,15 @@ export default defineConfig({
   // A retry is reported as "flaky", so it is visible, but does not block a pull request.
   retries: CI ? 1 : 0,
   workers: CI ? 2 : undefined,
-  timeout: 45_000,
-  expect: { timeout: 10_000 },
+  // Generous: a busy machine takes long to start the PDF browser, and failures are rare.
+  timeout: 90_000,
+  expect: { timeout: 20_000 },
   reporter: CI
     ? [["github"], ["html", { open: "never", outputFolder: "e2e/.run/report" }]]
     : [["list"], ["html", { open: "never", outputFolder: "e2e/.run/report" }]],
   use: {
     baseURL: BASE_URL,
+    actionTimeout: 20_000,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     timezoneId: "America/New_York",

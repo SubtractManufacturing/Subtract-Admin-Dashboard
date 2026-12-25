@@ -30,6 +30,8 @@ export function appEnv(): NodeJS.ProcessEnv {
   return {
     ...Object.fromEntries(inherited.filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
     NODE_ENV: "production",
+    // The production containers run in UTC while the browser is in New York.
+    TZ: "UTC",
     PORT: String(WEB_PORT),
     WORKER_HEALTH_PORT: String(WORKER_HEALTH_PORT),
     PUBLIC_APP_URL: BASE_URL,
