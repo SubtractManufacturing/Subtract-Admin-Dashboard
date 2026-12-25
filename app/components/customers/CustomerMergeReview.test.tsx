@@ -33,6 +33,7 @@ const preview = (overrides: Partial<MergePreviewView> = {}): MergePreviewView =>
     parts: 1,
     vendorQuotes: 0,
     vendorOrders: 0,
+    vendorFeedback: 0,
     contacts: 2,
     addresses: 1,
     attachments: 4,

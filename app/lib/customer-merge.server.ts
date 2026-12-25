@@ -59,6 +59,7 @@ import {
   organizations,
   parts,
   quotes,
+  vendorJobFeedback,
   type AccountType,
 } from "./db/schema";
 import { normalizeEmail } from "./email-normalize";
@@ -422,6 +423,7 @@ export type MergeCounts = {
   parts: number;
   vendorQuotes: number;
   vendorOrders: number;
+  vendorFeedback: number;
   contacts: number;
   addresses: number;
   attachments: number;
@@ -589,6 +591,7 @@ async function countMovable(executor: Executor, survivor: OrgState, merged: OrgS
       (select count(*)::int from parts where customer_account_id = ${mergedCustomer}) as parts,
       (select count(*)::int from quotes where vendor_account_id = ${mergedVendor}) as vendor_quotes,
       (select count(*)::int from orders where vendor_account_id = ${mergedVendor}) as vendor_orders,
+      (select count(*)::int from vendor_job_feedback where vendor_account_id = ${mergedVendor}) as vendor_feedback,
       (select count(*)::int from organization_contacts m
         where m.organization_id = ${merged.id} and not m.is_archived
           and not exists (select 1 from organization_contacts s
@@ -617,6 +620,7 @@ async function countMovable(executor: Executor, survivor: OrgState, merged: OrgS
       parts: row.parts,
       vendorQuotes: row.vendor_quotes,
       vendorOrders: row.vendor_orders,
+      vendorFeedback: row.vendor_feedback,
       contacts: row.contacts,
       addresses: row.addresses,
       attachments: row.attachments,
@@ -675,7 +679,7 @@ async function moveAccount(
   now: Date,
 ) {
   const from = merged[type];
-  if (!from) return { quotes: [] as number[], orders: [] as number[], parts: [] as string[], notes: [] as string[], events: [] as string[], mode: "none" as const };
+  if (!from) return { quotes: [] as number[], orders: [] as number[], parts: [] as string[], feedback: [] as number[], notes: [] as string[], events: [] as string[], mode: "none" as const };
   const into = survivor[type];
 
   if (!into) {
@@ -684,7 +688,7 @@ async function moveAccount(
       .update(accounts)
       .set({ organizationId: survivor.id, updatedAt: now })
       .where(eq(accounts.id, from.id));
-    return { quotes: [], orders: [], parts: [], notes: [], events: [], mode: "move" as const };
+    return { quotes: [], orders: [], parts: [], feedback: [], notes: [], events: [], mode: "move" as const };
   }
 
   const movedQuotes =
@@ -699,6 +703,10 @@ async function moveAccount(
     type === "customer"
       ? await tx.update(parts).set({ customerAccountId: into.id }).where(eq(parts.customerAccountId, from.id)).returning({ id: parts.id })
       : [];
+  const movedFeedback = type === "vendor"
+    ? await tx.update(vendorJobFeedback).set({ vendorAccountId: into.id })
+        .where(eq(vendorJobFeedback.vendorAccountId, from.id)).returning({ id: vendorJobFeedback.id })
+    : [];
   const movedNotes = await tx
     .update(notes)
     .set({ entityId: into.id })
@@ -729,6 +737,7 @@ async function moveAccount(
     quotes: movedQuotes.map((row) => row.id),
     orders: movedOrders.map((row) => row.id),
     parts: movedParts.map((row) => row.id),
+    feedback: movedFeedback.map((row) => row.id),
     notes: movedNotes.map((row) => row.id),
     events: movedEvents.map((row) => row.id),
     mode: "fold" as const,
@@ -882,6 +891,7 @@ export async function mergeOrganizations(input: MergeInput, actor: MergeActor, t
       parts: customerMove.parts.length,
       vendorQuotes: vendorMove.quotes.length,
       vendorOrders: vendorMove.orders.length,
+      vendorFeedback: vendorMove.feedback.length,
       contacts: movedContactIds.length,
       addresses: movedAddresses.length,
       attachments: movedAttachments.length,
@@ -921,6 +931,7 @@ export async function mergeOrganizations(input: MergeInput, actor: MergeActor, t
             parts: customerMove.parts,
             vendorQuotes: vendorMove.quotes,
             vendorOrders: vendorMove.orders,
+            vendorFeedback: vendorMove.feedback,
             contacts: movedContactIds,
             addresses: movedAddresses.map((row) => row.id),
             communications: movedCommunications.map((row) => row.id),

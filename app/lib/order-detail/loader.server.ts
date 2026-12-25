@@ -32,6 +32,7 @@ import { getDownloadUrl } from "~/lib/s3.server";
 import { hasBlockingOrderContextSend } from "~/lib/sent-emails.server";
 import { isStripeConfigured } from "~/lib/stripe.server";
 import { getVendor, getVendors } from "~/lib/vendors";
+import { feedbackForOrder } from "~/lib/vendor-portal/feedback.server";
 import type { OrderLoaderDeps } from "./loader";
 
 export function createOrderLoaderDeps(): OrderLoaderDeps {
@@ -70,6 +71,7 @@ export function createOrderLoaderDeps(): OrderLoaderDeps {
           .where(eq(partDrawings.partId, partId)),
     },
     notes: getNotes,
+    shopFeedback: feedbackForOrder,
     events: getEventsForOrder,
     flags: {
       cadRevision: (role) => canUserUploadCadRevision(role),

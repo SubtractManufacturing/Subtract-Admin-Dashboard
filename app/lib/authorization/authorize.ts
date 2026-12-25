@@ -49,6 +49,7 @@ type ActionPolicy = {
 
 const POLICY = {
   "vendor.simulate": { roles: ["Dev"] },
+  "board.feedback": { roles: [], resourceType: "board-post" },
   "board.view": { roles: [], resourceType: "board-post" },
   "board.download": { roles: [], resourceType: "board-post" },
   "board.reserve": { roles: [], resourceType: "board-post" },

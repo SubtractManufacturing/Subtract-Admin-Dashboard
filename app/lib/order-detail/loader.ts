@@ -37,6 +37,7 @@ import {
   type StoredDrawingAttachment,
 } from "~/lib/route-actions/signed-drawings";
 import type { getVendor, getVendors } from "~/lib/vendors";
+import type { feedbackForOrder } from "~/lib/vendor-portal/feedback.server";
 import type { OrderAuth } from "./context";
 
 type Role = OrderAuth["userDetails"]["role"];
@@ -67,6 +68,7 @@ export type OrderLoaderDeps = {
     ): Promise<Array<{ attachment: StoredDrawingAttachment | null }>>;
   };
   notes: typeof getNotes;
+  shopFeedback: typeof feedbackForOrder;
   events: typeof getEventsForOrder;
   flags: {
     cadRevision(role: Role | undefined): Promise<boolean>;
@@ -114,12 +116,13 @@ export async function loadOrderDetail(
     throw new Response("Order not found", { status: 404 });
   }
 
-  const [customer, vendor, vendors, notes, lineItems] = await Promise.all([
+  const [customer, vendor, vendors, notes, lineItems, shopFeedback] = await Promise.all([
     order.customerAccountId ? deps.directory.customer(order.customerAccountId) : null,
     order.vendorAccountId ? deps.directory.vendor(order.vendorAccountId) : null,
     deps.directory.vendors(),
     deps.notes("order", order.id.toString()),
     deps.orders.lineItems(order.id),
+    deps.shopFeedback(order.id),
   ]);
 
   // Sign thumbnails and drawings for each line item's part.
@@ -222,6 +225,7 @@ export async function loadOrderDetail(
     vendor,
     vendors,
     notes,
+    shopFeedback,
     lineItems,
     parts,
     user,

@@ -12,6 +12,7 @@ import {
   partDrawings,
   attachments,
 } from "~/lib/db/schema";
+import { boardFeedback } from "./board-feedback.server";
 import type { VendorActor } from "./gate.server";
 import type { VendorJob, VendorJobPart, View } from "./types";
 import { jobEvidence, type Transaction } from "./evidence.server";
@@ -161,6 +162,11 @@ export async function loadJobs(
       job.packingSlipId = progress.packingSlipId;
     }
   }
+  const boardIds = [...jobs]
+    .filter(([, job]) => job.view === "board")
+    .map(([id]) => id);
+  const feedback = await boardFeedback(actor, boardIds, client);
+  for (const id of boardIds) jobs.get(id)!.feedback = feedback.get(id) ?? null;
   const items = await client
     .select({
       orderId: lines.orderId,

@@ -66,6 +66,9 @@ _Avoid_: Supplier (unless referring to external procurement), shop (use only for
 The shop-facing view of an open or assigned Order, including its parts, requirements, status, delivery date and shop pay. Available to Dev staff through the [vendor portal](docs/vendor-portal.md).
 _Avoid_: Using "job" for the Order itself outside the portal and the Job Board
 
+**Shop feedback**:
+A Vendor's response to an open Vendor job as a whole, saved with the terms shown. Marking a job **Not interested** hides it from that shop's open list until the shop puts it back.
+
 **Job Board**:
 The Discord channel where Vendors see Orders that still need a shop. "Job" is only used here and for a Vendor job; the work itself remains an Order.
 _Avoid_: Jobs channel, shop board

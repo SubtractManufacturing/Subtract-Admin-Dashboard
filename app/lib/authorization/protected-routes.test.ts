@@ -53,12 +53,24 @@ describe("vendor portal routes", () => {
   const files = readdirSync(ROUTES_DIR).filter((name) =>
     /^v[_.].*\.tsx?$/.test(name),
   );
-  it("covers the list, detail, file and packet routes", () =>
-    expect(files.length).toBeGreaterThanOrEqual(4));
+  const feedback = "v.$accountId.jobs.$orderNumber_.feedback.ts";
+  it("covers the list, detail, file, packet and feedback routes", () => {
+    expect(files.length).toBeGreaterThanOrEqual(5);
+    expect(files).toContain(feedback);
+  });
   it.each(files)(
-    "%s independently gates reads and only job detail accepts dibs",
+    "%s independently gates each handler and only job detail accepts dibs",
     (name) => {
       const source = readFileSync(path.join(ROUTES_DIR, name), "utf8");
+      if (name === feedback) {
+        expect(source).toMatch(
+          /export async function action\b[^]*?requireVendorPortal\([^]*?submitFeedback\(/,
+        );
+        expect(source).not.toMatch(
+          /export (?:async )?(?:function|const) loader\b/,
+        );
+        return;
+      }
       expect(source).toMatch(
         /export async function loader\b[\s\S]*requireVendorPortal\(/,
       );

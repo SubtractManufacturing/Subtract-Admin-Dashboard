@@ -1651,3 +1651,37 @@ export const switchAudit = pgTable("switch_audit", {
   after: jsonb("after").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }).enableRLS();
+
+export const vendorFeedbackReasonEnum = pgEnum("vendor_feedback_reason", [
+  "pay_too_low", "lead_time_too_short", "too_busy", "cannot_make", "drawing_or_file_problem", "other",
+]);
+export const vendorFeedbackSourceEnum = pgEnum("vendor_feedback_source", ["staff", "vendor"]);
+
+export const vendorJobFeedback = pgTable("vendor_job_feedback", {
+  id: serial("id").primaryKey(),
+  vendorAccountId: uuid("vendor_account_id").notNull(),
+  vendorAccountType: accountTypeEnum("vendor_account_type").default("vendor").notNull(),
+  orderId: integer("order_id").notNull().references(() => orders.id),
+  reasons: vendorFeedbackReasonEnum("reasons").array().notNull().default([]),
+  comment: text("comment"),
+  targetPay: numeric("target_pay", { precision: 10, scale: 2 }),
+  targetLeadTime: integer("target_lead_time"),
+  notInterested: boolean("not_interested").notNull(),
+  vendorPay: numeric("vendor_pay", { precision: 10, scale: 2 }),
+  deliveryDate: timestamp("delivery_date"),
+  leadTime: integer("lead_time"),
+  submittedBy: text("submitted_by").notNull(),
+  source: vendorFeedbackSourceEnum("source").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  vendorAccountFk: foreignKey({
+    name: "vendor_job_feedback_vendor_account_fk",
+    columns: [table.vendorAccountId, table.vendorAccountType],
+    foreignColumns: [accounts.id, accounts.type],
+  }),
+  vendorAccountTypeCheck: check("vendor_job_feedback_vendor_account_type_check", sql`${table.vendorAccountType} = 'vendor'`),
+  payCheck: check("vendor_job_feedback_target_pay_check", sql`${table.targetPay} > 0`),
+  daysCheck: check("vendor_job_feedback_target_lead_time_check", sql`${table.targetLeadTime} > 0`),
+  historyIdx: index("vendor_job_feedback_history_idx").on(table.vendorAccountId, table.orderId, table.id),
+  orderIdx: index("vendor_job_feedback_order_idx").on(table.orderId),
+})).enableRLS();

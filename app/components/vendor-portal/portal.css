@@ -1228,3 +1228,132 @@
     padding-inline: 10px;
   }
 }
+
+/* Board feedback */
+.vp .feedback-line {
+  padding-inline: 24px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.vp .feedback-line p {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-bottom: 10px;
+}
+.vp .feedback-line strong {
+  color: var(--ink);
+}
+.vp .feedback-status {
+  scroll-margin-top: 60px;
+  border-radius: 8px;
+  padding: 8px 16px;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+}
+.vp.feedback-dialog {
+  background: var(--paper);
+  width: min(540px, 94vw);
+  max-height: 94dvh;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 22px 24px;
+  border-radius: 14px;
+}
+.vp.feedback-dialog h2 {
+  margin-right: 32px;
+  font-size: 22px;
+  font-weight: 680;
+}
+.vp.feedback-dialog > p,
+.vp.feedback-dialog small,
+.vp.feedback-dialog legend span {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+}
+.vp.feedback-dialog legend span {
+  display: inline;
+}
+.vp.feedback-dialog form {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+.vp.feedback-dialog legend {
+  font-weight: 650;
+}
+.vp.feedback-dialog label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  cursor: pointer;
+}
+.vp.feedback-dialog input:is([type=checkbox], [type=radio]) {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--action);
+}
+.vp.feedback-dialog textarea,
+.vp.feedback-dialog .feedback-targets input {
+  width: 100%;
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: block;
+}
+.vp .feedback-reasons,
+.vp .feedback-targets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 14px;
+}
+.vp .feedback-reasons label {
+  align-items: baseline;
+}
+.vp .feedback-reasons input {
+  transform: translateY(3px);
+}
+.vp.feedback-dialog [role=alert] {
+  color: var(--amber);
+  font-weight: 600;
+  font-size: 15px;
+}
+.vp.feedback-dialog button[type=submit] {
+  justify-self: end;
+  min-width: 104px;
+}
+@media (max-width: 760px) {
+  .vp .feedback-line {
+    padding-inline: 14px;
+    font-size: 14px;
+  }
+  .vp .feedback-line p {
+    -webkit-line-clamp: 3;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+}
+@media (max-width: 540px) {
+  .vp.feedback-dialog {
+    padding: 16px;
+  }
+  .vp.feedback-dialog form {
+    gap: 9px;
+    margin-top: 12px;
+  }
+  .vp.feedback-dialog h2 {
+    font-size: 20px;
+  }
+  .vp .feedback-reasons, .vp .feedback-targets {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vp.feedback-dialog button[type=submit] {
+    width: 100%;
+  }
+}

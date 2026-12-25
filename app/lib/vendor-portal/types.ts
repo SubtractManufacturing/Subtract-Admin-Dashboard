@@ -38,4 +38,5 @@ export type VendorJob = {
   nda: boolean;
   quantity: number;
   parts: VendorJobPart[];
+  feedback?: import("./feedback").BoardFeedback | null;
 };

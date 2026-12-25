@@ -96,6 +96,7 @@ export type MergePreviewView = {
     parts: number;
     vendorQuotes: number;
     vendorOrders: number;
+    vendorFeedback: number;
     contacts: number;
     addresses: number;
     attachments: number;

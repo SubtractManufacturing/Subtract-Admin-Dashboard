@@ -1,6 +1,6 @@
 # Vendor portal
 
-The portal is a Dev preview of live Orders. **Dibs, status changes and tracking updates write to real Orders.** Development schema updates run with `npm run dev`. With the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. No separate sign-in is required.
+The portal is a Dev preview of live Orders. Shops can leave feedback on open jobs. **Dibs, status changes and tracking updates write to real Orders.** Development schema updates run with `npm run dev`. With the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. No separate sign-in is required.
 
 Open the account chip in the header to see the Dev preview context. **My profile** shows the signed-in user's name and email. **Vendor record** shows only the selected shop's name, active status and account ID. **Exit preview** returns to the staff vendor page. **Log out** ends the signed-in session.
 
@@ -50,6 +50,14 @@ The Documents section shows the latest eligible purchase order generated for the
 The ZIP contains a single job folder with a README and a versioned `job.json` manifest. File paths are relative to the job folder. Each live order line gets a numbered folder, even when names repeat. Each folder contains the available current CAD (original as fallback), drawings, mesh and thumbnail. Lines without files get a JSON record. The manifest preserves the original display names and quantities, specifications, delivery terms, shop pay, status and NDA flag.
 
 Extra order attachments require exact server-recorded attachment IDs from the latest successful board post and a current link to the order. Legacy filenames and client-reported retries cannot authorize files. Protected or classified order documents, private notes, customer details, internal prices and storage keys are excluded. The packet uses live part data. **No file has per-revision release approval yet.**
+
+## Shop feedback
+
+On the board or job page, choose **Give feedback**. Feedback is always about the whole job, not single parts. A shop can suggest pay or a lead time in business days. Neither is a bid. **Not interested** removes the whole job from that shop's open list until the shop puts it back. Changing pay or dates does not restore it. A job held by Dibs takes no feedback.
+
+Each submission adds a row with the current pay, delivery date and lead time. The highest id for the shop and Order sets visibility. The board shows only that shop's last message. Staff see the history on the Order and the latest 50 entries on the Vendor. Dev preview entries have source `staff` so pricing can exclude them.
+
+The `vendor_job_feedback` table has RLS in the schema. Apply its migration before running the updated loaders or merging Vendors.
 
 ## Before inviting vendors
 

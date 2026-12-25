@@ -34,7 +34,12 @@ const VENDOR_ONLY: Action[] = [
   "vendor.file.upload",
 ];
 
-const BOARD: Action[] = ["board.view", "board.download", "board.reserve"];
+const BOARD: Action[] = [
+  "board.view",
+  "board.download",
+  "board.reserve",
+  "board.feedback",
+];
 const STAFF_WIDE: Action[] = [
   "app.access",
   "download.attachment",

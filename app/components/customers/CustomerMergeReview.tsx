@@ -109,6 +109,7 @@ export function CustomerMergeReview({
     ...(counts.vendorQuotes + counts.vendorOrders > 0
       ? [plural(counts.vendorQuotes, "vendor Quote"), plural(counts.vendorOrders, "vendor Order")]
       : []),
+    ...(counts.vendorFeedback ? [plural(counts.vendorFeedback, "feedback entry", "feedback entries")] : []),
     plural(counts.attachments, "Attachment") +
       (preview.attachmentsAlreadyLinked > 0
         ? ` (${preview.attachmentsAlreadyLinked} already linked to both)`

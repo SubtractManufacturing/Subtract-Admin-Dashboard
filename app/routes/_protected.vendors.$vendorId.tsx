@@ -1,3 +1,5 @@
+import { ShopFeedback } from "~/components/shared/ShopFeedback";
+import { feedbackForVendor } from "~/lib/vendor-portal/feedback.server";
 import { CustomersIcon } from "~/components/organizations/AccountIcons";
 import { isUnlocked } from "~/lib/organizations/gate.server";
 import { json, LoaderFunctionArgs, ActionFunctionArgs, redirect, unstable_parseMultipartFormData, unstable_createMemoryUploadHandler } from "@remix-run/node";
@@ -86,7 +88,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   const unlocked = await isUnlocked();
   const canMerge = unlocked && authorize(actor, "organization.merge").allowed;
-  const [orders, stats, notes, events, contacts, addresses, siblings, duplicateContacts] = await Promise.all([
+  const [orders, stats, notes, events, contacts, addresses, siblings, duplicateContacts, shopFeedback] = await Promise.all([
     getVendorOrders(vendor.id),
     getVendorStats(vendor.id),
     getNotes("vendor", vendor.id),
@@ -95,6 +97,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     listOrganizationAddresses(vendor.organizationId),
     siblingAccounts(vendor.organizationId),
     canMerge ? findDuplicateContacts(vendor.organizationId) : Promise.resolve([]),
+    feedbackForVendor(vendor.id),
   ]);
   const customerAccount = siblings.find((account) => account.type === "customer" && !account.isArchived) ?? null;
 
@@ -111,6 +114,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       addresses,
       customerAccountId: customerAccount?.id ?? null,
       duplicateContacts,
+      shopFeedback,
       canSimulate: !vendor.isArchived && authorize(actor, "vendor.simulate").allowed,
       canMerge, unlocked,
     }),
@@ -381,7 +385,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 }
 
 export default function VendorDetails() {
-  const { vendor, orders, stats, notes, user, userDetails, events, contacts, addresses, customerAccountId, duplicateContacts, canMerge, canSimulate, unlocked } = useLoaderData<typeof loader>();
+  const { vendor, orders, stats, notes, user, userDetails, events, contacts, addresses, customerAccountId, duplicateContacts, shopFeedback, canMerge, canSimulate, unlocked } = useLoaderData<typeof loader>();
   const rowLink = useRowLink();
   const [isEditingCompanyInfo, setIsEditingCompanyInfo] = useState(false);
   const [isEditingContactInfo, setIsEditingContactInfo] = useState(false);
@@ -978,6 +982,8 @@ export default function VendorDetails() {
               accountLabel="Vendor"
             />
           </div>)}
+
+          <ShopFeedback entries={shopFeedback} page="vendor" />
 
           {/* Order History */}
           <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700">

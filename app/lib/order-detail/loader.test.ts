@@ -51,6 +51,7 @@ function fakeDeps(order: ReturnType<typeof makeOrder> | null = makeOrder()) {
       drawingRecords: vi.fn(async (): Promise<Array<ReturnType<typeof drawing>>> => []),
     },
     notes: vi.fn(async () => []),
+    shopFeedback: vi.fn(async () => [{ id: 42 }]),
     events: vi.fn(async () => []),
     flags: {
       cadRevision: vi.fn(async () => false),
@@ -117,6 +118,11 @@ describe("isJobBoardEligible", () => {
 });
 
 describe("loadOrderDetail", () => {
+  it("includes shop feedback even before a vendor is assigned", async () => {
+    const deps = fakeDeps(makeOrder({ vendorAccountId: null }));
+    expect((await load(deps)).shopFeedback).toEqual([{ id: 42 }]);
+    expect(deps.shopFeedback).toHaveBeenCalledWith(12);
+  });
   it("rejects a missing number with 400 and an unknown order with 404", async () => {
     expect(await thrownStatus(load(fakeDeps(), ""))).toBe(400);
     expect(await thrownStatus(load(fakeDeps(null)))).toBe(404);

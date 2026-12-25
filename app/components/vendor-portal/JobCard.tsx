@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useFetcher } from "@remix-run/react";
 import { ArrowRight, ChevronDown, Clock3, Download } from "lucide-react";
 import { Button } from "~/components/ui/button";
@@ -9,6 +9,8 @@ import {
   CollapsibleTrigger,
 } from "~/components/ui/collapsible";
 import type { JobDetails, VendorJob } from "~/lib/vendor-portal/types";
+import { feedbackDate, feedbackSummary } from "~/lib/vendor-portal/feedback";
+import { FeedbackDialog, PutBack } from "./FeedbackDialog";
 import { JobWorkspace, JobStatus } from "./JobWorkspace";
 import { JobFacts } from "./JobFacts";
 import { PartList, type Preview } from "./PartList";
@@ -19,11 +21,13 @@ export function JobCard({
   accountId,
   detail = false,
   details,
+  onMove,
 }: {
   job: VendorJob;
   accountId: string;
   detail?: boolean;
   details?: JobDetails | null;
+  onMove?: (hidden: boolean) => void;
 }) {
   const [selection, select] = useState<{
     index: number;
@@ -35,6 +39,8 @@ export function JobCard({
   const [open, setOpen] = useState(detail);
   const url =
     "/v/" + accountId + "/jobs/" + encodeURIComponent(job.orderNumber);
+  const last = job.feedback?.last;
+  const status = useRef<HTMLDivElement>(null);
   const base = url + "/files/";
   const summary = job.view !== "board" && !detail;
   return (
@@ -72,6 +78,32 @@ export function JobCard({
             )}
           </div>
         )}
+        {job.view === "board" && (
+          <div
+            className="feedback-line"
+            ref={status}
+            tabIndex={-1}
+            role="status"
+          >
+            {last && (
+              <p>
+                Your feedback: {feedbackSummary(last) || last.comment} ·{" "}
+                {feedbackDate(last.createdAt)}
+              </p>
+            )}
+            {job.feedback?.notInterested && (
+              <div>
+                <strong>Not interested</strong>
+                <PutBack
+                  url={url}
+                  onSaved={() =>
+                    onMove ? onMove(false) : status.current?.focus()
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
         {!summary && (
           <div className="order-tools">
             {detail || !job.parts.length ? (
@@ -92,6 +124,9 @@ export function JobCard({
               </CollapsibleTrigger>
             )}
             <div className="job-actions">
+              {job.view === "board" && (
+                <FeedbackDialog job={job} url={url} onMove={onMove} />
+              )}
               <Button asChild variant="outline" size="sm">
                 <a
                   download

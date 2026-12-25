@@ -76,6 +76,7 @@ import {
   type NormalizedDrawing,
   type NormalizedPart,
 } from "~/components/shared/line-items/types";
+import { ShopFeedback } from "~/components/shared/ShopFeedback";
 import type { loader } from "~/routes/_protected.orders.$orderId";
 
 export default function OrderDetailPage() {
@@ -87,6 +88,7 @@ export default function OrderDetailPage() {
     vendor,
     vendors,
     notes,
+    shopFeedback,
     lineItems,
     parts,
     user,
@@ -1525,6 +1527,8 @@ export default function OrderDetailPage() {
               />
             </div>
           </div>
+
+          <ShopFeedback entries={shopFeedback} page="order" />
 
           {/* Vendor Information */}
           {vendor && (

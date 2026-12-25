@@ -40,6 +40,7 @@ import {
   parts,
   quotes,
   users,
+  vendorJobFeedback,
 } from "./db/schema";
 import {
   addAddress,
@@ -147,6 +148,7 @@ const foldedContacts: string[] = [];
 afterAll(async () => {
   if (itemIds.length) await db.delete(actionItems).where(inArray(actionItems.id, itemIds));
   if (quoteIds.length) await db.delete(quotes).where(inArray(quotes.id, quoteIds));
+  if (orderIds.length) await db.delete(vendorJobFeedback).where(inArray(vendorJobFeedback.orderId, orderIds));
   if (orderIds.length) await db.delete(orders).where(inArray(orders.id, orderIds));
   if (partIds.length) await db.delete(parts).where(inArray(parts.id, partIds));
   await db.delete(organizationCommunications).where(inArray(organizationCommunications.createdBy, [adminId, userId]));
@@ -215,6 +217,21 @@ describe("duplicate suggestions", () => {
 });
 
 describe("Organization merge", () => {
+  it("moves and reports the feedback of a folded vendor account", async () => {
+    const survivor = await vendor({ name: `Shop A ${tag}` });
+    const merged = await vendor({ name: `Shop B ${tag}` });
+    const orderId = await orderFor(await customer({ name: `Buyer ${tag}` }));
+    const [entry] = await db.insert(vendorJobFeedback).values({
+      vendorAccountId: merged.id, orderId, notInterested: true, submittedBy: adminId, source: "staff",
+    }).returning();
+    const preview = await previewMerge({ survivorId: survivor.organizationId, mergedId: merged.organizationId });
+    expect(preview.counts.vendorFeedback).toBe(1);
+    const result = await previewThenMerge(survivor, merged);
+    expect(result.counts.vendorFeedback).toBe(1);
+    const [moved] = await db.select().from(vendorJobFeedback).where(eq(vendorJobFeedback.id, entry.id));
+    expect(moved).toEqual({ ...entry, vendorAccountId: survivor.id });
+  });
+
   it("makes two people at one company one Customer with two Contacts", async () => {
     const domain = `twopeople-${tag}.example.com`;
     const acme = await customer({ name: `Two People ${tag}`, contactName: "Jane", email: `jane@${domain}`, paymentTerms: "Net 30" });
