@@ -48,6 +48,10 @@ A failing night opens one GitHub issue and closes it when it passes again. `git 
 
 `npm run test:bugs` lists every bug pinned by an `it.fails("BUG: …")` test and the reason it fails. It exits non-zero if a marker proves nothing: the test passes, or it fails on something other than an assertion. To fix one, change `it.fails` to `it`, drop the `BUG:` prefix, and fix the code until it is green.
 
+## Many serial tests fail at once
+
+Look at the first integration failure, not at the Sync tests. Sync works on every row in the database, so rows left by one failed test fail all of them.
+
 ## Which tests earn their keep
 
 `npm run test:audit` screens for tests that have never caught a regression. "Never failed in CI" is weak evidence, because most breakage is caught on a laptop and GitHub keeps logs for 90 days. So it also empties every block of code a unit test runs and checks that the test notices. Tests that miss that are tried again against small changes, such as a flipped condition, because "does not send the email" holds when the code does nothing. The report (`reports/test-audit.md`) lists:

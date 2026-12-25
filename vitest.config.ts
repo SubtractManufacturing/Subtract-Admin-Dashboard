@@ -29,6 +29,11 @@ const testEnv = {
 
 const INTEGRATION = "app/**/*.integration.test.{ts,tsx}";
 const SERIAL = "app/**/*.serial.integration.test.ts";
+/**
+ * The default 5 s is too tight on a busy machine, and a timeout costs more than
+ * one test: its half-made rows then fail every Sync test, which reads them all.
+ */
+const REAL_SERVICES_TIMEOUT = 30_000;
 
 /**
  * `npm run test:bugs` runs only the known bugs (`it.fails("BUG: …")`) as
@@ -69,6 +74,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: "integration",
+          testTimeout: REAL_SERVICES_TIMEOUT,
+          hookTimeout: REAL_SERVICES_TIMEOUT,
           include: [INTEGRATION],
           exclude: [...configDefaults.exclude, "**/build/**", SERIAL],
         },
@@ -80,6 +87,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: "serial",
+          testTimeout: REAL_SERVICES_TIMEOUT,
+          hookTimeout: REAL_SERVICES_TIMEOUT,
           include: [SERIAL],
           exclude: [...configDefaults.exclude, "**/build/**"],
           // Review contention needs a blocker and two independent writers.
