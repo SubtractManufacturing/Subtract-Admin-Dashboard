@@ -1,0 +1,331 @@
+// @vitest-environment happy-dom
+import "@testing-library/jest-dom/vitest";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { useState, type ComponentProps } from "react";
+import { describe, expect, it, vi } from "vitest";
+
+import type { Part } from "~/lib/db/schema";
+import { fieldUnder, renderInApp } from "~/test/components-harness";
+import { AddLineItemModal } from "./AddLineItemModal";
+
+type Props = ComponentProps<typeof AddLineItemModal>;
+
+const bracket = {
+  id: "part-1",
+  partName: "Bracket",
+  material: "6061",
+  tolerance: "±0.005",
+  finishing: null,
+  notes: "Deburr edges",
+} as Part;
+
+function setup({ prefillFromLineItem = null, ...props }: Partial<Props> = {}) {
+  const submitted: Record<string, FormDataEntryValue>[] = [];
+  const onSubmit = vi.fn((form: FormData) => {
+    submitted.push(Object.fromEntries(form));
+  });
+  let rerenderPage = () => {};
+  function Page() {
+    const [open, setOpen] = useState(true);
+    const [, refresh] = useState(0);
+    rerenderPage = () => refresh((n) => n + 1);
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>Open</button>
+        <AddLineItemModal
+          context="quote"
+          onSubmit={onSubmit}
+          // The quote and order pages build this object inline on every render.
+          {...props}
+          prefillFromLineItem={prefillFromLineItem && { ...prefillFromLineItem }}
+          isOpen={open}
+          onClose={() => setOpen(false)}
+        />
+      </>
+    );
+  }
+  const app = renderInApp(<Page />);
+  const upload = (name: string) =>
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["x"], name)] },
+    });
+  const submit = () => app.user.click(screen.getByRole("button", { name: /^(Add Line Item|Attach part)$/ }));
+  /** Skips the browser's own field checks, which happy-dom gets wrong for step="0.01". */
+  const submitUnchecked = () => fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  return { ...app, submitted, onSubmit, upload, submit, submitUnchecked, rerenderPage: () => act(() => rerenderPage()) };
+}
+
+const unit = () => fieldUnder("Unit Price ($)");
+const total = () => fieldUnder("Total Price ($)");
+const quantity = () => fieldUnder("Quantity");
+
+describe("AddLineItemModal pricing", () => {
+  it("submits unit and total price of a quote line and closes", async () => {
+    const page = setup();
+    await page.user.type(fieldUnder("Item Name"), "  Setup fee ");
+    await page.user.clear(quantity());
+    await page.user.type(quantity(), "3");
+    await page.user.type(unit(), "12.50");
+    expect(total()).toHaveValue("37.50");
+    await page.submit();
+    expect(page.submitted).toEqual([
+      { name: "Setup fee", description: "", notes: "", quantity: "3", unitPrice: "12.50", totalPrice: "37.50" },
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("follows the quantity when it changes after the price", async () => {
+    const page = setup();
+    await page.user.type(unit(), "10");
+    await page.user.clear(quantity());
+    await page.user.type(quantity(), "4");
+    expect(total()).toHaveValue("40.00");
+    await page.user.clear(unit());
+    expect(total()).toHaveValue("");
+  });
+
+  it("derives the unit price from a pasted total", async () => {
+    const page = setup();
+    await page.user.type(fieldUnder("Item Name"), "Fee");
+    await page.user.clear(quantity());
+    await page.user.type(quantity(), "4");
+    await page.user.click(total());
+    await page.user.paste("250");
+    expect(unit()).toHaveValue("62.50");
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ unitPrice: "62.50", totalPrice: "250.00" });
+  });
+
+  it("leaves the unit price alone while the quantity is zero or the total is not a number", async () => {
+    const page = setup();
+    await page.user.type(unit(), "7");
+    await page.user.click(total());
+    await page.user.clear(total());
+    expect(unit()).toHaveValue("7");
+    await page.user.paste("abc");
+    expect(unit()).toHaveValue("7");
+    expect(total()).toHaveValue("abc");
+    fireEvent.change(quantity(), { target: { value: "0" } });
+    await page.user.clear(total());
+    await page.user.paste("50");
+    expect(unit()).toHaveValue("7");
+  });
+
+  it.fails("BUG: typing a total of 250 submits a line of 2 dollars", async () => {
+    const page = setup();
+    await page.user.type(fieldUnder("Item Name"), "Fee");
+    await page.user.type(total(), "250");
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ unitPrice: "250.00", totalPrice: "250.00" });
+  });
+
+  it.fails("BUG: a total that does not divide evenly is changed (3 for 100.00 becomes 99.99)", async () => {
+    const page = setup();
+    await page.user.type(fieldUnder("Item Name"), "Fee");
+    await page.user.clear(quantity());
+    await page.user.type(quantity(), "3");
+    await page.user.click(total());
+    await page.user.paste("100");
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ totalPrice: "100.00" });
+  });
+
+  it("turns a percentage into a discount on the other lines' subtotal", async () => {
+    const page = setup({ positiveSubtotalForDiscount: 500 });
+    await page.user.type(fieldUnder("Item Name"), "Loyalty discount");
+    await page.user.type(unit(), "10%");
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ unitPrice: "-50.00", totalPrice: "-50.00" });
+  });
+
+  it.fails("BUG: a 10% discount on 500 is previewed as a charge of 10.00", async () => {
+    const page = setup({ positiveSubtotalForDiscount: 500 });
+    await page.user.type(unit(), "10%");
+    expect(total().value).not.toBe("10.00");
+  });
+
+  it("sends no total for an order line", async () => {
+    const page = setup({ context: "order" });
+    await page.user.type(fieldUnder("Item Name"), "Freight");
+    await page.user.type(unit(), "80");
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ unitPrice: "80.00", quantity: "1" });
+    expect(page.submitted[0]).not.toHaveProperty("totalPrice");
+  });
+
+  it.each([
+    ["no name", "", "1", "5", "Name is required"],
+    ["zero quantity", "Fee", "0", "5", "Enter a valid quantity (at least 1)"],
+    ["price that is not a number", "Fee", "1", "abc", "Invalid price"],
+    ["percentage without priced lines", "Fee", "1", "10%", "Add priced line items before applying a percentage discount"],
+  ])("refuses %s and stays open", async (_case, name, qty, price, message) => {
+    const page = setup();
+    if (name) await page.user.type(fieldUnder("Item Name"), name);
+    fireEvent.change(quantity(), { target: { value: qty } });
+    await page.user.type(unit(), price);
+    page.submitUnchecked();
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(page.onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+describe("AddLineItemModal parts", () => {
+  it("names the line after an uploaded file and sends its specs and drawings", async () => {
+    const page = setup({ context: "order" });
+    page.upload("housing.v2.step");
+    expect(await screen.findByText("housing.v2.step")).toBeVisible();
+    expect(fieldUnder("Item Name")).toHaveValue("housing.v2");
+    await page.user.type(fieldUnder("Material"), "6061");
+    await page.user.type(fieldUnder("Tolerance"), "0.01");
+    await page.user.type(fieldUnder("Finish"), "Anodized");
+    const drawings = document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    fireEvent.change(drawings, { target: { files: [new File(["a"], "a.pdf"), new File(["b"], "b.pdf")] } });
+    await page.user.click(screen.getAllByRole("button", { name: "Remove" }).at(-2)!);
+    await page.submit();
+
+    const [line] = page.submitted;
+    expect(line).toMatchObject({ name: "housing.v2", material: "6061", tolerance: "±0.01", finish: "Anodized", drawingCount: "1" });
+    expect((line.file as File).name).toBe("housing.v2.step");
+    expect((line.drawing_0 as File).name).toBe("b.pdf");
+  });
+
+  it("links a library part instead of a file and keeps a name already typed", async () => {
+    const page = setup({ existingParts: [bracket] });
+    await page.user.type(fieldUnder("Item Name"), "Left bracket");
+    await page.user.click(screen.getByRole("button", { name: "or select from part library" }));
+    await page.user.click(screen.getByRole("button", { name: /Bracket Material: 6061/ }));
+    expect(screen.getByText("From part library")).toBeVisible();
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({
+      name: "Left bracket",
+      partId: "part-1",
+      description: "Material: 6061\nTolerance: ±0.005\nDeburr edges",
+    });
+    expect(page.submitted[0]).not.toHaveProperty("file");
+  });
+
+  it("names the line after the library part when nothing was typed, and keeps a typed description", async () => {
+    const page = setup({ existingParts: [{ ...bracket, id: "part-0", partName: "Plate" } as Part, bracket] });
+    await page.user.click(screen.getByRole("button", { name: "More details" }));
+    await page.user.type(fieldUnder("Description"), "Customer wording");
+    await page.user.click(screen.getByRole("button", { name: "or select from part library" }));
+    await page.user.click(screen.getByRole("button", { name: /Bracket Material: 6061/ }));
+    expect(screen.getByText("Bracket")).toBeVisible();
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ name: "Bracket", partId: "part-1", description: "Customer wording" });
+  });
+
+  it("takes a dropped file, and only highlights the drop zone while a file is over it", async () => {
+    const page = setup();
+    const zone = screen.getByRole("button", { name: /Upload your part file/ });
+    const idle = zone.className;
+    fireEvent.dragEnter(zone);
+    expect(zone.className).not.toBe(idle);
+    fireEvent.dragLeave(zone);
+    expect(zone.className).toBe(idle);
+    // Not cancelling dragover makes the browser refuse the drop; not cancelling drop makes it open the file.
+    expect(fireEvent.dragOver(zone)).toBe(false);
+    expect(zone.className).not.toBe(idle);
+    expect(fireEvent.drop(zone, { dataTransfer: { files: [] } })).toBe(false);
+    expect(zone.className).toBe(idle);
+    fireEvent.drop(zone, { dataTransfer: { files: [new File(["x"], "dropped.step")] } });
+    expect(await screen.findByText("dropped.step")).toBeVisible();
+    await page.submit();
+    expect((page.submitted[0].file as File).name).toBe("dropped.step");
+  });
+
+  it("does not submit a part that was removed again", async () => {
+    const page = setup({ existingParts: [bracket] });
+    page.upload("housing.step");
+    await page.user.click(await screen.findByRole("button", { name: "Remove" }));
+    await page.submit();
+    expect(page.submitted[0]).not.toHaveProperty("file");
+    expect(page.submitted[0]).not.toHaveProperty("partId");
+  });
+
+  it.each(["-5", "10%"])("refuses a price of %s once a part is attached", async (price) => {
+    const page = setup({ positiveSubtotalForDiscount: 500 });
+    await page.user.type(unit(), price);
+    page.upload("housing.step");
+    page.submitUnchecked();
+    expect(await screen.findByText(/part-linked line items/i)).toBeVisible();
+    expect(page.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("starts empty when opened again", async () => {
+    const page = setup();
+    page.upload("housing.step");
+    await page.user.type(unit(), "5");
+    await page.user.click(screen.getByRole("button", { name: "Cancel" }));
+    await page.user.click(screen.getByRole("button", { name: "Open" }));
+    expect(fieldUnder("Item Name")).toHaveValue("");
+    expect(unit()).toHaveValue("");
+    expect(total()).toHaveValue("");
+    expect(screen.queryByText("housing.step")).not.toBeInTheDocument();
+  });
+
+  it("carries nothing over from the previous line: details, quantity, part or specs", async () => {
+    const page = setup({ existingParts: [bracket] });
+    page.upload("housing.step");
+    await page.user.type(fieldUnder("Material"), "6061");
+    await page.user.type(fieldUnder("Finish"), "Anodized");
+    await page.user.clear(quantity());
+    await page.user.type(quantity(), "8");
+    await page.user.click(screen.getByRole("button", { name: "More details" }));
+    await page.user.type(fieldUnder("Description"), "Old description");
+    await page.user.type(fieldUnder("Notes"), "Old notes");
+    await page.submit();
+    await page.user.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByRole("button", { name: "More details" })).toBeInTheDocument();
+    page.upload("second.step");
+    await screen.findByText("second.step");
+    await page.submit();
+    expect(page.submitted[1]).toMatchObject({
+      name: "second", quantity: "1", description: "", notes: "", material: "", tolerance: "", finish: "",
+    });
+
+    await page.user.click(screen.getByRole("button", { name: "Open" }));
+    await page.user.click(screen.getByRole("button", { name: "or select from part library" }));
+    await page.user.click(screen.getByRole("button", { name: /Bracket Material: 6061/ }));
+    await page.submit();
+    await page.user.click(screen.getByRole("button", { name: "Open" }));
+    await page.user.type(fieldUnder("Item Name"), "Freight");
+    await page.submit();
+    expect(page.submitted[3]).toMatchObject({ name: "Freight", description: "" });
+    expect(page.submitted[3]).not.toHaveProperty("partId");
+  });
+});
+
+describe("AddLineItemModal promoting a line to a part", () => {
+  const promote = {
+    promoteLineItemId: 9,
+    initialLineItemName: "Bracket",
+    prefillFromLineItem: { quantity: 2, unitPrice: "15.00", totalPrice: "30.00", description: "Rush", notes: "n" },
+  };
+
+  it("keeps the price and quantity of the line it came from", async () => {
+    const page = setup(promote);
+    expect(screen.getByRole("dialog", { name: "Promote to part line item" })).toBeInTheDocument();
+    page.upload("bracket.step");
+    await screen.findByText("bracket.step");
+    page.submitUnchecked();
+    expect(page.submitted[0]).toMatchObject({
+      lineItemId: "9",
+      name: "Bracket",
+      quantity: "2",
+      unitPrice: "15.00",
+      totalPrice: "30.00",
+      description: "Rush",
+      notes: "n",
+    });
+  });
+
+  it.fails("BUG: a page refresh throws away the chosen file and edits while promoting", async () => {
+    const page = setup(promote);
+    page.upload("bracket.step");
+    await screen.findByText("bracket.step");
+    page.rerenderPage();
+    expect(screen.getByText("bracket.step")).toBeVisible();
+  });
+});
