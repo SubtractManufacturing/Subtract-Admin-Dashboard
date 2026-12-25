@@ -102,6 +102,20 @@ module.exports = {
         beforeEach: "readonly",
         afterEach: "readonly",
       },
+      rules: {
+        "no-restricted-syntax": [
+          "error",
+          {
+            selector:
+              "ExpressionStatement > CallExpression[callee.object.name='fc'][callee.property.name='assert']",
+            message: "fc.assert is async: without `await` a failing property passes silently.",
+          },
+          {
+            selector: "CallExpression[callee.property.name='only'][callee.object.name=/^(it|test|describe)$/]",
+            message: "A focused test silently skips the rest of the suite.",
+          },
+        ],
+      },
     },
 
     // Playwright fixtures receive a `use` callback that is not a React hook

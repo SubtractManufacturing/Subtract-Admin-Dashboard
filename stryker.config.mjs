@@ -17,7 +17,7 @@ export default {
   // Changing copy or class names says nothing about behaviour.
   mutator: { excludedMutations: ["StringLiteral"] },
   ignoreStatic: true,
-  ignorePatterns: ["build", "coverage", "e2e", "public", "docs", "supabase", ".agents"],
+  ignorePatterns: [".stryker-tmp*", "reports", "build", "coverage", "e2e", "public", "docs", "supabase", ".agents"],
   tempDirName: ".stryker-tmp",
   reporters: ["clear-text", "json"],
   clearTextReporter: { allowColor: false, logTests: false, reportTests: false, reportScoreTable: true },
