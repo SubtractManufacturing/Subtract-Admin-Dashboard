@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll } from "vitest";
 
 import { createHandlers } from "./handlers";
 import type { RecordedCall } from "./recorder";
+import { reportMockedTlsAsConnected } from "./tls-connect";
 
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//;
 
@@ -23,18 +24,23 @@ export function mockServices() {
   let recorded: RecordedCall[] = [];
   const server = setupServer(...createHandlers((call) => void recorded.push(call)));
 
-  beforeAll(() =>
+  let restoreTls = () => {};
+  beforeAll(() => {
     server.listen({
       onUnhandledRequest(request, print) {
         if (!LOCAL.test(request.url)) print.error();
       },
-    }),
-  );
+    });
+    restoreTls = reportMockedTlsAsConnected();
+  });
   afterEach(() => {
     server.resetHandlers();
     recorded = [];
   });
-  afterAll(() => server.close());
+  afterAll(() => {
+    restoreTls();
+    server.close();
+  });
 
   return {
     use: (...handlers: HttpHandler[]) => server.use(...handlers),
