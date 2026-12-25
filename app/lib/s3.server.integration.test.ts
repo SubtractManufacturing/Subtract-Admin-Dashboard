@@ -74,7 +74,8 @@ describe("S3 storage", () => {
   // CopySource is a URL path: S3 decodes it, so "%25" and "+" must be escaped.
   it.fails("BUG: copying a file whose name contains an encoded character copies nothing", async () => {
     await put(`${PREFIX}/50%25-scale.step`, "cad");
-    await copyFile(`${PREFIX}/50%25-scale.step`, `${PREFIX}/copied.step`);
-    expect((await downloadFile(`${PREFIX}/copied.step`)).toString()).toBe("cad");
+    const copied = copyFile(`${PREFIX}/50%25-scale.step`, `${PREFIX}/copied.step`)
+      .then(() => downloadFile(`${PREFIX}/copied.step`));
+    await expect(copied.then(String)).resolves.toBe("cad");
   });
 });

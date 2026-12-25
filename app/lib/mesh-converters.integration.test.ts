@@ -145,7 +145,7 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
       const { id, cadKey } = await withCad();
       oddName();
       const { meshUrl } = await run(id, cadKey);
-      expect((await downloadFromS3(meshUrl!)).toString()).toBe("mesh");
+      await expect(downloadFromS3(meshUrl!).then(String)).resolves.toBe("mesh");
     });
   } else {
     it("keeps a mesh with an odd name in the part's own folder, and it opens", async () => {

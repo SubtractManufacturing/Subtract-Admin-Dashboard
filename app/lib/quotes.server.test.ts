@@ -44,6 +44,7 @@ describe("ensureQuoteStripePaymentLink", () => {
       id: "plink_new",
       url: "https://buy.stripe.com/new",
     });
+    vi.mocked(deactivateQuotePaymentLink).mockResolvedValue(undefined);
   });
 
   it("reuses an active link whose amount still matches the total", async () => {

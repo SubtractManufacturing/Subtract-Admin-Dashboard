@@ -134,7 +134,7 @@ describe("snippets", () => {
 
   it.fails("BUG: a snippet name that is taken crashes the page instead of saying so", async () => {
     await create("sign_off", "first");
-    expect(await errorOf(await create("sign_off", "second"))).toEqual([400, "A snippet with this name already exists."]);
+    await expect(create("sign_off", "second").then(errorOf)).resolves.toEqual([400, "A snippet with this name already exists."]);
   });
 });
 
@@ -239,7 +239,7 @@ describe("templates", () => {
   it.fails("BUG: a template name that is taken crashes the page instead of saying so", async () => {
     const { id } = await config.createIdentity();
     await config.createTemplate(null, { slug: `taken-${run}`, emailIdentityId: id });
-    expect(await errorOf(await save(form(id, { slug: `taken-${run}` })))).toEqual([400, "Slug or context key already exists."]);
+    await expect(save(form(id, { slug: `taken-${run}` })).then(errorOf)).resolves.toEqual([400, "Slug or context key already exists."]);
   });
 
   it("are tried out on your own inbox, never on the address in the form or the override", async () => {
