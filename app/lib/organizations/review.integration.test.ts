@@ -393,6 +393,9 @@ describe("the reviewed mark", () => {
   });
 
   it("counts progress over the rows it is given", async () => {
+    const customer = await fixture.seedCustomer({ displayName: `Counted ${tag}` });
+    await fixture.seedCustomer({ displayName: `Flagged ${tag}`, companyName: `Company ${tag}`, contactName: null });
+    await saveReview({ type: "customer", id: customer.id, seen: seenOf(customer), changes: {} }, actor);
     const rows = (await loadReviewRows()).filter((row) =>
       row.type === "customer" ? fixture.customerIds.includes(row.id) : fixture.vendorIds.includes(row.id),
     );

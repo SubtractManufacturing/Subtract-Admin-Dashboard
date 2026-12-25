@@ -65,7 +65,10 @@ jobs:
       - run: npm ci
       - run: npm run test:services:up
       # The seed is printed; repeat a failure with --sequence.seed.
-      - run: npx vitest run --sequence.shuffle.files --sequence.shuffle.tests --sequence.seed ${{ github.run_id }}
+      - run: npx vitest run --project unit --project integration --sequence.shuffle.files --sequence.shuffle.tests --sequence.seed ${{ github.run_id }}
+      # Serial files tell one story each (a cutover from start to end), so only the files change places.
+      - if: ${{ !cancelled() }}
+        run: npx vitest run --project serial --sequence.shuffle.files --sequence.seed ${{ github.run_id }}
 
   known-bugs:
     name: Known bugs still reproduce

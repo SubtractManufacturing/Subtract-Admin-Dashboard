@@ -167,7 +167,8 @@ it.fails("BUG: a session renewed while saving on the Events page is not sent bac
   services.use(http.post(`${SUPABASE_TEST_URL}/auth/v1/token`, renewed));
 
   const page = await callLoader(events.loader, "/events", { headers: { Cookie: cookie } });
-  const event = await addEvent();
+  // Named apart from the others: it stays dismissed.
+  const event = await addEvent({ entityId: randomUUID(), title: "renewal" });
   const save = await callAction(events.action, "/events", {
     headers: { Cookie: cookie }, form: { intent: "dismiss", eventId: event.id },
   });

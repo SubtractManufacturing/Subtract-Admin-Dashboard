@@ -1,6 +1,7 @@
 import "~/test/unlocked-stage";
 /** The outbound email list. A window in the far future keeps other tests' rows out. */
-import { describe, expect, it } from "vitest";
+import { gte } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { emailEntities, seedSender } from "~/test/email-fixtures";
 import {
@@ -10,9 +11,12 @@ import {
   listPendingApprovalEmails,
   listRecentSentEmails,
 } from "./sent-emails.server";
+import { db } from "./db";
+import { sentEmails } from "./db/schema";
 
 const seed = emailEntities();
 const at = (minute: number) => new Date(Date.UTC(2091, 3, 1, 12, minute));
+beforeEach(() => db.delete(sentEmails).where(gte(sentEmails.createdAt, at(0))));
 
 describe("the outbound email list", () => {
   it("shows newest first, page by page, with order numbers and the names of the people involved", async () => {
