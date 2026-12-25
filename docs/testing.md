@@ -12,7 +12,21 @@
 
 `npm run test:services:up` starts the Postgres and S3 containers (Docker) that every layer below unit needs.
 
+First time only, for the browser layer: `npx playwright install chromium`.
+
 Never put test files under `app/routes/`: flat routes would serve them.
+
+## What runs when
+
+| When | What | Why there |
+|---|---|---|
+| `git commit` (husky, lint-staged) | ESLint on staged files; unit tests that import them | Seconds, and only what you touched |
+| `git push` (husky) | Typecheck; every unit test | No Docker needed; catches what the staged subset missed |
+| Every push to a pull request, and master after a merge (`pr-checks.yml`) | Lint, types, migration drift, all Vitest layers with the coverage floor, browser tests in Chromium and mobile, Trivy | Everything that can tell whether this change is safe |
+| Pull requests touching the image (`docker-smoke.yml`) | Build the production image, start web and worker, check health | Slow, and only breaks when those files change |
+| Nightly (`nightly.yml`) | Browser tests three times in Chromium, Firefox and WebKit; all Vitest tests shuffled in three time zones; known bugs; the test audit; Docker; Trivy | Too slow for every push, or breaks without a push: the date, a flaky test, a new CVE, a new base image |
+
+A failing night opens one GitHub issue and closes it when it passes again. `git commit --no-verify` skips the hooks when you must; CI still runs everything.
 
 ## Outside services
 
@@ -29,3 +43,20 @@ Never put test files under `app/routes/`: flat routes would serve them.
 4. Create your own rows with unique values, and clean them up. In parallel layers never assert on totals, on "the first row", or on shared settings.
 5. No fixed sleeps, no real clock where the date matters (`vi.setSystemTime`), no dependence on the machine's time zone.
 6. A real bug you are not fixing now: `it.fails("BUG: …")` (Vitest) or `test.fail()` (Playwright) asserting the correct behaviour. It turns red once the bug is fixed.
+
+## Known bugs
+
+`npm run test:bugs` lists every bug pinned by an `it.fails("BUG: …")` test and the reason it fails. It exits non-zero if a marker proves nothing: the test passes, or it fails on something other than an assertion. To fix one, change `it.fails` to `it`, drop the `BUG:` prefix, and fix the code until it is green.
+
+## Which tests earn their keep
+
+`npm run test:audit` screens for tests that have never caught a regression. "Never failed in CI" is weak evidence, because most breakage is caught on a laptop and GitHub keeps logs for 90 days. So it also empties every block of code a unit test runs and checks that the test notices. Tests that miss that are tried again against small changes, such as a flipped condition, because "does not send the email" holds when the code does nothing. The report (`reports/test-audit.md`) lists:
+
+- **Cannot catch a regression**: the test runs code and passes however that code is broken. Strengthen it, delete it, or accept it with a reason in `scripts/test-audit-allow.json` (`{ "path/to/file.test.ts": { "full test name": "reason" } }`).
+- **Files with a record**: red in CI before, or changed by a bug fix.
+
+Each worker needs about 500 MB; `MUTATION_WORKERS=2` limits them. Integration tests are left out, as each mutant would need a database round trip. Check one by hand:
+
+```sh
+MUTATION_TESTS=app/lib/quotes.integration.test.ts npx stryker run --mutate app/lib/quotes.ts:700-800 --concurrency 1
+```

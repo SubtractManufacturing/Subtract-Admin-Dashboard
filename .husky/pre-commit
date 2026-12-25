@@ -1,1 +1,2 @@
+# Fast: lint and the unit tests that import what you staged.
 npx lint-staged

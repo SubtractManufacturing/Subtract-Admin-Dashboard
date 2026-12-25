@@ -30,7 +30,19 @@ const testEnv = {
 const INTEGRATION = "app/**/*.integration.test.{ts,tsx}";
 const SERIAL = "app/**/*.serial.integration.test.ts";
 
+/**
+ * `npm run test:bugs` runs only the known bugs (`it.fails("BUG: …")`) as
+ * ordinary tests, so each one shows up red with the reason it fails.
+ */
+const revealBugs = {
+  name: "reveal-known-bugs",
+  enforce: "pre" as const,
+  transform: (code: string, id: string) =>
+    /\.test\.tsx?$/.test(id) ? code.replace(/\b(it|test)\.fails\b/g, "$1") : undefined,
+};
+
 export default defineConfig({
+  plugins: env.TEST_REVEAL_BUGS ? [revealBugs] : [],
   resolve: {
     alias: {
       "~": path.resolve(__dirname, "./app"),
@@ -82,6 +94,17 @@ export default defineConfig({
       reporter: ["text-summary", "html", "json-summary", "lcov"],
       include: ["app/**/*.{ts,tsx}"],
       exclude: ["**/*.test.{ts,tsx}", "app/test/**", "app/**/test-support/**", "app/**/test-support.ts"],
+      // A floor, not a goal: raise it when coverage rises, never lower it to get
+      // a change through. CI only, so partial local runs do not trip over it.
+      thresholds: env.CI
+        ? {
+            lines: 72,
+            statements: 71,
+            functions: 65,
+            branches: 62,
+            "app/lib/**/*.ts": { lines: 90, functions: 85 },
+          }
+        : undefined,
     },
   },
 });

@@ -1,7 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["@remix-run/node", "vite/client", "vitest/globals"]
+    "types": ["@remix-run/node", "vite/client", "vitest/globals"],
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/test.tsbuildinfo"
   },
   "include": [
     "vitest.config.ts",

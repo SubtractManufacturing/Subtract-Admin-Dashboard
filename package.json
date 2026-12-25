@@ -26,9 +26,12 @@
     "test:serial": "vitest run --project serial",
     "test:ci": "vitest run --coverage",
     "test:coverage": "vitest run --coverage",
+    "test:audit": "node scripts/test-audit.mjs",
+    "test:bugs": "node scripts/known-bugs.mjs",
     "test:services:up": "node scripts/test-services.mjs up",
     "test:services:down": "node scripts/test-services.mjs down",
     "test:e2e": "playwright test",
+    "test:docker": "node scripts/docker-smoke.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
@@ -43,7 +46,8 @@
   },
   "lint-staged": {
     "**/*.{ts,tsx}": [
-      "eslint --cache --cache-location ./node_modules/.cache/eslint --fix"
+      "eslint --cache --cache-location ./node_modules/.cache/eslint --fix",
+      "vitest related --run --project unit --passWithNoTests"
     ]
   },
   "dependencies": {
