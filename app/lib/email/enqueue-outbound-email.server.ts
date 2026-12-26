@@ -175,31 +175,33 @@ async function storeAndQueue(input: {
     return fail(400, "Invalid quote id");
   }
 
+  const message: typeof sentEmails.$inferInsert = {
+    quoteId: quoteIdForRow,
+    contextKey,
+    entityType,
+    entityId,
+    idempotencyKey,
+    fromEmail: content.fromEmail,
+    fromDisplayName: content.fromDisplayName,
+    subject: content.subjectResolved,
+    toAddresses: [content.toAddress],
+    ccAddresses: cc ? [cc] : undefined,
+    replyTo: content.replyToEmail,
+    recipientOverride: settings.recipientOverride || null,
+    htmlBody: content.htmlBody,
+    textBody: content.textBody,
+    source,
+    sentByUserId: auth.user.id,
+    sentByUserEmail: auth.user.email ?? undefined,
+    status: settings.approvalRequired ? "pending_approval" : "queued",
+  };
+
   let sentEmailId: number;
   try {
     sentEmailId = await db.transaction(async (tx) => {
       const [row] = await tx
         .insert(sentEmails)
-        .values({
-          quoteId: quoteIdForRow,
-          contextKey,
-          entityType,
-          entityId,
-          idempotencyKey,
-          fromEmail: content.fromEmail,
-          fromDisplayName: content.fromDisplayName,
-          subject: content.subjectResolved,
-          toAddresses: [content.toAddress],
-          ccAddresses: cc ? [cc] : undefined,
-          replyTo: content.replyToEmail,
-          recipientOverride: settings.recipientOverride || null,
-          htmlBody: content.htmlBody,
-          textBody: content.textBody,
-          source,
-          sentByUserId: auth.user.id,
-          sentByUserEmail: auth.user.email ?? undefined,
-          status: settings.approvalRequired ? "pending_approval" : "queued",
-        })
+        .values(message)
         .returning({ id: sentEmails.id });
       if (!row) {
         throw new Error("insert returned no row");
@@ -225,7 +227,12 @@ async function storeAndQueue(input: {
       return row.id;
     });
   } catch (err: unknown) {
-    if (err instanceof EnqueueRefusedError) return fail(err.status, err.message);
+    if (err instanceof EnqueueRefusedError) {
+      if (source === "system" && err.status === 503) {
+        await recordUnqueuedSystemEmail(message);
+      }
+      return fail(err.status, err.message);
+    }
     if (isUniqueViolation(err)) return fail(409, "Duplicate send request");
     throw err;
   }
@@ -245,6 +252,25 @@ async function storeAndQueue(input: {
     ok: true,
     delivery: settings.approvalRequired ? "awaiting_approval" : "queued",
   };
+}
+
+/**
+ * Nobody is watching an automatic send, so one the queue refused is left as failed
+ * in the Email list. It keeps the idempotency key: from here on it is up to staff,
+ * and a repeated import cannot send it as well.
+ */
+async function recordUnqueuedSystemEmail(
+  message: typeof sentEmails.$inferInsert,
+) {
+  await db
+    .insert(sentEmails)
+    .values({
+      ...message,
+      status: "failed",
+      errorMessage: `This automatic email could not be queued, so nothing was sent. Open the ${message.entityType} and send it from there.`,
+    })
+    // Another run of the same automatic send got through in the meantime.
+    .onConflictDoNothing({ target: sentEmails.idempotencyKey });
 }
 
 async function queueSendJob(

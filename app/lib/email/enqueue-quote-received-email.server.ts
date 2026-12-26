@@ -46,6 +46,7 @@ async function hasBlockingQuoteReceivedSend(
 
 /**
  * RFQ import post-commit hook: silent skip on any configuration or validation failure.
+ * When the queue refuses the message, it is left as failed in the Email list.
  */
 export async function tryEnqueueQuoteReceivedAutoEmail(
   quoteId: number,

@@ -68,13 +68,27 @@ const VENDOR_KEYS = [...CUSTOMER_KEYS, ...VENDOR_EXTRA_KEYS] as (keyof ExportVen
 const FORMULA_TEXT = /^'*[=+\-@\t\r]/;
 
 /**
+ * Starts like a formula but is only a signed number or a phone number, such as
+ * "+1 (555) 123-4567". The space after the country code is required: a spreadsheet
+ * cannot calculate "+1 555-1234", but turns "+1-555-1234" into -1788.
+ */
+const HARMLESS_SIGNED_TEXT =
+  /^(?:[+-]\d+(?:\.\d+)?|\+\d{1,3} (?:\(\d{1,4}\)|\d{1,14})(?:[ -]\d{1,14})*)$/;
+
+/**
  * One CSV cell. Text that starts like a formula gets a leading apostrophe,
  * which makes a spreadsheet show it as text; {@link fromCsvCell} takes it off.
  */
 export function toCsvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   let s = String(value);
-  if (typeof value === "string" && FORMULA_TEXT.test(s)) s = `'${s}`;
+  if (
+    typeof value === "string" &&
+    FORMULA_TEXT.test(s) &&
+    !HARMLESS_SIGNED_TEXT.test(s)
+  ) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

@@ -17,20 +17,30 @@ function isAbortOrTimeout(error: unknown): boolean {
   );
 }
 
-/** Connection failures raised before the request could have left this machine. */
+/** Failures that only happen before a connection exists, so nothing left this machine. */
 const NOT_SENT_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
   "EAI_AGAIN",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
   "UND_ERR_CONNECT_TIMEOUT",
 ]);
 
+type NetworkError = { code?: string; syscall?: string; errors?: NetworkError[] };
+
+/** ETIMEDOUT and EHOSTUNREACH can also hit an open connection; the syscall tells them apart. */
+function isConnectFailure(error: NetworkError): boolean {
+  return (
+    error.syscall === "connect" ||
+    (error.code != null && NOT_SENT_CODES.has(error.code))
+  );
+}
+
 function certainlyNotSent(error: unknown): boolean {
-  const cause = (error as { cause?: { code?: string; errors?: { code?: string }[] } } | null)?.cause;
-  const code = cause?.code ?? cause?.errors?.[0]?.code;
-  return code != null && NOT_SENT_CODES.has(code);
+  const cause = (error as { cause?: NetworkError } | null)?.cause;
+  if (!cause) return false;
+  // One entry per address that was tried.
+  if (cause.errors?.length) return cause.errors.every(isConnectFailure);
+  return isConnectFailure(cause);
 }
 
 /** Postmark may or may not have accepted the message; sending it again could reach the customer twice. */

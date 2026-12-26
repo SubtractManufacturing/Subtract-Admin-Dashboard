@@ -180,6 +180,29 @@ describe("which failures are worth retrying", () => {
     expect(error.deliveryUnknown ?? error.permanent).toBeUndefined();
   });
 
+  const networkError = (code: string, syscall: string) => Object.assign(new Error(`${syscall} ${code}`), { code, syscall });
+  const perAddress = (...errors: Array<ReturnType<typeof networkError>>) =>
+    Object.assign(new AggregateError(errors), { code: errors[0].code });
+
+  it.each([
+    ["its only address", networkError("ETIMEDOUT", "connect")],
+    ["every address", perAddress(networkError("ETIMEDOUT", "connect"), networkError("ENETUNREACH", "connect"))],
+  ])("lets a timeout while connecting to %s be retried: nothing was sent", async (_case, cause) => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(Object.assign(new TypeError("fetch failed"), { cause }));
+    const error = await failure();
+    expect(error).toMatchObject({ message: "fetch failed" });
+    expect(error.deliveryUnknown ?? error.permanent).toBeUndefined();
+  });
+
+  it.each([
+    ["ETIMEDOUT", networkError("ETIMEDOUT", "read")],
+    ["EHOSTUNREACH", networkError("EHOSTUNREACH", "write")],
+    ["a mix of failures", perAddress(networkError("ECONNREFUSED", "connect"), networkError("ETIMEDOUT", "read"))],
+  ])("reports %s on an open connection as unknown", async (_case, cause) => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(Object.assign(new TypeError("fetch failed"), { cause }));
+    expect((await failure()).deliveryUnknown).toBe(true);
+  });
+
   it("explains a request that hangs instead of waiting for ever", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
       const controller = new AbortController();

@@ -1,5 +1,3 @@
-import sanitizeHtml from "sanitize-html";
-
 import { escapeHtmlEntities } from "~/lib/email/simple-markdown-plain-html.server";
 
 /**
@@ -16,17 +14,6 @@ const MARKER = /zqmerge(\d+)zq/gi;
 
 const ZERO_WIDTH_SPACE = "\u200b";
 const EMAIL_WORD = /^[<(]?[\w.+'-]+@[\w.-]+[>).,;:!?]*$/;
-const HTML_TAG = /<[/!]?[a-z][^>]*>/i;
-
-/** Drops HTML tags, and the contents of script and style, from a value that has any. */
-function stripMarkup(value: string): string {
-  if (!HTML_TAG.test(value)) return value;
-  return sanitizeHtml(value, { allowedTags: [], allowedAttributes: {} })
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&");
-}
 
 /**
  * Mail programs turn anything that looks like a web address into a link. A
@@ -45,7 +32,7 @@ function preventAutoLink(value: string): string {
 
 export function markMergeValues(values: Record<string, string>) {
   const entries = Object.entries(values);
-  const plain = entries.map(([, value]) => preventAutoLink(stripMarkup(value)));
+  const plain = entries.map(([, value]) => preventAutoLink(value));
 
   const fill = (rendered: string, toOutput: (value: string) => string) =>
     rendered.replace(MARKER, (marker, index: string) => {

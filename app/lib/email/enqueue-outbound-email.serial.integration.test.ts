@@ -527,6 +527,34 @@ describe("the automatic acknowledgment of a website request", () => {
     expect(after.status).toBe("RFQ");
   });
 
+  it("is left for staff to send when the queue refuses it, and then goes out once", async () => {
+    await config.createTemplate("quote_auto_created", { toTemplate: "{{submissionEmail}}" });
+    const quote = await seed.quote({ status: "RFQ", creationMetadata: wordpressMetadata() });
+    vi.spyOn(PgBoss.prototype, "send").mockRejectedValueOnce(new Error("Connection terminated"));
+    await tryEnqueueQuoteReceivedAutoEmail(quote.id);
+    const [failed, ...others] = await emailsFor("quote", quote.id);
+    expect(others).toEqual([]);
+    expect(failed).toMatchObject({
+      status: "failed",
+      source: "system",
+      quoteId: quote.id,
+      toAddresses: ["grace@navy.example"],
+      errorMessage: expect.stringMatching(/nothing was sent.*Open the quote/),
+    });
+    expect(await queuedIds()).toEqual([]);
+
+    // Staff own it now: neither a repeated import nor a second one after their send adds a copy.
+    await tryEnqueueQuoteReceivedAutoEmail(quote.id);
+    expect(await queuedIds()).toEqual([]);
+    await expect(
+      enqueueQuoteReceivedUserEmail({ auth: await seedSender(), quoteId: quote.id, idempotencyKey: randomUUID() }),
+    ).resolves.toEqual({ ok: true, delivery: "queued" });
+    await tryEnqueueQuoteReceivedAutoEmail(quote.id);
+    const rows = await emailsFor("quote", quote.id);
+    expect(rows.map((row) => row.status)).toEqual(["failed", "queued"]);
+    expect(await queuedIds()).toEqual([rows[1].id]);
+  });
+
   it("never carries a script from the form into the message", async () => {
     await config.createTemplate("quote_auto_created", { bodyCopy: { body: "Hi {{submissionFirstName}}!" } });
     const quote = await seed.quote({
@@ -535,9 +563,37 @@ describe("the automatic acknowledgment of a website request", () => {
     });
     await tryEnqueueQuoteReceivedAutoEmail(quote.id);
     const [row] = await emailsFor("quote", quote.id);
-    expect(row.htmlBody).toContain("Grace");
-    expect(row.htmlBody).not.toMatch(/script|steal|onclick/);
+    // Shown as the text it is, never as an element.
+    expect(row.htmlBody).toContain("&lt;script&gt;steal()&lt;/script&gt;");
+    expect(row.htmlBody).not.toMatch(/<script|<b\b/i);
   });
+
+  it.each(["branded-markdown", "simple-markdown", "styled-quote"])(
+    "shows text in angle brackets as typed, in every part of a %s message",
+    async (layoutSlug) => {
+      const body = "Part {{submissionCompany}} for {{submissionLastName}}";
+      await config.createTemplate("quote_auto_created", {
+        layoutSlug,
+        subjectTemplate: "{{submissionCompany}} for {{submissionLastName}}",
+        bodyCopy:
+          layoutSlug === "styled-quote"
+            ? { intro: body, cta: { buttonLabel: "", link: "" }, wrapUp: "Bye", footerNotice: "Footer" }
+            : { body },
+      });
+      const quote = await seed.quote({
+        status: "RFQ",
+        creationMetadata: wordpressMetadata({ company: "Bracket, <REV A> plate &lt;b&gt;", lastName: "Smith <s@x.co>" }),
+      });
+      await tryEnqueueQuoteReceivedAutoEmail(quote.id);
+      const [row] = await emailsFor("quote", quote.id);
+      const typed = "Bracket, <REV A> plate &lt;b&gt; for Smith <s@x.co>";
+      expect(row.subject).toBe(typed);
+      expect(row.textBody).toContain(`Part ${typed}`);
+      expect(row.htmlBody).toContain(
+        "Part Bracket, &lt;REV A&gt; plate &amp;lt;b&amp;gt; for Smith &lt;s@x.co&gt;",
+      );
+    },
+  );
 
   it.each([
     ["markdown", "[Claim your refund](https://evil.example)"],
@@ -554,7 +610,13 @@ describe("the automatic acknowledgment of a website request", () => {
     expect(row.htmlBody).not.toContain(`href="https://evil.example"`);
   });
 
-  it.each(["https://evil.example/refund", "www.evil.example", "evil.example"])(
+  it.each([
+    "https://evil.example/refund",
+    "www.evil.example",
+    "evil.example",
+    "<https://evil.example/refund>",
+    `<a href="https://evil.example">evil.example</a>`,
+  ])(
     "gives mail programs no address to turn into a link: %s",
     async (lastName) => {
       for (const layoutSlug of ["branded-markdown", "simple-markdown"]) {
