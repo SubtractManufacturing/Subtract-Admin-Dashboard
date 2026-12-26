@@ -1,0 +1,165 @@
+name: Nightly
+
+# What is too slow for every push, or can break without a push: the calendar, a
+# new vulnerability, an image rebuilt on a newer base. Failures open one issue.
+on:
+  schedule:
+    - cron: "0 7 * * *" # 02:00/03:00 in New York
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: End to end (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      E2E_ALL_BROWSERS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:services:up
+      - run: npm run build
+      # Three times over, and a pass on retry counts as a failure: flaky tests are found here.
+      - run: npm run test:e2e -- --project ${{ matrix.browser }} --repeat-each 3 --fail-on-flaky-tests
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ matrix.browser }}
+          path: e2e/.run/
+          include-hidden-files: true
+          retention-days: 7
+
+  shuffle:
+    name: Shuffled tests in ${{ matrix.tz }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Delivery dates have broken on the machine's time zone before.
+        tz: [UTC, America/Los_Angeles, Asia/Tokyo]
+    env:
+      TZ: ${{ matrix.tz }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run test:services:up
+      # The seed is printed; repeat a failure with --sequence.seed.
+      - run: npx vitest run --project unit --project integration --sequence.shuffle.files --sequence.shuffle.tests --sequence.seed ${{ github.run_id }}
+      # Serial files tell one story each (a cutover from start to end), so only the files change places.
+      - if: ${{ !cancelled() }}
+        run: npx vitest run --project serial --sequence.shuffle.files --sequence.seed ${{ github.run_id }}
+
+  known-bugs:
+    name: Known bugs still reproduce
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run test:services:up
+      - run: npm run test:bugs
+
+  audit:
+    name: Tests that cannot catch a regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+      - run: npm ci
+      # Stryker only re-tests mutants whose code or tests changed since the cached run.
+      - uses: actions/cache@v4
+        with:
+          path: reports/mutation/incremental-*.json
+          key: mutation-${{ github.run_id }}
+          restore-keys: mutation-
+      - run: npm run test:audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: ${{ !cancelled() && hashFiles('reports/test-audit.md') != '' }}
+        run: cat reports/test-audit.md >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-audit
+          path: reports/
+          retention-days: 30
+
+  docker:
+    name: Docker
+    uses: ./.github/workflows/docker-smoke.yml
+
+  vulnerabilities:
+    name: New vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          trivyignores: '.trivyignore.yaml'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
+  report:
+    name: Report
+    needs: [e2e, shuffle, known-bugs, audit, docker, vulnerabilities]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          title="Nightly tests are failing"
+          failed=$(jq -r 'to_entries | map(select(.value.result != "success")) | map("- \(.key): \(.value.result)") | join("\n")' <<<"$NEEDS")
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -z "$failed" ]; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "Passing again: $RUN_URL"; fi
+          elif [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$RUN_URL"$'\n'"$failed"
+          else
+            gh issue create --title "$title" --body "$RUN_URL"$'\n'"$failed"
+          fi

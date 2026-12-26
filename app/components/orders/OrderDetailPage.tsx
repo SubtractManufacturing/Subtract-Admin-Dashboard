@@ -52,6 +52,7 @@ import {
   planOrderLineItemEdit,
   type LineItemEditField,
 } from "~/lib/order-detail/line-item-edit";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import { usePolling } from "~/hooks/usePolling";
 import {
   deliveryBanner as buildDeliveryBanner,
@@ -153,6 +154,7 @@ export default function OrderDetailPage() {
   const [trackingModalMode, setTrackingModalMode] = useState<
     "advance" | "manage"
   >("manage");
+  const editOrderDialogRef = useRef<HTMLDivElement>(null);
   const [editOrderForm, setEditOrderForm] = useState({
     deliveryDate: "",
     leadTime: "",
@@ -161,6 +163,7 @@ export default function OrderDetailPage() {
     poNumber: "",
   });
   const lineItemFetcher = useFetcher();
+  const addLineItemFetcher = useFetcher();
   const directShipPendingRef = useRef(false);
   const restoreLineItemFetcher = useFetcher();
   const [restoringArchivedLineItemId, setRestoringArchivedLineItemId] =
@@ -247,11 +250,7 @@ export default function OrderDetailPage() {
   const orderPositiveSubForAddLineModal = useMemo(
     () =>
       orderPositiveSubtotalExcluding(
-        lineItems.map((row: LineItemWithPart) => ({
-          id: row.lineItem.id,
-          quantity: row.lineItem.quantity,
-          unitPrice: row.lineItem.unitPrice ?? "0",
-        }))
+        lineItems.map((row: LineItemWithPart) => row.lineItem)
       ),
     [lineItems]
   );
@@ -284,49 +283,44 @@ export default function OrderDetailPage() {
     restoreLineItemFetcher.submit(formData, { method: "post" });
   };
 
-  useEffect(() => {
-    if (lineItemFetcher.state === "idle" && lineItemFetcher.data) {
-      const data = lineItemFetcher.data as {
-        success?: boolean;
-        error?: string;
-        lineItem?: unknown;
-      };
-      if (data.success || data.lineItem) {
-        revalidator.revalidate();
-      } else if (data.error) {
-        alert(`Failed to update line item: ${data.error}`);
-      }
+  useFetcherResult(lineItemFetcher, (result) => {
+    const data = result as {
+      success?: boolean;
+      error?: string;
+      lineItem?: unknown;
+    };
+    if (data.success || data.lineItem) {
+      revalidator.revalidate();
+    } else if (data.error) {
+      alert(`Failed to update line item: ${data.error}`);
     }
-  }, [lineItemFetcher.state, lineItemFetcher.data, revalidator]);
+  });
 
-  useEffect(() => {
-    if (trackingFetcher.state === "idle" && trackingFetcher.data) {
-      if (trackingFetcher.data.success) {
-        revalidator.revalidate();
-      } else if (
-        trackingFetcher.data.error &&
-        directShipPendingRef.current
-      ) {
-        alert(`Failed to ship order: ${trackingFetcher.data.error}`);
-      }
-      directShipPendingRef.current = false;
+  useFetcherResult(trackingFetcher, (data) => {
+    if (data.success) {
+      revalidator.revalidate();
+    } else if (data.error && directShipPendingRef.current) {
+      alert(`Failed to ship order: ${data.error}`);
     }
-  }, [trackingFetcher.state, trackingFetcher.data, revalidator]);
+    directShipPendingRef.current = false;
+  });
 
-  useEffect(() => {
-    if (restoreLineItemFetcher.state === "idle" && restoreLineItemFetcher.data) {
-      const data = restoreLineItemFetcher.data as {
-        success?: boolean;
-        error?: string;
-      };
-      setRestoringArchivedLineItemId(null);
-      if (data.success) {
-        revalidator.revalidate();
-      } else if (data.error) {
-        alert(`Failed to restore line item: ${data.error}`);
-      }
+  useFetcherResult(restoreLineItemFetcher, (result) => {
+    const data = result as { success?: boolean; error?: string };
+    setRestoringArchivedLineItemId(null);
+    if (data.success) {
+      revalidator.revalidate();
+    } else if (data.error) {
+      alert(`Failed to restore line item: ${data.error}`);
     }
-  }, [restoreLineItemFetcher.state, restoreLineItemFetcher.data, revalidator]);
+  });
+
+  useFetcherResult(orderEditFetcher, (result) => {
+    const { error } = result as { error?: string };
+    if (!error) return;
+    alert(`Failed to update order: ${error}`);
+    setEditOrderModalOpen(true);
+  });
 
   const handleDrawingUpload = useCallback(
     (partId: string, files: FileList | null) => {
@@ -439,12 +433,12 @@ export default function OrderDetailPage() {
     (submitData: FormData) => {
       const hasUpload = !!submitData.get("file");
       submitData.append("intent", hasUpload ? "createLineItemWithUpload" : "createLineItem");
-      lineItemFetcher.submit(submitData, {
+      addLineItemFetcher.submit(submitData, {
         method: "post",
         encType: hasUpload ? "multipart/form-data" : "application/x-www-form-urlencoded",
       });
     },
-    [lineItemFetcher]
+    [addLineItemFetcher]
   );
 
   const handleSaveLineItemField = useCallback(
@@ -621,21 +615,17 @@ export default function OrderDetailPage() {
     }
   }, [checkoutAddressImportFetcher.state, checkoutAddressModalOpen]);
 
-  useEffect(() => {
+  useFetcherResult(checkoutAddressImportFetcher, (result) => {
     if (!checkoutAddressModalOpen) return;
-    if (checkoutAddressImportFetcher.state !== "idle") return;
-    const d = checkoutAddressImportFetcher.data as
-      | {
-          kind?: string;
-          message?: string;
-          reason?: string;
-          preview?: CheckoutAddressConflictPreview;
-          success?: boolean;
-          updated?: boolean;
-          error?: string;
-        }
-      | undefined;
-    if (!d) return;
+    const d = result as {
+      kind?: string;
+      message?: string;
+      reason?: string;
+      preview?: CheckoutAddressConflictPreview;
+      success?: boolean;
+      updated?: boolean;
+      error?: string;
+    };
 
     if (d.kind === "error" || d.error) {
       setCheckoutErrorMessage(d.message ?? d.error ?? "Import failed.");
@@ -687,12 +677,7 @@ export default function OrderDetailPage() {
         setCheckoutAddressPhase("noop");
       }
     }
-  }, [
-    checkoutAddressImportFetcher.state,
-    checkoutAddressImportFetcher.data,
-    checkoutAddressModalOpen,
-    revalidator,
-  ]);
+  });
 
   const startCheckoutAddressImport = () => {
     setCheckoutErrorMessage(undefined);
@@ -883,6 +868,9 @@ export default function OrderDetailPage() {
       if (e.key === "Escape") {
         setEditOrderModalOpen(false);
       } else if (e.key === "Enter") {
+        // Enter on Cancel or a calendar day presses that button instead.
+        const button = (e.target as Element).closest("button");
+        if (button && editOrderDialogRef.current?.contains(button)) return;
         e.preventDefault();
         handleEditOrderSubmit();
       }
@@ -926,15 +914,6 @@ export default function OrderDetailPage() {
     () => normalizeOrderLineItems(lineItems as LineItemWithPart[]),
     [lineItems]
   );
-
-  // For debugging: calculate from line items to verify stored total is correct
-  // const calculatedFromLineItems = lineItems
-  //   .reduce((sum: number, item: LineItemWithPart) => {
-  //     const quantity = item.lineItem?.quantity || 0;
-  //     const unitPrice = parseFloat(item.lineItem?.unitPrice || "0");
-  //     return sum + quantity * unitPrice;
-  //   }, 0)
-  //   .toString();
 
   // Vendor pay is now stored as a dollar amount
   const vendorPayAmount = parseFloat(order.vendorPay || "0");
@@ -1715,6 +1694,7 @@ export default function OrderDetailPage() {
         isOpen={lineItemModalOpen}
         onClose={() => setLineItemModalOpen(false)}
         onSubmit={handleAddLineItemSubmit}
+        fetcher={addLineItemFetcher}
         context="order"
         positiveSubtotalForDiscount={orderPositiveSubForAddLineModal}
         customerId={order.customerAccountId}
@@ -1893,7 +1873,7 @@ export default function OrderDetailPage() {
       {/* Assign Shop Modal */}
       {assignShopModalOpen && (
         <div className="fixed inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 shadow-xl">
+          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto shadow-xl">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
                 Assign Shop to Order
@@ -1961,7 +1941,7 @@ export default function OrderDetailPage() {
       {/* Manage Vendor Modal */}
       {manageVendorModalOpen && (
         <div className="fixed inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 shadow-xl">
+          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto shadow-xl">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
                 Manage Vendor
@@ -2035,7 +2015,10 @@ export default function OrderDetailPage() {
       {/* Edit Order Modal */}
       {editOrderModalOpen && (
         <div className="fixed inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 shadow-xl">
+          <div
+            ref={editOrderDialogRef}
+            className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto shadow-xl"
+          >
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
                 Edit Order Information

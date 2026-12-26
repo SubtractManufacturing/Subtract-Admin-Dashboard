@@ -20,12 +20,18 @@
     "prestart": "drizzle-kit migrate && node build/cutover-startup.js",
     "prestart:worker": "node build/cutover-startup.js",
     "typecheck": "tsc && tsc --noEmit -p tsconfig.test.json",
-    "test": "vitest run --exclude \"**/*.integration.test.ts\"",
-    "test:watch": "vitest --exclude \"**/*.integration.test.ts\"",
-    "test:ci": "vitest run && npm run test:serial",
-    "test:serial": "vitest run --config vitest.serial.config.ts",
-    "s3mock:local": "docker run --rm -p 9090:9090 -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=rfq-contract,rfq-intake-contract adobe/s3mock",
-    "test:coverage": "vitest run --coverage --exclude \"**/*.integration.test.ts\"",
+    "test": "vitest run --project unit",
+    "test:watch": "vitest --project unit",
+    "test:integration": "vitest run --project integration --project serial",
+    "test:serial": "vitest run --project serial",
+    "test:ci": "vitest run --coverage",
+    "test:coverage": "vitest run --coverage",
+    "test:audit": "node scripts/test-audit.mjs",
+    "test:bugs": "node scripts/known-bugs.mjs",
+    "test:services:up": "node scripts/test-services.mjs up",
+    "test:services:down": "node scripts/test-services.mjs down",
+    "test:e2e": "playwright test",
+    "test:docker": "node scripts/docker-smoke.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
@@ -40,7 +46,8 @@
   },
   "lint-staged": {
     "**/*.{ts,tsx}": [
-      "eslint --cache --cache-location ./node_modules/.cache/eslint --fix"
+      "eslint --cache --cache-location ./node_modules/.cache/eslint --fix",
+      "vitest related --run --project unit --passWithNoTests"
     ]
   },
   "dependencies": {
@@ -82,8 +89,13 @@
     "tslib": "^2.8.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@babel/traverse": "^7.28.0",
+    "@playwright/test": "^1.66.1",
     "@remix-run/dev": "^2.17.5",
+    "@remix-run/testing": "^2.17.5",
+    "@stryker-mutator/core": "^10.2.0",
+    "@stryker-mutator/vitest-runner": "^10.2.0",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
@@ -102,9 +114,11 @@
     "eslint-plugin-jsx-a11y": "^6.8.0",
     "eslint-plugin-react": "^7.33.2",
     "eslint-plugin-react-hooks": "^4.6.0",
+    "fast-check": "^5.0.1",
     "happy-dom": "^20.10.4",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
+    "msw": "^2.15.0",
     "postcss": "^8.5.6",
     "remix-flat-routes": "^0.8.5",
     "tailwindcss": "^3.4.17",
@@ -115,6 +129,9 @@
     "vitest": "^4.1.5"
   },
   "overrides": {
+    "html-to-text": {
+      "htmlparser2": "^12.0.0"
+    },
     "rollup": "npm:@rollup/wasm-node",
     "glob": "^10.5.0",
     "@remix-run/router": "1.23.4",

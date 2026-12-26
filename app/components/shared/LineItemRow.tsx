@@ -97,7 +97,6 @@ export function LineItemRow({
   const drawingInputRef = useRef<HTMLInputElement>(null);
   const lineItemNameInputRef = useRef<HTMLInputElement>(null);
   const part = item.part;
-  const rowTotal = (item.quantity || 0) * parseFloat(item.unitPrice || "0");
   const totalColumns = showActions ? 7 : 6;
   const partAssetEntity = entityType === "quote" ? "quote_part" : "part";
 
@@ -511,9 +510,7 @@ export function LineItemRow({
                   : undefined
               }
             >
-              {formatCurrency(
-                entityType === "quote" ? item.totalPrice || "0" : rowTotal.toString()
-              )}
+              {formatCurrency(item.totalPrice)}
             </button>
           )}
         </td>

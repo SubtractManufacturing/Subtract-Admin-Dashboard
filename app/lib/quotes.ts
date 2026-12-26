@@ -1,5 +1,5 @@
 import { writeStage } from "./organizations/write-stage.server";
-import { saveLinks } from "./organizations/links.server";
+import { lockCustomerAccount, saveLinks } from "./organizations/links.server";
 /**
  * Quotes Management Module
  *
@@ -29,7 +29,7 @@ import {
   partDrawings,
   cadFileVersions,
 } from "./db/schema.js";
-import { eq, desc, asc, and, lte, isNull, sql } from "drizzle-orm";
+import { eq, desc, asc, and, inArray, lte, isNull, sql } from "drizzle-orm";
 import type { AddressFields, Customer, Vendor } from "./organizations/types.js";
 import {
   loadAccountRecord,
@@ -39,16 +39,25 @@ import type {
   QuoteLineItem,
   QuotePart,
   Quote,
+  NewOrderLineItem,
   NewQuote,
 } from "./db/schema.js";
 import { normalizePoNumber } from "./customer-po.js";
 import {
-  getNextQuoteNumber,
-  generateUniqueOrderNumber,
+  allocateOrderNumber,
+  insertWithNextQuoteNumber,
+  lockQuoteNumbers,
 } from "./number-generator.js";
+import { extendedFromQuoteLine, roundMoney, sumMoney } from "./lineItemPricing.js";
+import {
+  ACCEPTED_QUOTE_ERROR,
+  hasPendingMeshConversion,
+  isQuoteAccepted,
+  pricingLockReason,
+} from "./quote-detail/acceptance.js";
 import { createEvent } from "./events.js";
 import { isFeatureEnabled, FEATURE_FLAGS } from "./featureFlags.js";
-import { uploadFile, copyFile } from "./s3.server.js";
+import { copyFile, deleteFile, extractS3Key, uploadFile } from "./s3.server.js";
 import { getEnv } from "./env.server.js";
 import { triggerQuotePartMeshConversion } from "./quote-part-mesh-converter.server.js";
 import { generatePdfThumbnail, isPdfFile } from "./pdf-thumbnail.server.js";
@@ -61,6 +70,7 @@ import crypto from "crypto";
 import {
   addBusinessDays,
   businessDaysFrom,
+  endOfAppCalendarDay,
   startOfTodayInAppTz,
 } from "./business-days.js";
 
@@ -145,6 +155,30 @@ export type QuoteEventContext = {
   userId?: string;
   userEmail?: string;
 };
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** A refusal whose message is written for the person who asked. */
+class QuoteRefusal extends Error {}
+
+/**
+ * Lock a quote until the transaction ends, so it cannot be accepted or priced
+ * by someone else meanwhile. Throws when it was already accepted.
+ */
+export async function lockUnacceptedQuote(tx: Tx, quoteId: number): Promise<Quote> {
+  const [quote] = await tx.select().from(quotes).where(eq(quotes.id, quoteId)).for("update");
+  if (!quote) throw new QuoteRefusal("Quote not found");
+  if (isQuoteAccepted(quote)) throw new QuoteRefusal(ACCEPTED_QUOTE_ERROR);
+  return quote;
+}
+
+/** Like {@link lockUnacceptedQuote}, to change lines or prices: a sent quote must be revised first. */
+export async function lockEditableQuote(tx: Tx, quoteId: number): Promise<Quote> {
+  const quote = await lockUnacceptedQuote(tx, quoteId);
+  const reason = pricingLockReason(quote);
+  if (reason) throw new QuoteRefusal(reason);
+  return quote;
+}
 
 export async function getQuotes(
   includeArchived = false
@@ -282,14 +316,10 @@ export async function getQuote(id: number): Promise<QuoteWithRelations | null> {
   }
 }
 
-export async function createQuote(
-  input: QuoteInput,
-  context?: QuoteEventContext
-): Promise<Quote | null> {
-  try {
-    const quoteNumber = input.quoteNumber || (await getNextQuoteNumber());
-
-    const [newQuote] = await db.transaction(async tx => saveLinks(tx, "quotes", null, input, legacy => tx
+async function insertQuote(tx: Tx, input: QuoteInput, context?: QuoteEventContext) {
+  if (!input.quoteNumber) await lockQuoteNumbers(tx);
+  const [quote] = await saveLinks(tx, "quotes", null, input, legacy => {
+    const insert = (quoteNumber: string) => tx
       .insert(quotes)
       .values({
         quoteNumber,
@@ -301,32 +331,52 @@ export async function createQuote(
         expirationDays: input.expirationDays,
         createdById: input.createdById || context?.userId,
         rejectionReason: input.rejectionReason,
-      })
-      .returning()));
+      });
+    return input.quoteNumber
+      ? insert(input.quoteNumber).returning()
+      : insertWithNextQuoteNumber(tx, (quoteNumber) =>
+          insert(quoteNumber).onConflictDoNothing({ target: quotes.quoteNumber }).returning());
+  });
 
-    // Log event
-    await createEvent({
-      entityType: "quote",
-      entityId: newQuote.id.toString(),
-      eventType: "quote_created",
-      eventCategory: "system",
-      title: "Quote Created",
-      description: `Quote ${quoteNumber} was created`,
-      metadata: {
-        quoteNumber,
-        customerAccountId: input.customerAccountId,
-        status: newQuote.status,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
+  // Log event
+  await createEvent({
+    entityType: "quote",
+    entityId: quote.id.toString(),
+    eventType: "quote_created",
+    eventCategory: "system",
+    title: "Quote Created",
+    description: `Quote ${quote.quoteNumber} was created`,
+    metadata: {
+      quoteNumber: quote.quoteNumber,
+      customerAccountId: quote.customerAccountId,
+      status: quote.status,
+    },
+    userId: context?.userId,
+    userEmail: context?.userEmail,
+  }, tx);
+  return quote;
+}
 
-    return newQuote;
+export async function createQuote(
+  input: QuoteInput,
+  context?: QuoteEventContext
+): Promise<Quote | null> {
+  try {
+    return await db.transaction((tx) => insertQuote(tx, input, context));
   } catch (error) {
     console.error("Error creating quote:", error);
     return null;
   }
 }
+
+/** What may still change on an accepted quote, besides saving Accepted again: nothing that was agreed. */
+const ACCEPTED_QUOTE_FIELDS = [
+  "ndaRequired",
+  "stripePaymentLinkUrl",
+  "stripePaymentLinkId",
+  "stripePaymentLinkActive",
+  "rejectionReason",
+];
 
 export async function updateQuote(
   id: number,
@@ -334,61 +384,67 @@ export async function updateQuote(
   context?: QuoteEventContext
 ): Promise<Quote | null> {
   try {
-    const oldQuote = await getQuote(id);
-    if (!oldQuote) {
-      throw new Error("Quote not found");
-    }
-
-    const updateData: Partial<Omit<NewQuote, "quoteNumber">> = {
-      ...updates,
-      updatedAt: new Date(),
-    };
-
-    // Handle status transitions
-    if (updates.status === "Sent" && oldQuote.status !== "Sent") {
-      updateData.sentAt = new Date();
-
-      // Calculate validUntil if not already set
-      if (!updateData.validUntil) {
-        const expirationDays =
-          updates.expirationDays || oldQuote.expirationDays || 14;
-        const validUntil = new Date();
-        validUntil.setDate(validUntil.getDate() + expirationDays);
-        updateData.validUntil = validUntil;
+    const { oldQuote, updatedQuote } = await db.transaction(async (tx) => {
+      // Decide on the row as it is once locked: someone may have just accepted it.
+      await writeStage(tx);
+      const [oldQuote] = await tx.select().from(quotes).where(eq(quotes.id, id)).for("update");
+      if (!oldQuote) {
+        throw new Error("Quote not found");
       }
-    }
+      if (
+        isQuoteAccepted(oldQuote) &&
+        Object.entries(updates).some(([field, value]) =>
+          value !== undefined && !ACCEPTED_QUOTE_FIELDS.includes(field) &&
+          !(field === "status" && value === "Accepted"))
+      ) {
+        throw new QuoteRefusal(ACCEPTED_QUOTE_ERROR);
+      }
 
-    if (
-      updates.status &&
-      oldQuote.status === "Sent" &&
-      updates.status !== "Sent"
-    ) {
-      updateData.sentAt = null;
-    }
+      const updateData: Partial<Omit<NewQuote, "quoteNumber">> = {
+        ...updates,
+        updatedAt: new Date(),
+      };
 
-    if (updates.status === "Accepted" && oldQuote.status !== "Accepted") {
-      updateData.acceptedAt = new Date();
-    }
+      // Handle status transitions
+      if (updates.status === "Sent" && oldQuote.status !== "Sent") {
+        updateData.sentAt = new Date();
 
-    if (updates.status === "Expired" && oldQuote.status !== "Expired") {
-      updateData.expiredAt = new Date();
-    }
-
-    const ndaChanged =
-      updates.ndaRequired !== undefined &&
-      updates.ndaRequired !== oldQuote.ndaRequired;
-
-    let updatedQuote: Quote;
-    if (ndaChanged) {
-      updatedQuote = await db.transaction(async (tx) => {
-        const [quote] = await saveLinks(tx, "quotes", id, updates, legacy => tx
-          .update(quotes)
-          .set({ ...updateData, ...legacy })
-          .where(eq(quotes.id, id))
-          .returning());
-        if (!quote) {
-          throw new Error("Quote not found");
+        // Calculate validUntil if not already set
+        if (!updateData.validUntil) {
+          const expirationDays =
+            updates.expirationDays || oldQuote.expirationDays || 14;
+          const validUntil = new Date();
+          validUntil.setDate(validUntil.getDate() + expirationDays);
+          updateData.validUntil = endOfAppCalendarDay(validUntil);
         }
+      }
+
+      if (
+        updates.status &&
+        oldQuote.status === "Sent" &&
+        updates.status !== "Sent"
+      ) {
+        updateData.sentAt = null;
+      }
+
+      if (updates.status === "Accepted" && oldQuote.status !== "Accepted") {
+        updateData.acceptedAt = new Date();
+      }
+
+      if (updates.status === "Expired" && oldQuote.status !== "Expired") {
+        updateData.expiredAt = new Date();
+      }
+
+      const [updatedQuote] = await saveLinks(tx, "quotes", id, updates, legacy => tx
+        .update(quotes)
+        .set({ ...updateData, ...legacy })
+        .where(eq(quotes.id, id))
+        .returning());
+
+      if (
+        updates.ndaRequired !== undefined &&
+        updates.ndaRequired !== oldQuote.ndaRequired
+      ) {
         await createEvent(
           {
             entityType: "quote",
@@ -406,19 +462,9 @@ export async function updateQuote(
           },
           tx,
         );
-        return quote;
-      });
-    } else {
-      const [quote] = await db.transaction(async tx => saveLinks(tx, "quotes", id, updates, legacy => tx
-        .update(quotes)
-        .set({ ...updateData, ...legacy })
-        .where(eq(quotes.id, id))
-        .returning()));
-      if (!quote) {
-        throw new Error("Quote not found");
       }
-      updatedQuote = quote;
-    }
+      return { oldQuote, updatedQuote };
+    });
 
     // Log status change events
     if (updates.status && updates.status !== oldQuote.status) {
@@ -614,6 +660,47 @@ export async function restoreQuote(
   }
 }
 
+/** Why these lines and parts cannot become an order yet; null when they can. */
+function conversionProblem(
+  total: string | null,
+  lineItems: QuoteLineItem[],
+  parts: QuotePart[],
+): string | null {
+  if (lineItems.length === 0) {
+    return "Cannot convert quote with no line items";
+  }
+
+  for (const item of lineItems) {
+    if (item.quantity <= 0) {
+      return `Line item has invalid quantity: ${item.quantity}`;
+    }
+    const unitPrice = parseFloat(item.unitPrice || "0");
+    if (item.quotePartId != null && unitPrice < 0) {
+      return `Part-linked line item has invalid price: ${unitPrice}`;
+    }
+  }
+
+  if (parseFloat(total || "0") <= 0) {
+    return "Cannot convert quote with $0 total";
+  }
+
+  // Drawing-only parts with copied placeholder mesh use conversionStatus "completed"; without a global placeholder they use "skipped" and do not block.
+  const pendingConversions = parts.filter(hasPendingMeshConversion);
+  if (pendingConversions.length > 0) {
+    return `Cannot convert quote while ${pendingConversions.length} part(s) have pending mesh conversions. Please wait for all conversions to complete.`;
+  }
+
+  for (const part of parts) {
+    if (!part.partName || part.partName.trim() === "") {
+      return `Quote part ${part.partNumber} is missing a name`;
+    }
+    if (!lineItems.some((item) => item.quotePartId === part.id)) {
+      return `Quote part ${part.partName} has no associated line item with pricing`;
+    }
+  }
+  return null;
+}
+
 export type ConvertQuoteToOrderOptions = {
   /** Customer PO number stored on the new order. */
   poNumber?: string | null;
@@ -656,111 +743,53 @@ export async function convertQuoteToOrder(
       };
     }
 
-    // Validation: Ensure quote has line items
-    if (!quote.lineItems || quote.lineItems.length === 0) {
-      return {
-        success: false,
-        error: "Cannot convert quote with no line items",
-      };
-    }
+    // Start a transaction
+    const result = await db.transaction(async (tx) => {
+      await writeStage(tx);
+      // Lock the document before its account, as address edits do.
+      const [current] = await tx.select().from(quotes).where(eq(quotes.id, quoteId)).for("update");
+      if (current?.convertedToOrderId)
+        throw new QuoteRefusal("Quote has already been converted to an order");
+      if (!current || current.status !== quote.status ||
+          current.customerAccountId !== quote.customerAccountId || current.vendorAccountId !== quote.vendorAccountId)
+        throw new QuoteRefusal("Quote changed. Reload before converting.");
 
-    // Validation: Ensure all line items have valid quantities and prices
-    for (const item of quote.lineItems) {
-      if (item.quantity <= 0) {
-        return {
-          success: false,
-          error: `Line item has invalid quantity: ${item.quantity}`,
-        };
-      }
-      const unitPrice = parseFloat(item.unitPrice || "0");
-      if (item.quotePartId != null && unitPrice < 0) {
-        return {
-          success: false,
-          error: `Part-linked line item has invalid price: ${unitPrice}`,
-        };
-      }
-    }
+      // Lines and parts cannot change any more: read what is being accepted.
+      const lineItems = await tx
+        .select()
+        .from(quoteLineItems)
+        .where(and(eq(quoteLineItems.quoteId, quoteId), eq(quoteLineItems.isArchived, false)))
+        .orderBy(quoteLineItems.sortOrder, quoteLineItems.id);
+      const quotePartRows = await tx
+        .select()
+        .from(quoteParts)
+        .where(and(eq(quoteParts.quoteId, quoteId), eq(quoteParts.isArchived, false)))
+        .orderBy(asc(quoteParts.createdAt));
+      const problem = conversionProblem(current.total, lineItems, quotePartRows);
+      if (problem) throw new QuoteRefusal(problem);
 
-    // Validation: Ensure quote total is greater than 0
-    const total = parseFloat(quote.total || "0");
-    if (total <= 0) {
-      return { success: false, error: "Cannot convert quote with $0 total" };
-    }
-
-    // Additional validation: Check if any quote parts have pending conversions
-    // Drawing-only parts with copied placeholder mesh use conversionStatus "completed"; without a global placeholder they use "skipped" and do not block.
-    if (quote.parts && quote.parts.length > 0) {
-      const pendingConversions = quote.parts.filter(
-        (part) =>
-          part.conversionStatus === "in_progress" ||
-          part.conversionStatus === "queued" ||
-          (part.conversionStatus === "pending" && part.partFileUrl)
-      );
-
-      if (pendingConversions.length > 0) {
-        return {
-          success: false,
-          error: `Cannot convert quote while ${pendingConversions.length} part(s) have pending mesh conversions. Please wait for all conversions to complete.`,
-        };
-      }
-
-      // Warn about failed conversions but allow conversion to proceed
-      const failedConversions = quote.parts.filter(
+      const failedConversions = quotePartRows.filter(
         (part) => part.conversionStatus === "failed"
       );
-
       if (failedConversions.length > 0) {
         console.warn(
           `Converting quote ${quoteId} with ${failedConversions.length} failed mesh conversions`
         );
       }
 
-      // Validate that all quote parts have required fields
-      for (const part of quote.parts) {
-        if (!part.partName || part.partName.trim() === "") {
-          return {
-            success: false,
-            error: `Quote part ${part.partNumber} is missing a name`,
-          };
-        }
+      // Every write below points at the customer, so take its lock once, up front.
+      if (current.customerAccountId) await lockCustomerAccount(tx, current.customerAccountId);
 
-        // Check if part has a corresponding line item
-        const hasLineItem = quote.lineItems?.some(
-          (item) => item.quotePartId === part.id
-        );
-        if (!hasLineItem) {
-          return {
-            success: false,
-            error: `Quote part ${part.partName} has no associated line item with pricing`,
-          };
-        }
-      }
-    }
-
-    // Generate a unique order number BEFORE the transaction
-    // This uses retry logic to handle race conditions
-    const orderNumber = await generateUniqueOrderNumber();
-
-    // Start a transaction
-    const result = await db.transaction(async (tx) => {
-      await writeStage(tx);
-      // Lock the document before its account, as address edits do.
-      const [current] = await tx.select().from(quotes).where(eq(quotes.id, quoteId)).for("update");
-      if (!current || current.convertedToOrderId || current.status !== quote.status ||
-          current.customerAccountId !== quote.customerAccountId || current.vendorAccountId !== quote.vendorAccountId)
-        throw new Error("Quote changed. Reload before converting.");
-      // Calculate total from quote line items to ensure accuracy
-      const calculatedTotal =
-        quote.lineItems?.reduce((sum, item) => {
-          return sum + item.quantity * parseFloat(item.unitPrice || "0");
-        }, 0) || 0;
+      // The customer pays the quoted line totals. A unit price is rounded to
+      // cents, so multiplying it back up can give a different amount.
+      const calculatedTotal = sumMoney(lineItems.map(extendedFromQuoteLine));
 
       // Calculate vendor pay as 70% of total by default
-      const defaultVendorPay = (calculatedTotal * 0.7).toFixed(2);
+      const defaultVendorPay = roundMoney(calculatedTotal * 0.7).toFixed(2);
 
       const placedAt = startOfTodayInAppTz();
-      const min = quote.leadTimeBusinessDaysMin;
-      const max = quote.leadTimeBusinessDaysMax;
+      const min = current.leadTimeBusinessDaysMin;
+      const max = current.leadTimeBusinessDaysMax;
       const hasLeadTime =
         min != null && max != null && min >= 0 && max >= min;
 
@@ -783,48 +812,13 @@ export async function convertQuoteToOrder(
         };
       }
 
-      const [order] = await saveLinks(tx, "orders", null, quote, legacy => tx
-        .insert(orders)
-        .values({
-          orderNumber,
-          ...legacy,
-          customerAccountId: quote.customerAccountId,
-          vendorAccountId: quote.vendorAccountId,
-          sourceQuoteId: quoteId,
-          status: "Pending",
-          ndaRequired: quote.ndaRequired,
-          totalPrice: calculatedTotal.toFixed(2),
-          vendorPay: defaultVendorPay,
-          poNumber: normalizePoNumber(options?.poNumber),
-          ...deliveryFields,
-        })
-        .returning());
-
-      // Update quote with converted order ID and status
-      // Use atomic check to prevent race condition - only update if not already converted
-      const acceptedAt = new Date();
-      const updatedQuotes = await tx
-        .update(quotes)
-        .set({
-          convertedToOrderId: order.id,
-          status: "Accepted",
-          acceptedAt,
-          updatedAt: acceptedAt,
-        })
-        .where(and(eq(quotes.id, quoteId), isNull(quotes.convertedToOrderId)))
-        .returning();
-
-      // If no rows were updated, quote was already converted by another request
-      if (updatedQuotes.length === 0) {
-        throw new Error("Quote has already been converted to an order");
-      }
-
       // Track which line items have been processed (those with associated parts)
       const processedLineItemIds = new Set<number>();
+      const newOrderLines: Omit<NewOrderLineItem, "orderId">[] = [];
 
       // Convert quote parts to customer parts and create order line items
-      if (quote.parts && quote.parts.length > 0) {
-        for (const quotePart of quote.parts) {
+      if (quotePartRows.length > 0) {
+        for (const quotePart of quotePartRows) {
           try {
             const usesPlaceholder = quotePartUsesPlaceholderCad(
               quotePart.specifications
@@ -868,30 +862,19 @@ export async function convertQuoteToOrder(
             let newPartMeshUrl: string | null = null;
             let newThumbnailUrl: string | null = null;
 
-            // Helper to extract S3 key from URL or path
-            const extractS3Key = (urlOrPath: string): string | null => {
-              if (!urlOrPath) return null;
-              // Handle full URLs - extract everything starting from 'quote-parts/' or 'parts/'
-              if (urlOrPath.startsWith("http")) {
-                const quotePartsIdx = urlOrPath.indexOf("quote-parts/");
-                if (quotePartsIdx >= 0) {
-                  return urlOrPath.substring(quotePartsIdx);
-                }
-                const partsIdx = urlOrPath.indexOf("parts/");
-                if (partsIdx >= 0) {
-                  return urlOrPath.substring(partsIdx);
-                }
-                return null;
-              }
-              // Handle relative paths
-              if (
-                urlOrPath.startsWith("quote-parts/") ||
-                urlOrPath.startsWith("parts/")
-              ) {
-                return urlOrPath;
-              }
-              return urlOrPath;
-            };
+
+            const quotePartVersions = await tx
+              .select()
+              .from(cadFileVersions)
+              .where(
+                and(
+                  eq(cadFileVersions.entityType, "quote_part"),
+                  eq(cadFileVersions.entityId, quotePart.id)
+                )
+              );
+            // Its own revision's folder: revisions often share a file name.
+            const currentVersion =
+              quotePartVersions.find((version) => version.isCurrentVersion)?.version ?? 1;
 
             // Copy CAD source file (never copy Settings placeholder into customer parts)
             if (!usesPlaceholder && quotePart.partFileUrl) {
@@ -900,7 +883,7 @@ export async function convertQuoteToOrder(
                 if (sourceKey) {
                   // Extract filename from source key
                   const fileName = sourceKey.split("/").pop() || "cad-file";
-                  const destKey = `parts/${customerPart.id}/source/v1/${fileName}`;
+                  const destKey = `parts/${customerPart.id}/source/v${currentVersion}/${fileName}`;
                   await copyFile(sourceKey, destKey);
                   newPartFileUrl = destKey;
                 }
@@ -964,16 +947,6 @@ export async function convertQuoteToOrder(
               .where(eq(parts.id, customerPart.id));
 
             // Copy CAD version history from quote_part to part
-            const quotePartVersions = await tx
-              .select()
-              .from(cadFileVersions)
-              .where(
-                and(
-                  eq(cadFileVersions.entityType, "quote_part"),
-                  eq(cadFileVersions.entityId, quotePart.id)
-                )
-              );
-
             if (quotePartVersions.length > 0) {
               for (const version of quotePartVersions) {
                 try {
@@ -1071,14 +1044,13 @@ export async function convertQuoteToOrder(
             }
 
             // Find the corresponding line item for this quote part
-            const lineItem = quote.lineItems?.find(
+            const lineItem = lineItems.find(
               (li) => li.quotePartId === quotePart.id
             );
 
             if (lineItem) {
               // Create order line item with reference to the new customer part
-              await tx.insert(orderLineItems).values({
-                orderId: order.id,
+              newOrderLines.push({
                 partId: customerPart.id,
                 // Use the quote line item's customer-facing label; quote part name
                 // remains the underlying CAD identity and is not updated on rename.
@@ -1087,6 +1059,7 @@ export async function convertQuoteToOrder(
                   lineItem.description || quotePart.description || "",
                 quantity: lineItem.quantity,
                 unitPrice: lineItem.unitPrice,
+                totalPrice: lineItem.totalPrice,
                 notes: lineItem.notes || null,
               });
 
@@ -1111,26 +1084,59 @@ export async function convertQuoteToOrder(
       }
 
       // Now handle any line items that don't have associated parts
-      if (quote.lineItems && quote.lineItems.length > 0) {
-        const unprocessedLineItems = quote.lineItems.filter(
-          (item) => !processedLineItemIds.has(item.id)
-        );
-
-        if (unprocessedLineItems.length > 0) {
-          // Create order line items for items without parts
-          await tx.insert(orderLineItems).values(
-            unprocessedLineItems.map((item) => ({
-              orderId: order.id,
-              partId: null,
-              name: item.name || `Line item from quote ${quote.quoteNumber}`,
-              description: item.description || "",
-              quantity: item.quantity,
-              unitPrice: item.unitPrice,
-              notes: item.notes || null,
-            }))
-          );
-        }
+      for (const item of lineItems) {
+        if (processedLineItemIds.has(item.id)) continue;
+        newOrderLines.push({
+          partId: null,
+          name: item.name || `Line item from quote ${quote.quoteNumber}`,
+          description: item.description || "",
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          totalPrice: item.totalPrice,
+          notes: item.notes || null,
+        });
       }
+
+      // Last, because everyone else who numbers an order waits from here on.
+      const [order] = await saveLinks(tx, "orders", null, quote, async legacy => tx
+        .insert(orders)
+        .values({
+          orderNumber: await allocateOrderNumber(tx),
+          ...legacy,
+          customerAccountId: quote.customerAccountId,
+          vendorAccountId: quote.vendorAccountId,
+          sourceQuoteId: quoteId,
+          status: "Pending",
+          ndaRequired: current.ndaRequired,
+          totalPrice: calculatedTotal.toFixed(2),
+          vendorPay: defaultVendorPay,
+          poNumber: normalizePoNumber(options?.poNumber),
+          ...deliveryFields,
+        })
+        .returning());
+
+      // Update quote with converted order ID and status
+      // Use atomic check to prevent race condition - only update if not already converted
+      const acceptedAt = new Date();
+      const updatedQuotes = await tx
+        .update(quotes)
+        .set({
+          convertedToOrderId: order.id,
+          status: "Accepted",
+          acceptedAt,
+          updatedAt: acceptedAt,
+        })
+        .where(and(eq(quotes.id, quoteId), isNull(quotes.convertedToOrderId)))
+        .returning();
+
+      // If no rows were updated, quote was already converted by another request
+      if (updatedQuotes.length === 0) {
+        throw new Error("Quote has already been converted to an order");
+      }
+
+      await tx
+        .insert(orderLineItems)
+        .values(newOrderLines.map((line) => ({ ...line, orderId: order.id })));
 
       // Migrate attachments from quote to order
       const quoteAttachmentRecords = await tx
@@ -1276,9 +1282,164 @@ export async function convertQuoteToOrder(
       orderNumber: result.orderNumber,
     };
   } catch (error) {
+    if (error instanceof QuoteRefusal) return { success: false, error: error.message };
     console.error("Error converting quote to order:", error);
     return { success: false, error: "Failed to convert quote to order" };
   }
+}
+
+/** Best effort, once the part is saved: a queue that is down must not fail the quote. */
+async function startMeshConversion(quotePartId: string, partFileUrl: string) {
+  try {
+    await triggerQuotePartMeshConversion(quotePartId, partFileUrl);
+  } catch (error) {
+    console.error(`Failed to start the mesh conversion of quote part ${quotePartId}:`, error);
+  }
+}
+
+type CopiedAttachment = typeof attachments.$inferInsert;
+
+/**
+ * Copies files for a quote that is being duplicated, and remembers the copies
+ * so they can be removed when no quote comes of it.
+ */
+function quoteFileCopier() {
+  const copiedKeys: string[] = [];
+  const copy = async (sourceKey: string, destKey: string) => {
+    await copyFile(sourceKey, destKey);
+    copiedKeys.push(destKey);
+    return destKey;
+  };
+  return {
+    copy,
+    /** A file or its thumbnail that cannot be copied is left out of the duplicate. */
+    async attachment(
+      attachment: typeof attachments.$inferSelect,
+      folder: string,
+      failure: string,
+    ): Promise<CopiedAttachment | null> {
+      const keyFor = (sourceKey: string, fallback: string) =>
+        `${folder}/${sourceKey.split("/").pop() || fallback}`;
+      try {
+        return {
+          s3Bucket: attachment.s3Bucket,
+          s3Key: await copy(attachment.s3Key, keyFor(attachment.s3Key, attachment.fileName)),
+          fileName: attachment.fileName,
+          contentType: attachment.contentType,
+          fileSize: attachment.fileSize,
+          thumbnailS3Key: attachment.thumbnailS3Key
+            ? await copy(
+                attachment.thumbnailS3Key,
+                keyFor(attachment.thumbnailS3Key, "thumbnail.png"),
+              )
+            : null,
+          source: attachment.source ?? "system",
+          documentKind: attachment.documentKind,
+        };
+      } catch (copyError) {
+        console.warn(failure, copyError);
+        return null;
+      }
+    },
+    /** Remove every copy again, best effort. */
+    async discard() {
+      await Promise.allSettled(copiedKeys.map((key) => deleteFile(key)));
+    },
+  };
+}
+
+/** Copy a quote part's files to the folder of the part that will duplicate it. */
+async function copyQuotePartFiles(
+  sourcePart: QuotePart,
+  newPartId: string,
+  files: ReturnType<typeof quoteFileCopier>,
+) {
+  const folder = `quote-parts/${newPartId}`;
+  const copyStored = async (
+    stored: string | null,
+    subfolder: string,
+    fallbackName: string,
+    label: string,
+  ): Promise<string | null> => {
+    const sourceKey = stored && extractS3Key(stored);
+    if (!sourceKey) return null;
+    try {
+      const fileName = sourceKey.split("/").pop() || fallbackName;
+      return await files.copy(sourceKey, `${folder}/${subfolder}/${fileName}`);
+    } catch (copyError) {
+      console.warn(`Failed to copy ${label} for part ${sourcePart.partName}:`, copyError);
+      return null;
+    }
+  };
+
+  // The placeholder preview uses global Settings; no per-part copy.
+  const usesPlaceholder = quotePartUsesPlaceholderCad(sourcePart.specifications);
+  const partFileUrl = usesPlaceholder
+    ? null
+    : await copyStored(sourcePart.partFileUrl, "source", "cad-file", "CAD file");
+  const partMeshUrl = usesPlaceholder
+    ? null
+    : await copyStored(sourcePart.partMeshUrl, "mesh", "mesh.glb", "mesh file");
+  const thumbnailUrl = await copyStored(
+    sourcePart.thumbnailUrl,
+    "thumbnails",
+    "thumbnail.png",
+    "thumbnail",
+  );
+
+  const sourceVersions = await db
+    .select()
+    .from(cadFileVersions)
+    .where(
+      and(
+        eq(cadFileVersions.entityType, "quote_part"),
+        eq(cadFileVersions.entityId, sourcePart.id)
+      )
+    );
+  const versions: (typeof cadFileVersions.$inferInsert)[] = [];
+  for (const version of sourceVersions) {
+    const s3Key = await copyStored(
+      version.s3Key,
+      `source/v${version.version}`,
+      version.fileName,
+      `version ${version.version}`,
+    );
+    if (!s3Key) continue;
+    versions.push({
+      entityType: "quote_part",
+      entityId: newPartId,
+      version: version.version,
+      isCurrentVersion: version.isCurrentVersion,
+      s3Key,
+      fileName: version.fileName,
+      fileSize: version.fileSize,
+      contentType: version.contentType,
+      uploadedBy: version.uploadedBy,
+      uploadedByEmail: version.uploadedByEmail,
+      notes: version.notes,
+    });
+  }
+
+  // Independent attachment records (no shared refs)
+  const sourceDrawings = await db
+    .select({
+      drawing: quotePartDrawings,
+      attachment: attachments,
+    })
+    .from(quotePartDrawings)
+    .innerJoin(attachments, eq(quotePartDrawings.attachmentId, attachments.id))
+    .where(eq(quotePartDrawings.quotePartId, sourcePart.id));
+  const drawings: { version: number; attachment: CopiedAttachment }[] = [];
+  for (const { drawing, attachment } of sourceDrawings) {
+    const copied = await files.attachment(
+      attachment,
+      `${folder}/drawings`,
+      `Failed to copy drawing for part ${sourcePart.partName}:`,
+    );
+    if (copied) drawings.push({ version: drawing.version, attachment: copied });
+  }
+
+  return { partFileUrl, partMeshUrl, thumbnailUrl, versions, drawings };
 }
 
 export async function duplicateQuote(
@@ -1290,24 +1451,62 @@ export async function duplicateQuote(
   quoteNumber?: string;
   error?: string;
 }> {
+  const files = quoteFileCopier();
   try {
     const quote = await getQuote(quoteId);
     if (!quote) {
       return { success: false, error: "Quote not found" };
     }
 
-    // Generate a new quote number before the transaction
-    const newQuoteNumber = await getNextQuoteNumber();
     const includeAttachments = await isFeatureEnabled(
       FEATURE_FLAGS.DUPLICATE_INCLUDE_ATTACHMENTS
     );
 
+    // Copy the files first: copying is slow, and everyone who numbers a quote
+    // waits while the transaction below runs. The ids they are filed under are
+    // taken now, so nothing refers to them until the quote is saved.
+    const [{ newQuoteId }] = await db.execute<{ newQuoteId: number }>(
+      sql`select nextval(pg_get_serial_sequence('quotes', 'id'))::int as "newQuoteId"`
+    );
+    const copiedParts: {
+      id: string;
+      sourcePart: QuotePart;
+      files: Awaited<ReturnType<typeof copyQuotePartFiles>>;
+    }[] = [];
+    for (const sourcePart of quote.parts ?? []) {
+      const id = crypto.randomUUID();
+      copiedParts.push({ id, sourcePart, files: await copyQuotePartFiles(sourcePart, id, files) });
+    }
+    const copiedAttachments: CopiedAttachment[] = [];
+    if (includeAttachments) {
+      const sourceQuoteAttachments = await db
+        .select({
+          attachment: attachments,
+        })
+        .from(quoteAttachments)
+        .innerJoin(
+          attachments,
+          eq(quoteAttachments.attachmentId, attachments.id)
+        )
+        .where(eq(quoteAttachments.quoteId, quoteId));
+      for (const { attachment } of sourceQuoteAttachments) {
+        const copied = await files.attachment(
+          attachment,
+          `quotes/${newQuoteId}/attachments`,
+          "Failed to copy quote attachment:",
+        );
+        if (copied) copiedAttachments.push(copied);
+      }
+    }
+
     const result = await db.transaction(async (tx) => {
       // Create the new quote record
-      const [newQuote] = await saveLinks(tx, "quotes", null, quote, legacy => tx
+      await lockQuoteNumbers(tx);
+      const [newQuote] = await saveLinks(tx, "quotes", null, quote, legacy => insertWithNextQuoteNumber(tx, quoteNumber => tx
         .insert(quotes)
         .values({
-          quoteNumber: newQuoteNumber,
+          id: newQuoteId,
+          quoteNumber,
           ...legacy,
           customerAccountId: quote.customerAccountId,
           vendorAccountId: quote.vendorAccountId,
@@ -1328,9 +1527,11 @@ export async function duplicateQuote(
           leadTimeBusinessDaysMax: quote.leadTimeBusinessDaysMax,
           estimatedDeliveryDateStart: null,
           estimatedDeliveryDateEnd: null,
+          ndaRequired: quote.ndaRequired,
           isArchived: false,
         })
-        .returning());
+        .onConflictDoNothing({ target: quotes.quoteNumber })
+        .returning()));
 
       if (
         newQuote.leadTimeBusinessDaysMin != null &&
@@ -1348,228 +1549,49 @@ export async function duplicateQuote(
           .where(eq(quotes.id, newQuote.id));
       }
 
+      // The source's conversion job finishes the source only, so these need their own.
+      const toConvert: { id: string; partFileUrl: string }[] = [];
+
       // Map old quote part IDs to new quote part IDs for line item linking
       const partIdMap = new Map<string, string>();
 
       // Duplicate quote parts
-      if (quote.parts && quote.parts.length > 0) {
-        for (const sourcePart of quote.parts) {
-          const [newPart] = await tx
-            .insert(quoteParts)
-            .values({
-              quoteId: newQuote.id,
-              partNumber: sourcePart.partNumber,
-              partName: sourcePart.partName,
-              description: sourcePart.description,
-              material: sourcePart.material,
-              finish: sourcePart.finish,
-              tolerance: sourcePart.tolerance,
-              specifications: sourcePart.specifications,
-              // URLs will be updated after copying files
-              thumbnailUrl: null,
-              partFileUrl: null,
-              partMeshUrl: null,
-              conversionStatus: sourcePart.conversionStatus || "pending",
-              meshConversionError: sourcePart.meshConversionError,
-              meshConversionJobId: null,
-              meshConversionStartedAt: null,
-              meshConversionCompletedAt: null,
-            })
-            .returning();
+      for (const { id, sourcePart, files: copied } of copiedParts) {
+        const converting = hasPendingMeshConversion(sourcePart);
+        await tx.insert(quoteParts).values({
+          id,
+          quoteId: newQuote.id,
+          partNumber: sourcePart.partNumber,
+          partName: sourcePart.partName,
+          description: sourcePart.description,
+          material: sourcePart.material,
+          finish: sourcePart.finish,
+          tolerance: sourcePart.tolerance,
+          specifications: sourcePart.specifications,
+          thumbnailUrl: copied.thumbnailUrl,
+          partFileUrl: copied.partFileUrl,
+          partMeshUrl: copied.partMeshUrl,
+          conversionStatus: converting ? "pending" : sourcePart.conversionStatus || "pending",
+          meshConversionError: sourcePart.meshConversionError,
+          meshConversionJobId: null,
+          meshConversionStartedAt: null,
+          meshConversionCompletedAt: null,
+        });
+        partIdMap.set(sourcePart.id, id);
+        if (converting && copied.partFileUrl) {
+          toConvert.push({ id, partFileUrl: copied.partFileUrl });
+        }
 
-          partIdMap.set(sourcePart.id, newPart.id);
-
-          const usesPlaceholder = quotePartUsesPlaceholderCad(
-            sourcePart.specifications
-          );
-
-          // Helper to extract S3 key from URL or path
-          const extractS3Key = (urlOrPath: string): string | null => {
-            if (!urlOrPath) return null;
-            if (urlOrPath.startsWith("http")) {
-              const quotePartsIdx = urlOrPath.indexOf("quote-parts/");
-              if (quotePartsIdx >= 0) {
-                return urlOrPath.substring(quotePartsIdx);
-              }
-              return null;
-            }
-            if (urlOrPath.startsWith("quote-parts/")) {
-              return urlOrPath;
-            }
-            return urlOrPath;
-          };
-
-          // Copy CAD source file (placeholder preview uses global Settings; no per-part copy)
-          let newPartFileUrl: string | null = null;
-          if (!usesPlaceholder && sourcePart.partFileUrl) {
-            try {
-              const sourceKey = extractS3Key(sourcePart.partFileUrl);
-              if (sourceKey) {
-                const fileName = sourceKey.split("/").pop() || "cad-file";
-                const destKey = `quote-parts/${newPart.id}/source/${fileName}`;
-                await copyFile(sourceKey, destKey);
-                newPartFileUrl = destKey;
-              }
-            } catch (copyError) {
-              console.warn(
-                `Failed to copy CAD file for part ${sourcePart.partName}:`,
-                copyError
-              );
-              newPartFileUrl = null;
-            }
-          }
-
-          // Copy mesh file
-          let newPartMeshUrl: string | null = null;
-          if (!usesPlaceholder && sourcePart.partMeshUrl) {
-            try {
-              const sourceKey = extractS3Key(sourcePart.partMeshUrl);
-              if (sourceKey) {
-                const fileName = sourceKey.split("/").pop() || "mesh.glb";
-                const destKey = `quote-parts/${newPart.id}/mesh/${fileName}`;
-                await copyFile(sourceKey, destKey);
-                newPartMeshUrl = destKey;
-              }
-            } catch (copyError) {
-              console.warn(
-                `Failed to copy mesh file for part ${sourcePart.partName}:`,
-                copyError
-              );
-              newPartMeshUrl = null;
-            }
-          }
-
-          // Copy thumbnail
-          let newThumbnailUrl: string | null = null;
-          if (sourcePart.thumbnailUrl) {
-            try {
-              const sourceKey = extractS3Key(sourcePart.thumbnailUrl);
-              if (sourceKey) {
-                const fileName =
-                  sourceKey.split("/").pop() || "thumbnail.png";
-                const destKey = `quote-parts/${newPart.id}/thumbnails/${fileName}`;
-                await copyFile(sourceKey, destKey);
-                newThumbnailUrl = destKey;
-              }
-            } catch (copyError) {
-              console.warn(
-                `Failed to copy thumbnail for part ${sourcePart.partName}:`,
-                copyError
-              );
-              newThumbnailUrl = null;
-            }
-          }
-
-          // Update the new part with copied file URLs
-          await tx
-            .update(quoteParts)
-            .set({
-              partFileUrl: newPartFileUrl,
-              partMeshUrl: newPartMeshUrl,
-              thumbnailUrl: newThumbnailUrl,
-              updatedAt: new Date(),
-            })
-            .where(eq(quoteParts.id, newPart.id));
-
-          // Copy CAD version history
-          const sourceVersions = await tx
-            .select()
-            .from(cadFileVersions)
-            .where(
-              and(
-                eq(cadFileVersions.entityType, "quote_part"),
-                eq(cadFileVersions.entityId, sourcePart.id)
-              )
-            );
-
-          if (sourceVersions.length > 0) {
-            for (const version of sourceVersions) {
-              try {
-                const sourceKey = version.s3Key;
-                const fileName =
-                  sourceKey.split("/").pop() || version.fileName;
-                const destKey = `quote-parts/${newPart.id}/source/v${version.version}/${fileName}`;
-                await copyFile(sourceKey, destKey);
-
-                await tx.insert(cadFileVersions).values({
-                  entityType: "quote_part",
-                  entityId: newPart.id,
-                  version: version.version,
-                  isCurrentVersion: version.isCurrentVersion,
-                  s3Key: destKey,
-                  fileName: version.fileName,
-                  fileSize: version.fileSize,
-                  contentType: version.contentType,
-                  uploadedBy: version.uploadedBy,
-                  uploadedByEmail: version.uploadedByEmail,
-                  notes: version.notes,
-                });
-              } catch (versionCopyError) {
-                console.warn(
-                  `Failed to copy version ${version.version} for part ${sourcePart.partName}:`,
-                  versionCopyError
-                );
-              }
-            }
-          }
-
-          // Copy part drawings with independent attachment records (no shared refs)
-          const sourceDrawingsWithAttachments = await tx
-            .select({
-              drawing: quotePartDrawings,
-              attachment: attachments,
-            })
-            .from(quotePartDrawings)
-            .innerJoin(
-              attachments,
-              eq(quotePartDrawings.attachmentId, attachments.id)
-            )
-            .where(eq(quotePartDrawings.quotePartId, sourcePart.id));
-
-          for (const { drawing, attachment } of sourceDrawingsWithAttachments) {
-            try {
-              const sourceKey = attachment.s3Key;
-              const fileName =
-                sourceKey.split("/").pop() || attachment.fileName;
-              const destKey = `quote-parts/${newPart.id}/drawings/${fileName}`;
-              await copyFile(sourceKey, destKey);
-
-              let newThumbnailS3Key: string | null = null;
-              if (attachment.thumbnailS3Key) {
-                const thumbSourceKey = attachment.thumbnailS3Key;
-                const thumbFileName =
-                  thumbSourceKey.split("/").pop() || "thumbnail.png";
-                const thumbDestKey = `quote-parts/${newPart.id}/drawings/${thumbFileName}`;
-                await copyFile(thumbSourceKey, thumbDestKey);
-                newThumbnailS3Key = thumbDestKey;
-              }
-
-              const [newAttachment] = await tx
-                .insert(attachments)
-                .values({
-                  s3Bucket: attachment.s3Bucket,
-                  s3Key: destKey,
-                  fileName: attachment.fileName,
-                  contentType: attachment.contentType,
-                  fileSize: attachment.fileSize,
-                  thumbnailS3Key: newThumbnailS3Key,
-                  source: attachment.source ?? "system",
-                  documentKind: attachment.documentKind,
-                })
-                .returning();
-
-              await tx.insert(quotePartDrawings).values({
-                quotePartId: newPart.id,
-                attachmentId: newAttachment.id,
-                version: drawing.version,
-              });
-            } catch (drawingCopyError) {
-              console.warn(
-                `Failed to copy drawing for part ${sourcePart.partName}:`,
-                drawingCopyError
-              );
-            }
-          }
+        if (copied.versions.length > 0) {
+          await tx.insert(cadFileVersions).values(copied.versions);
+        }
+        for (const { version, attachment } of copied.drawings) {
+          const [newAttachment] = await tx.insert(attachments).values(attachment).returning();
+          await tx.insert(quotePartDrawings).values({
+            quotePartId: id,
+            attachmentId: newAttachment.id,
+            version,
+          });
         }
       }
 
@@ -1596,104 +1618,54 @@ export async function duplicateQuote(
         }
       }
 
-      // Duplicate quote-level attachments when feature flag is enabled
-      if (includeAttachments) {
-        const sourceQuoteAttachments = await tx
-          .select({
-            attachment: attachments,
-          })
-          .from(quoteAttachments)
-          .innerJoin(
-            attachments,
-            eq(quoteAttachments.attachmentId, attachments.id)
-          )
-          .where(eq(quoteAttachments.quoteId, quoteId));
-
-        for (const { attachment } of sourceQuoteAttachments) {
-          try {
-            const sourceKey = attachment.s3Key;
-            const fileName =
-              sourceKey.split("/").pop() || attachment.fileName;
-            const destKey = `quotes/${newQuote.id}/attachments/${fileName}`;
-            await copyFile(sourceKey, destKey);
-
-            let newThumbnailS3Key: string | null = null;
-            if (attachment.thumbnailS3Key) {
-              const thumbSourceKey = attachment.thumbnailS3Key;
-              const thumbFileName =
-                thumbSourceKey.split("/").pop() || "thumbnail.png";
-              const thumbDestKey = `quotes/${newQuote.id}/attachments/${thumbFileName}`;
-              await copyFile(thumbSourceKey, thumbDestKey);
-              newThumbnailS3Key = thumbDestKey;
-            }
-
-            const [newAttachment] = await tx
-              .insert(attachments)
-              .values({
-                s3Bucket: attachment.s3Bucket,
-                s3Key: destKey,
-                fileName: attachment.fileName,
-                contentType: attachment.contentType,
-                fileSize: attachment.fileSize,
-                thumbnailS3Key: newThumbnailS3Key,
-                source: attachment.source ?? "system",
-                documentKind: attachment.documentKind,
-              })
-              .returning();
-
-            await tx.insert(quoteAttachments).values({
-              quoteId: newQuote.id,
-              attachmentId: newAttachment.id,
-            });
-          } catch (quoteAttachmentCopyError) {
-            console.warn(
-              "Failed to copy quote attachment:",
-              quoteAttachmentCopyError
-            );
-          }
-        }
+      // Duplicate quote-level attachments
+      for (const attachment of copiedAttachments) {
+        const [newAttachment] = await tx.insert(attachments).values(attachment).returning();
+        await tx.insert(quoteAttachments).values({
+          quoteId: newQuote.id,
+          attachmentId: newAttachment.id,
+        });
       }
 
-      return { quoteId: newQuote.id, quoteNumber: newQuote.quoteNumber };
+      await createEvent({
+        entityType: "quote",
+        entityId: quoteId.toString(),
+        eventType: "quote_duplicated",
+        eventCategory: "system",
+        title: "Quote Duplicated",
+        description: `Quote ${quote.quoteNumber} was duplicated as ${newQuote.quoteNumber}`,
+        metadata: {
+          sourceQuoteId: quoteId,
+          sourceQuoteNumber: quote.quoteNumber,
+          newQuoteId: newQuote.id,
+          newQuoteNumber: newQuote.quoteNumber,
+        },
+        userId: context?.userId,
+        userEmail: context?.userEmail,
+      }, tx);
+
+      await createEvent({
+        entityType: "quote",
+        entityId: newQuote.id.toString(),
+        eventType: "quote_created",
+        eventCategory: "system",
+        title: "Quote Created (Duplicate)",
+        description: `Duplicated from quote ${quote.quoteNumber}`,
+        metadata: {
+          sourceQuoteId: quoteId,
+          sourceQuoteNumber: quote.quoteNumber,
+          newQuoteNumber: newQuote.quoteNumber,
+        },
+        userId: context?.userId,
+        userEmail: context?.userEmail,
+      }, tx);
+
+      return { quoteId: newQuote.id, quoteNumber: newQuote.quoteNumber, toConvert };
     });
 
-    // Only create event log entries after duplication has fully succeeded
-    if (!result?.quoteId || !result?.quoteNumber) {
-      return { success: false, error: "Failed to duplicate quote" };
+    for (const part of result.toConvert) {
+      await startMeshConversion(part.id, part.partFileUrl);
     }
-
-    await createEvent({
-      entityType: "quote",
-      entityId: quoteId.toString(),
-      eventType: "quote_duplicated",
-      eventCategory: "system",
-      title: "Quote Duplicated",
-      description: `Quote ${quote.quoteNumber} was duplicated as ${result.quoteNumber}`,
-      metadata: {
-        sourceQuoteId: quoteId,
-        sourceQuoteNumber: quote.quoteNumber,
-        newQuoteId: result.quoteId,
-        newQuoteNumber: result.quoteNumber,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
-
-    await createEvent({
-      entityType: "quote",
-      entityId: result.quoteId.toString(),
-      eventType: "quote_created",
-      eventCategory: "system",
-      title: "Quote Created (Duplicate)",
-      description: `Duplicated from quote ${quote.quoteNumber}`,
-      metadata: {
-        sourceQuoteId: quoteId,
-        sourceQuoteNumber: quote.quoteNumber,
-        newQuoteNumber: result.quoteNumber,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
 
     return {
       success: true,
@@ -1702,8 +1674,43 @@ export async function duplicateQuote(
     };
   } catch (error) {
     console.error("Error duplicating quote:", error);
+    await files.discard();
     return { success: false, error: "Failed to duplicate quote" };
   }
+}
+
+/** Lock the quote first, so two edits at once cannot each miss the other's line. */
+export async function recalculateQuoteTotals(tx: Tx, quoteId: number): Promise<{
+  subtotal: number;
+  total: number;
+}> {
+  await tx.select({ id: quotes.id }).from(quotes).where(eq(quotes.id, quoteId)).for("update");
+  const lineItems = await tx
+    .select()
+    .from(quoteLineItems)
+    .where(
+      and(
+        eq(quoteLineItems.quoteId, quoteId),
+        eq(quoteLineItems.isArchived, false),
+      ),
+    );
+
+  const subtotal = sumMoney(lineItems.map((item) => parseFloat(item.totalPrice || "0")));
+
+  // Total is same as subtotal - tax handled by financial platform
+  const total = subtotal;
+
+  // Update the quote with calculated totals
+  await tx
+    .update(quotes)
+    .set({
+      subtotal: subtotal.toFixed(2),
+      total: total.toFixed(2),
+      updatedAt: new Date(),
+    })
+    .where(eq(quotes.id, quoteId));
+
+  return { subtotal, total };
 }
 
 export async function calculateQuoteTotals(quoteId: number): Promise<{
@@ -1711,35 +1718,7 @@ export async function calculateQuoteTotals(quoteId: number): Promise<{
   total: number;
 } | null> {
   try {
-    const lineItems = await db
-      .select()
-      .from(quoteLineItems)
-      .where(
-        and(
-          eq(quoteLineItems.quoteId, quoteId),
-          eq(quoteLineItems.isArchived, false),
-        ),
-      );
-
-    const subtotal = lineItems.reduce((sum, item) => {
-      const totalPrice = parseFloat(item.totalPrice || "0");
-      return sum + totalPrice;
-    }, 0);
-
-    // Total is same as subtotal - tax handled by financial platform
-    const total = subtotal;
-
-    // Update the quote with calculated totals
-    await db
-      .update(quotes)
-      .set({
-        subtotal: subtotal.toFixed(2),
-        total: total.toFixed(2),
-        updatedAt: new Date(),
-      })
-      .where(eq(quotes.id, quoteId));
-
-    return { subtotal, total };
+    return await db.transaction((tx) => recalculateQuoteTotals(tx, quoteId));
   } catch (error) {
     console.error("Error calculating quote totals:", error);
     return null;
@@ -1749,30 +1728,29 @@ export async function calculateQuoteTotals(quoteId: number): Promise<{
 export async function checkAndUpdateExpiredQuotes(): Promise<number> {
   try {
     const now = new Date();
+    const overdue = and(eq(quotes.status, "Sent"), lte(quotes.validUntil, now));
 
-    // Find quotes that should be expired
+    // One statement: a quote someone is accepting is checked again once they
+    // are done. Locked in order, so two sweeps cannot deadlock.
     const expiredQuotes = await db
-      .select()
-      .from(quotes)
+      .update(quotes)
+      .set({
+        status: "Expired",
+        expiredAt: now,
+        updatedAt: now,
+      })
       .where(
         and(
-          eq(quotes.status, "Sent"),
-          lte(quotes.validUntil, now),
-          isNull(quotes.expiredAt)
-        )
-      );
+          overdue,
+          inArray(
+            quotes.id,
+            db.select({ id: quotes.id }).from(quotes).where(overdue).orderBy(quotes.id).for("update"),
+          ),
+        ),
+      )
+      .returning();
 
-    // Update each expired quote
     for (const quote of expiredQuotes) {
-      await db
-        .update(quotes)
-        .set({
-          status: "Expired",
-          expiredAt: now,
-          updatedAt: now,
-        })
-        .where(eq(quotes.id, quote.id));
-
       // Log expiration event
       await createEvent({
         entityType: "quote",
@@ -1795,84 +1773,90 @@ export async function checkAndUpdateExpiredQuotes(): Promise<number> {
   }
 }
 
+export type NewQuotePart = {
+  file?: Buffer;
+  fileName?: string;
+  partName: string;
+  material?: string;
+  tolerances?: string;
+  surfaceFinish?: string;
+  quantity: number;
+  notes?: string;
+  drawings?: Array<{ buffer: Buffer; fileName: string }>;
+  /** When no CAD file: drawing-only line uses placeholder CAD/mesh from settings */
+  mode?: "cad" | "drawing_only" | "cad_with_drawings";
+};
+
+/** The files decide what kind of part it is when the form does not say. */
+function newPartMode(part: NewQuotePart): NonNullable<NewQuotePart["mode"]> {
+  if (part.mode) return part.mode;
+  const hasDrawings = !!part.drawings && part.drawings.length > 0;
+  if (part.file && part.fileName) return hasDrawings ? "cad_with_drawings" : "cad";
+  return hasDrawings ? "drawing_only" : "cad";
+}
+
+/** Why these parts cannot be quoted; null when they can. */
+export function newPartsProblem(partsData: readonly NewQuotePart[]): string | null {
+  for (const [i, part] of partsData.entries()) {
+    if (!Number.isInteger(part.quantity) || part.quantity <= 0) {
+      return `Quantity of "${part.partName || `Part ${i + 1}`}" must be a whole number of 1 or more`;
+    }
+    if (newPartMode(part) === "drawing_only" && !part.drawings?.length) {
+      return "Drawing-only parts require at least one PDF or image drawing file";
+    }
+  }
+  return null;
+}
+
 export async function createQuoteWithParts(
   quoteData: QuoteInput,
-  partsData: Array<{
-    file?: Buffer;
-    fileName?: string;
-    partName: string;
-    material?: string;
-    tolerances?: string;
-    surfaceFinish?: string;
-    quantity: number;
-    notes?: string;
-    drawings?: Array<{ buffer: Buffer; fileName: string }>;
-    /** When no CAD file: drawing-only line uses placeholder CAD/mesh from settings */
-    mode?: "cad" | "drawing_only" | "cad_with_drawings";
-  }>,
+  partsData: NewQuotePart[],
   context?: QuoteEventContext
 ): Promise<{ success: boolean; quoteId?: number; error?: string }> {
+  // Files go up first and the rows are written together afterwards, so a
+  // refused part or a failed upload leaves no half-made quote behind.
+  const uploadedKeys: string[] = [];
+  const upload = async (file: Parameters<typeof uploadFile>[0]) => {
+    uploadedKeys.push(file.key);
+    return uploadFile(file);
+  };
+
   try {
-    const quote = await createQuote(quoteData, context);
-    if (!quote) {
-      throw new Error("Failed to create quote");
-    }
+    const problem = newPartsProblem(partsData);
+    if (problem) throw new QuoteRefusal(problem);
 
-    for (let i = 0; i < partsData.length; i++) {
-      const part = partsData[i];
-
-      const resolvedMode:
-        | "cad"
-        | "drawing_only"
-        | "cad_with_drawings" =
-        part.mode === "drawing_only" ||
-        part.mode === "cad_with_drawings" ||
-        part.mode === "cad"
-          ? part.mode
-          : part.file && part.fileName
-            ? part.drawings && part.drawings.length > 0
-              ? "cad_with_drawings"
-              : "cad"
-            : part.drawings && part.drawings.length > 0
+    const newParts = partsData.map((part, i) => {
+      const resolvedMode = newPartMode(part);
+      return {
+        id: crypto.randomUUID(),
+        partName: part.partName || `Part ${i + 1}`,
+        partNumber: `PART-${Date.now()}-${i}`,
+        material: part.material || null,
+        finish: part.surfaceFinish || null,
+        tolerance: part.tolerances || null,
+        partFileUrl: null as string | null,
+        conversionStatus: "pending" as const,
+        specifications: {
+          tolerances: part.tolerances,
+          notes: part.notes,
+          primarySource:
+            resolvedMode === "drawing_only"
               ? "drawing_only"
-              : "cad";
+              : resolvedMode === "cad_with_drawings"
+                ? "mixed"
+                : "cad",
+        },
+      };
+    });
 
-      if (
-        resolvedMode === "drawing_only" &&
-        (!part.drawings || part.drawings.length === 0)
-      ) {
-        throw new Error(
-          "Drawing-only parts require at least one PDF or image drawing file"
-        );
-      }
+    const newDrawings: {
+      quotePartId: string;
+      attachment: typeof attachments.$inferInsert;
+    }[] = [];
 
-      // Create the quote part first to get its ID
-      const [quotePart] = await db
-        .insert(quoteParts)
-        .values({
-          quoteId: quote.id,
-          partName: part.partName || `Part ${i + 1}`,
-          partNumber: `PART-${Date.now()}-${i}`,
-          material: part.material || null,
-          finish: part.surfaceFinish || null,
-          tolerance: part.tolerances || null,
-          partFileUrl: null,
-          conversionStatus: "pending",
-          specifications: {
-            tolerances: part.tolerances,
-            notes: part.notes,
-            primarySource:
-              resolvedMode === "drawing_only"
-                ? "drawing_only"
-                : resolvedMode === "cad_with_drawings"
-                  ? "mixed"
-                  : "cad",
-          },
-        })
-        .returning();
+    for (const [i, part] of partsData.entries()) {
+      const quotePart = newParts[i];
 
-      // Now upload the file using the structured path with the quote part ID
-      let partFileUrl: string | null = null;
       if (part.file && part.fileName) {
         const timestamp = Date.now();
         const randomString = crypto.randomBytes(8).toString("hex");
@@ -1881,147 +1865,148 @@ export async function createQuoteWithParts(
           .replace(/[^a-zA-Z0-9._-]/g, "");
         const key = `quote-parts/${quotePart.id}/source/${timestamp}-${randomString}-${sanitizedFileName}`;
 
-        const uploadResult = await uploadFile({
+        const uploadResult = await upload({
           key,
           buffer: part.file,
           contentType: "application/octet-stream",
           fileName: part.fileName,
         });
-        partFileUrl = uploadResult.key;
-
-        // Update the quote part with the file URL
-        await db
-          .update(quoteParts)
-          .set({
-            partFileUrl,
-            updatedAt: new Date(),
-          })
-          .where(eq(quoteParts.id, quotePart.id));
-
-        // Trigger mesh conversion if applicable
-        await triggerQuotePartMeshConversion(quotePart.id, partFileUrl);
+        quotePart.partFileUrl = uploadResult.key;
       }
 
       // Upload technical drawings if provided
-      if (part.drawings && part.drawings.length > 0) {
-        for (
-          let drawingIndex = 0;
-          drawingIndex < part.drawings.length;
-          drawingIndex++
-        ) {
-          const drawing = part.drawings[drawingIndex];
-          const timestamp = Date.now();
-          const randomString = crypto.randomBytes(8).toString("hex");
-          const sanitizedFileName = drawing.fileName
-            .replace(/\s+/g, "-")
-            .replace(/[^a-zA-Z0-9._-]/g, "");
-          const contentType = contentTypeForDrawingFileName(drawing.fileName);
-          const key = `quote-parts/${quotePart.id}/drawings/${timestamp}-${randomString}-${sanitizedFileName}`;
+      for (const drawing of part.drawings ?? []) {
+        const timestamp = Date.now();
+        const randomString = crypto.randomBytes(8).toString("hex");
+        const sanitizedFileName = drawing.fileName
+          .replace(/\s+/g, "-")
+          .replace(/[^a-zA-Z0-9._-]/g, "");
+        const contentType = contentTypeForDrawingFileName(drawing.fileName);
+        const key = `quote-parts/${quotePart.id}/drawings/${timestamp}-${randomString}-${sanitizedFileName}`;
 
-          const uploadResult = await uploadFile({
-            key,
-            buffer: drawing.buffer,
-            contentType,
-            fileName: sanitizedFileName,
-          });
+        const uploadResult = await upload({
+          key,
+          buffer: drawing.buffer,
+          contentType,
+          fileName: sanitizedFileName,
+        });
 
-          // Generate thumbnail for PDFs
-          let thumbnailS3Key: string | null = null;
-          if (isPdfFile(contentType, drawing.fileName)) {
-            try {
-              const thumbnail = await generatePdfThumbnail(
-                drawing.buffer,
-                200,
-                200
-              );
-              const thumbnailKey = `quote-parts/${quotePart.id}/drawings/${timestamp}-${randomString}-${sanitizedFileName}.thumb.png`;
-              await uploadFile({
-                key: thumbnailKey,
-                buffer: thumbnail.buffer,
-                contentType: "image/png",
-                fileName: `${sanitizedFileName}.thumb.png`,
-              });
-              thumbnailS3Key = thumbnailKey;
-            } catch (thumbnailError) {
-              console.error(
-                "Failed to generate PDF thumbnail:",
-                thumbnailError
-              );
-            }
+        // Generate thumbnail for PDFs
+        let thumbnailS3Key: string | null = null;
+        if (isPdfFile(contentType, drawing.fileName)) {
+          try {
+            const thumbnail = await generatePdfThumbnail(
+              drawing.buffer,
+              200,
+              200
+            );
+            const thumbnailKey = `quote-parts/${quotePart.id}/drawings/${timestamp}-${randomString}-${sanitizedFileName}.thumb.png`;
+            await upload({
+              key: thumbnailKey,
+              buffer: thumbnail.buffer,
+              contentType: "image/png",
+              fileName: `${sanitizedFileName}.thumb.png`,
+            });
+            thumbnailS3Key = thumbnailKey;
+          } catch (thumbnailError) {
+            console.error(
+              "Failed to generate PDF thumbnail:",
+              thumbnailError
+            );
           }
-
-          // Create attachment record
-          const s3Bucket = getEnv("S3_BUCKET");
-          if (!s3Bucket) {
-            throw new Error("S3_BUCKET environment variable is not configured");
-          }
-
-          const [attachment] = await db
-            .insert(attachments)
-            .values({
-              s3Bucket,
-              s3Key: uploadResult.key,
-              fileName: drawing.fileName,
-              contentType,
-              fileSize: drawing.buffer.length,
-              thumbnailS3Key,
-              source: "user_upload",
-            })
-            .returning();
-
-          // Link attachment to quote part
-          await db.insert(quotePartDrawings).values({
-            quotePartId: quotePart.id,
-            attachmentId: attachment.id,
-            version: 1,
-          });
         }
-      }
 
-      if (!partFileUrl && part.drawings && part.drawings.length > 0) {
-        await ensureDrawingOnlyQuotePartAssets(quotePart.id, {
-          primaryDrawingBuffer: part.drawings[0].buffer,
-          primaryDrawingFileName: part.drawings[0].fileName,
+        const s3Bucket = getEnv("S3_BUCKET");
+        if (!s3Bucket) {
+          throw new Error("S3_BUCKET environment variable is not configured");
+        }
+
+        newDrawings.push({
+          quotePartId: quotePart.id,
+          attachment: {
+            s3Bucket,
+            s3Key: uploadResult.key,
+            fileName: drawing.fileName,
+            contentType,
+            fileSize: drawing.buffer.length,
+            thumbnailS3Key,
+            source: "user_upload",
+          },
         });
       }
+    }
 
-      await db.insert(quoteLineItems).values({
-        quoteId: quote.id,
-        quotePartId: quotePart.id,
-        name: part.partName,
-        quantity: part.quantity,
-        unitPrice: "0",
-        totalPrice: "0",
-        leadTimeDays: null,
-        notes: part.notes || null,
-        sortOrder: i,
-      });
+    const quote = await db.transaction(async (tx) => {
+      const newQuote = await insertQuote(tx, quoteData, context);
 
-      await createEvent({
-        entityType: "quote",
-        entityId: quote.id.toString(),
-        eventType: "quote_part_created",
-        eventCategory: "document",
-        title: "Quote Part Added",
-        description: `Added part ${quotePart.partName} to quote`,
-        metadata: {
-          partName: quotePart.partName,
-          quoteId: quote.id,
-          material: part.material,
-          tolerances: part.tolerances,
-          surfaceFinish: part.surfaceFinish,
-        },
-        userId: context?.userId,
-        userEmail: context?.userEmail,
-      });
+      for (const [i, part] of partsData.entries()) {
+        await tx.insert(quoteParts).values({ ...newParts[i], quoteId: newQuote.id });
+        await tx.insert(quoteLineItems).values({
+          quoteId: newQuote.id,
+          quotePartId: newParts[i].id,
+          name: part.partName,
+          quantity: part.quantity,
+          unitPrice: "0",
+          totalPrice: "0",
+          leadTimeDays: null,
+          notes: part.notes || null,
+          sortOrder: i,
+        });
+        await createEvent({
+          entityType: "quote",
+          entityId: newQuote.id.toString(),
+          eventType: "quote_part_created",
+          eventCategory: "document",
+          title: "Quote Part Added",
+          description: `Added part ${newParts[i].partName} to quote`,
+          metadata: {
+            partName: newParts[i].partName,
+            quoteId: newQuote.id,
+            material: part.material,
+            tolerances: part.tolerances,
+            surfaceFinish: part.surfaceFinish,
+          },
+          userId: context?.userId,
+          userEmail: context?.userEmail,
+        }, tx);
+      }
+
+      for (const { quotePartId, attachment } of newDrawings) {
+        const [saved] = await tx.insert(attachments).values(attachment).returning();
+        await tx.insert(quotePartDrawings).values({
+          quotePartId,
+          attachmentId: saved.id,
+          version: 1,
+        });
+      }
+      return newQuote;
+    });
+    // The quote owns them now.
+    uploadedKeys.length = 0;
+
+    for (const [i, part] of partsData.entries()) {
+      const { id, partFileUrl } = newParts[i];
+      if (partFileUrl) {
+        await startMeshConversion(id, partFileUrl);
+      } else if (part.drawings && part.drawings.length > 0) {
+        try {
+          await ensureDrawingOnlyQuotePartAssets(id, {
+            primaryDrawingBuffer: part.drawings[0].buffer,
+            primaryDrawingFileName: part.drawings[0].fileName,
+          });
+        } catch (error) {
+          console.error(`Failed to prepare the preview of quote part ${id}:`, error);
+        }
+      }
     }
 
     return { success: true, quoteId: quote.id };
   } catch (error) {
     console.error("Error creating quote with parts:", error);
+    await Promise.allSettled(uploadedKeys.map((key) => deleteFile(key)));
     return {
       success: false,
-      error: error instanceof Error ? error.message : "Failed to create quote",
+      error: error instanceof QuoteRefusal ? error.message : "Failed to create quote",
     };
   }
 }
@@ -2187,26 +2172,28 @@ export async function createQuoteLineItem(
       return null;
     }
 
-    const totalPrice = (itemData.quantity * itemData.unitPrice).toFixed(2);
+    const totalPrice = roundMoney(itemData.quantity * itemData.unitPrice).toFixed(2);
 
-    const [newItem] = await db
-      .insert(quoteLineItems)
-      .values({
-        quoteId,
-        quotePartId: itemData.quotePartId || null,
-        name: itemData.name || null,
-        quantity: itemData.quantity,
-        unitPrice: itemData.unitPrice.toFixed(2),
-        totalPrice,
-        leadTimeDays: itemData.leadTimeDays || null,
-        description: itemData.description || null,
-        notes: itemData.notes || null,
-        sortOrder: itemData.sortOrder || 0,
-      })
-      .returning();
-
-    // Recalculate quote totals
-    await calculateQuoteTotals(quoteId);
+    const newItem = await db.transaction(async (tx) => {
+      await lockEditableQuote(tx, quoteId);
+      const [item] = await tx
+        .insert(quoteLineItems)
+        .values({
+          quoteId,
+          quotePartId: itemData.quotePartId || null,
+          name: itemData.name || null,
+          quantity: itemData.quantity,
+          unitPrice: roundMoney(itemData.unitPrice).toFixed(2),
+          totalPrice,
+          leadTimeDays: itemData.leadTimeDays || null,
+          description: itemData.description || null,
+          notes: itemData.notes || null,
+          sortOrder: itemData.sortOrder || 0,
+        })
+        .returning();
+      await recalculateQuoteTotals(tx, quoteId);
+      return item;
+    });
 
     // Get part name if applicable
     let partName = "Unknown Part";
@@ -2234,8 +2221,8 @@ export async function createQuoteLineItem(
         lineItemId: newItem.id,
         partName,
         quantity: itemData.quantity,
-        unitPrice: itemData.unitPrice.toFixed(2),
-        totalPrice: parseFloat(totalPrice).toFixed(2),
+        unitPrice: newItem.unitPrice,
+        totalPrice: newItem.totalPrice,
       },
       userId: context?.userId,
       userEmail: context?.userEmail,
@@ -2263,47 +2250,61 @@ export async function updateQuoteLineItem(
 ): Promise<QuoteLineItem | null> {
   try {
     // Get current item to get quoteId
-    const [currentItem] = await db
-      .select()
+    const [found] = await db
+      .select({ quoteId: quoteLineItems.quoteId })
       .from(quoteLineItems)
       .where(eq(quoteLineItems.id, itemId));
 
-    if (!currentItem) {
+    if (!found) {
       return null;
     }
 
-    // Calculate new total price if quantity or unit price changed
-    const quantity = updates.quantity ?? currentItem.quantity;
-    const unitPrice =
-      updates.unitPrice !== undefined
-        ? updates.unitPrice
-        : parseFloat(currentItem.unitPrice || "0");
+    const result = await db.transaction(async (tx) => {
+      await lockEditableQuote(tx, found.quoteId);
+      const [currentItem] = await tx
+        .select()
+        .from(quoteLineItems)
+        .where(eq(quoteLineItems.id, itemId));
+      if (!currentItem) return null;
 
-    if (currentItem.quotePartId != null && unitPrice < 0) {
-      console.error(
-        "updateQuoteLineItem: part-linked line items cannot have negative unit price"
-      );
-      return null;
-    }
+      const quantity = updates.quantity ?? currentItem.quantity;
+      const unitPrice =
+        updates.unitPrice !== undefined
+          ? updates.unitPrice
+          : parseFloat(currentItem.unitPrice || "0");
 
-    const totalPrice = (quantity * unitPrice).toFixed(2);
+      if (currentItem.quotePartId != null && unitPrice < 0) {
+        console.error(
+          "updateQuoteLineItem: part-linked line items cannot have negative unit price"
+        );
+        return null;
+      }
 
-    const [updatedItem] = await db
-      .update(quoteLineItems)
-      .set({
-        ...updates,
-        unitPrice:
-          updates.unitPrice !== undefined
-            ? updates.unitPrice.toFixed(2)
-            : undefined,
-        totalPrice,
-        updatedAt: new Date(),
-      })
-      .where(eq(quoteLineItems.id, itemId))
-      .returning();
+      // Reprice only when the price or quantity changes: a quoted total need
+      // not equal quantity x the rounded unit price.
+      const totalPrice =
+        updates.unitPrice === undefined && quantity === currentItem.quantity
+          ? currentItem.totalPrice
+          : roundMoney(quantity * unitPrice).toFixed(2);
 
-    // Recalculate quote totals
-    await calculateQuoteTotals(currentItem.quoteId);
+      const [updatedItem] = await tx
+        .update(quoteLineItems)
+        .set({
+          ...updates,
+          unitPrice:
+            updates.unitPrice !== undefined
+              ? roundMoney(updates.unitPrice).toFixed(2)
+              : undefined,
+          totalPrice,
+          updatedAt: new Date(),
+        })
+        .where(eq(quoteLineItems.id, itemId))
+        .returning();
+      await recalculateQuoteTotals(tx, currentItem.quoteId);
+      return { currentItem, updatedItem };
+    });
+    if (!result) return null;
+    const { currentItem, updatedItem } = result;
 
     // Get part name if applicable
     let partName = "Unknown Part";
@@ -2331,7 +2332,7 @@ export async function updateQuoteLineItem(
         lineItemId: itemId,
         partName,
         updates,
-        newTotalPrice: parseFloat(totalPrice).toFixed(2),
+        newTotalPrice: updatedItem.totalPrice,
       },
       userId: context?.userId,
       userEmail: context?.userEmail,
@@ -2347,7 +2348,7 @@ export async function updateQuoteLineItem(
 export async function deleteQuoteLineItem(
   itemId: number,
   context?: QuoteEventContext,
-  tx?: Parameters<Parameters<typeof db.transaction>[0]>[0]
+  tx?: Tx
 ): Promise<boolean> {
   const queryClient = tx || db;
   try {
@@ -2361,11 +2362,12 @@ export async function deleteQuoteLineItem(
       return false;
     }
 
-    // Delete the item
-    await queryClient.delete(quoteLineItems).where(eq(quoteLineItems.id, itemId));
-
-    // Recalculate quote totals
-    await calculateQuoteTotals(item.quoteId);
+    const remove = async (inner: Tx) => {
+      await lockEditableQuote(inner, item.quoteId);
+      await inner.delete(quoteLineItems).where(eq(quoteLineItems.id, itemId));
+      await recalculateQuoteTotals(inner, item.quoteId);
+    };
+    await (tx ? remove(tx) : db.transaction(remove));
 
     // Get part name if applicable
     let partName = "Unknown Part";
@@ -2397,7 +2399,7 @@ export async function deleteQuoteLineItem(
       },
       userId: context?.userId,
       userEmail: context?.userEmail,
-    });
+    }, tx);
 
     return true;
   } catch (error) {

@@ -265,9 +265,10 @@ export async function deleteOldEvents(daysToKeep = 90): Promise<number> {
 
   const result = await db
     .delete(eventLogs)
-    .where(lte(eventLogs.createdAt, cutoffDate));
+    .where(lte(eventLogs.createdAt, cutoffDate))
+    .returning({ id: eventLogs.id });
 
-  return result.length || 0;
+  return result.length;
 }
 
 export async function createBatchEvents(events: EventLogInput[]): Promise<EventLog[]> {

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "./db/index.js";
 import {
@@ -7,6 +9,8 @@ import {
 } from "./db/schema.js";
 import { createEvent } from "./events.js";
 import type { OrderEventContext } from "./orders.js";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export type TrackingEntry = {
   trackingNumber: string;
@@ -42,8 +46,9 @@ function normalizeEntries(entries: TrackingEntry[]): TrackingEntry[] {
 
 export async function getTrackingNumbersByOrderId(
   orderId: number,
+  tx?: Tx,
 ): Promise<OrderTrackingNumber[]> {
-  return await db
+  return await (tx ?? db)
     .select()
     .from(orderTrackingNumbers)
     .where(eq(orderTrackingNumbers.orderId, orderId))
@@ -54,11 +59,12 @@ export async function addTrackingNumbers(
   orderId: number,
   entries: TrackingEntry[],
   eventContext?: OrderEventContext,
+  tx?: Tx,
 ): Promise<OrderTrackingNumber[]> {
   const normalizedEntries = normalizeEntries(entries);
   if (normalizedEntries.length === 0) return [];
 
-  const existingNumbers = await getTrackingNumbersByOrderId(orderId);
+  const existingNumbers = await getTrackingNumbersByOrderId(orderId, tx);
   const existingSet = new Set(
     existingNumbers.map((row) => row.trackingNumber),
   );
@@ -79,7 +85,7 @@ export async function addTrackingNumbers(
     carrierDetails: entry.carrierDetails ?? null,
   }));
 
-  const inserted = await db
+  const inserted = await (tx ?? db)
     .insert(orderTrackingNumbers)
     .values(values)
     .returning();
@@ -103,7 +109,7 @@ export async function addTrackingNumbers(
     },
     userId: eventContext?.userId,
     userEmail: eventContext?.userEmail,
-  });
+  }, tx);
 
   return inserted;
 }
@@ -112,11 +118,12 @@ export async function deleteTrackingNumbers(
   orderId: number,
   ids: number[],
   eventContext?: OrderEventContext,
+  tx?: Tx,
 ): Promise<OrderTrackingNumber[]> {
   const uniqueIds = Array.from(new Set(ids.filter((id) => Number.isFinite(id))));
   if (uniqueIds.length === 0) return [];
 
-  const ownedRows = await db
+  const ownedRows = await (tx ?? db)
     .select()
     .from(orderTrackingNumbers)
     .where(
@@ -131,7 +138,7 @@ export async function deleteTrackingNumbers(
     throw new Error("One or more tracking numbers do not belong to this order");
   }
 
-  const deleted = await db
+  const deleted = await (tx ?? db)
     .delete(orderTrackingNumbers)
     .where(
       and(
@@ -161,7 +168,7 @@ export async function deleteTrackingNumbers(
     },
     userId: eventContext?.userId,
     userEmail: eventContext?.userEmail,
-  });
+  }, tx);
 
   return deleted;
 }
@@ -170,6 +177,7 @@ export async function updateTrackingNumbers(
   orderId: number,
   updates: TrackingNumberUpdate[],
   eventContext?: OrderEventContext,
+  tx?: Tx,
 ): Promise<OrderTrackingNumber[]> {
   const normalized = updates
     .map((update) => ({
@@ -187,7 +195,7 @@ export async function updateTrackingNumbers(
     throw new Error("Duplicate tracking number ids in update payload");
   }
 
-  const ownedRows = await db
+  const ownedRows = await (tx ?? db)
     .select()
     .from(orderTrackingNumbers)
     .where(
@@ -230,7 +238,7 @@ export async function updateTrackingNumbers(
   if (changed.length === 0) return [];
 
   const changedIds = new Set(changed.map((update) => update.id));
-  const untouched = await getTrackingNumbersByOrderId(orderId);
+  const untouched = await getTrackingNumbersByOrderId(orderId, tx);
   const existingValues = new Set(
     untouched
       .filter((row) => !changedIds.has(row.id))
@@ -256,24 +264,41 @@ export async function updateTrackingNumbers(
     );
   }
 
-  const updated: OrderTrackingNumber[] = [];
-  for (const update of changed) {
-    const [row] = await db
-      .update(orderTrackingNumbers)
-      .set({
-        trackingNumber: update.trackingNumber,
-        carrier: update.carrier,
-        carrierDetails: update.carrierDetails,
-      })
-      .where(
-        and(
-          eq(orderTrackingNumbers.orderId, orderId),
-          eq(orderTrackingNumbers.id, update.id),
-        ),
-      )
-      .returning();
-    if (row) updated.push(row);
-  }
+  // Numbers are unique per order and rows are saved one at a time, so a row
+  // whose number moves to another row (a swap) gives it up first.
+  const handedOver = changed.filter((update) => {
+    const current = ownedById.get(update.id)?.trackingNumber;
+    return changed.some(
+      (other) => other.id !== update.id && other.trackingNumber === current,
+    );
+  });
+
+  const updated = await (tx ?? db).transaction(async (inner) => {
+    const rowOnOrder = (id: number) =>
+      and(eq(orderTrackingNumbers.orderId, orderId), eq(orderTrackingNumbers.id, id));
+
+    for (const { id } of handedOver) {
+      await inner
+        .update(orderTrackingNumbers)
+        .set({ trackingNumber: `moving-${randomUUID()}` })
+        .where(rowOnOrder(id));
+    }
+
+    const rows: OrderTrackingNumber[] = [];
+    for (const update of changed) {
+      const [row] = await inner
+        .update(orderTrackingNumbers)
+        .set({
+          trackingNumber: update.trackingNumber,
+          carrier: update.carrier,
+          carrierDetails: update.carrierDetails,
+        })
+        .where(rowOnOrder(update.id))
+        .returning();
+      if (row) rows.push(row);
+    }
+    return rows;
+  });
 
   await createEvent({
     entityType: "order",
@@ -305,9 +330,30 @@ export async function updateTrackingNumbers(
     },
     userId: eventContext?.userId,
     userEmail: eventContext?.userEmail,
-  });
+  }, tx);
 
   return updated;
+}
+
+/**
+ * Save everything the Tracking dialog changed, or none of it: the dialog keeps
+ * its edits after a refusal, and sends them all again. Deletes come first, so a
+ * deleted number can be entered again.
+ */
+export async function applyTrackingChanges(
+  orderId: number,
+  changes: {
+    deletedIds: number[];
+    updated: TrackingNumberUpdate[];
+    added: TrackingEntry[];
+  },
+  eventContext?: OrderEventContext,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await deleteTrackingNumbers(orderId, changes.deletedIds, eventContext, tx);
+    await updateTrackingNumbers(orderId, changes.updated, eventContext, tx);
+    await addTrackingNumbers(orderId, changes.added, eventContext, tx);
+  });
 }
 
 export async function hasTrackingNumbers(orderId: number): Promise<boolean> {

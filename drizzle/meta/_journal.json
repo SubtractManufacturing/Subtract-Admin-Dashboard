@@ -183,6 +183,13 @@
       "when": 1797884750231,
       "tag": "0025_organizations_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798262714590,
+      "tag": "0026_order_line_total_price",
+      "breakpoints": true
     }
   ]
 }

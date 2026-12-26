@@ -131,8 +131,10 @@ async function main() {
 
   await boss.work<SendEmailPayload>(
     QUEUES.SEND_EMAIL,
-    { batchSize: 1 },
-    gated(handleSendEmail),
+    // Metadata tells the handler which attempt is the last. It checks the gate itself, so
+    // that a message whose retries run out during maintenance is reported as not sent.
+    { batchSize: 1, includeMetadata: true },
+    handleSendEmail,
   );
   console.log(`[Worker] Listening on queue: ${QUEUES.SEND_EMAIL}`);
 

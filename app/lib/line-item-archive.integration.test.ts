@@ -6,7 +6,7 @@ import "~/test/unlocked-stage";
  *   DATABASE_URL=postgres://... npm run test:ci
  */
 
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { getEnv } from "./env.server";
@@ -44,7 +44,7 @@ vi.mock("./s3.server", () => ({
 describe("line item archive lifecycle", () => {
   let seeded: SeededLineItemArchiveIds;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     if (!getEnv("DATABASE_URL")) {
       throw new Error(
         "DATABASE_URL or DATABASE_URL_FILE is not set. Configure a migrated Postgres instance to run integration tests.",
@@ -53,7 +53,7 @@ describe("line item archive lifecycle", () => {
     seeded = await seedLineItemArchiveFixture();
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     if (seeded) {
       await cleanupLineItemArchiveFixture(seeded);
     }

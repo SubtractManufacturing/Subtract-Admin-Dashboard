@@ -153,17 +153,13 @@ describe("deleteDrawingFromPart", () => {
     expect(ctx.deps.parts.unlinkDrawing).not.toHaveBeenCalled();
   });
 
-  it("removes link, record and both files, then logs the deletion", async () => {
+  it("takes the drawing off this part, clears it up if unused, then logs the deletion", async () => {
     const ctx = makeOrderCtx();
     vi.mocked(ctx.deps.attachments.get).mockResolvedValue(stored);
     const res = await runPart(ctx, "deleteDrawingFromPart", { drawingId: "d1", partId: "p1" });
 
-    expect(ctx.deps.parts.unlinkDrawing).toHaveBeenCalledWith("d1");
-    expect(ctx.deps.attachments.removeRecord).toHaveBeenCalledWith("d1");
-    expect(vi.mocked(ctx.deps.files.delete).mock.calls.map(([k]) => k)).toEqual([
-      "k/d1.pdf",
-      "k/d1.pdf.thumb.png",
-    ]);
+    expect(ctx.deps.parts.unlinkDrawing).toHaveBeenCalledWith("p1", "d1");
+    expect(ctx.deps.attachments.deleteIfUnlinked).toHaveBeenCalledWith("d1", expect.objectContaining(ctx.actor));
     expect(ctx.deps.events.create).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "part_drawing_deleted",
@@ -173,15 +169,21 @@ describe("deleteDrawingFromPart", () => {
     expect(await res.json()).toEqual({ success: true, message: "Drawing deleted successfully" });
   });
 
-  it("still succeeds when storage cleanup fails after the records are gone", async () => {
-    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("deletes nothing when the drawing is not on that part", async () => {
     const ctx = makeOrderCtx();
     vi.mocked(ctx.deps.attachments.get).mockResolvedValue(stored);
-    vi.mocked(ctx.deps.files.delete).mockRejectedValue(new Error("s3"));
+    vi.mocked(ctx.deps.parts.unlinkDrawing).mockResolvedValue(false);
     const res = await runPart(ctx, "deleteDrawingFromPart", { drawingId: "d1", partId: "p1" });
-    expect(res.status).toBe(200);
-    expect(ctx.deps.events.create).toHaveBeenCalled();
-    spy.mockRestore();
+    expect(res.status).toBe(404);
+    expect(ctx.deps.attachments.deleteIfUnlinked).not.toHaveBeenCalled();
+  });
+
+  it("protects protected drawings from ordinary users", async () => {
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.attachments.get).mockResolvedValue({ ...stored, isProtected: true });
+    const res = await runPart(ctx, "deleteDrawingFromPart", { drawingId: "d1", partId: "p1" });
+    expect(res.status).toBe(403);
+    expect(ctx.deps.parts.unlinkDrawing).not.toHaveBeenCalled();
   });
 });
 
@@ -224,18 +226,17 @@ describe("deleteAttachment", () => {
     expect(await res.json()).toEqual({ error: "Attachment not found on this Order" });
   });
 
-  it("unlinks, deletes the file, then the record", async () => {
+  it("unlinks before asking whether the attachment can go", async () => {
     const ctx = makeOrderCtx();
     const calls: string[] = [];
     vi.mocked(ctx.deps.attachments.get).mockResolvedValue(stored);
     vi.mocked(ctx.deps.attachments.findOnOrder).mockResolvedValue(stored);
     vi.mocked(ctx.deps.attachments.unlinkFromOrder).mockImplementation(async () => void calls.push("unlink"));
-    vi.mocked(ctx.deps.files.delete).mockImplementation(async () => void calls.push("file"));
-    vi.mocked(ctx.deps.attachments.delete).mockImplementation(async () => void calls.push("record"));
+    vi.mocked(ctx.deps.attachments.deleteIfUnlinked).mockImplementation(async () => void calls.push("delete if unlinked"));
 
     const res = await runAtt(ctx, "deleteAttachment", { attachmentId: "a1" });
 
-    expect(calls).toEqual(["unlink", "file", "record"]);
+    expect(calls).toEqual(["unlink", "delete if unlinked"]);
     expect(locationOf(res)).toBe("/orders/26Z00012");
   });
 

@@ -5,20 +5,9 @@
 
 import { db } from "./db/index.js";
 import { parts } from "./db/schema";
-import { eq, count } from "drizzle-orm";
-import {
-  submitConversion,
-  pollForCompletion,
-  downloadConversionResult,
-  detectFileFormat,
-  getRecommendedOutputFormat,
-  validateFileSize,
-  isConversionEnabled,
-  checkConversionStatus,
-  type ConversionOptions,
-} from "./conversion-service.server";
-import { uploadToS3, downloadFromS3 } from "./s3.server";
-import { sendCadConversionJob } from "./queue/producer.server";
+import { and, eq, count, isNotNull } from "drizzle-orm";
+import { checkConversionStatus } from "./conversion-service.server";
+import { convertPartToMesh, queueCadConversion } from "./part-mesh-converter.server";
 
 export interface MeshConversionResult {
   success: boolean;
@@ -27,162 +16,7 @@ export interface MeshConversionResult {
   jobId?: string;
 }
 
-/**
- * Convert a BREP file to mesh format for a part
- */
-export async function convertPartToMesh(
-  partId: string,
-  brepFileUrl: string
-): Promise<MeshConversionResult> {
-  // Check if conversion is enabled
-  if (!isConversionEnabled()) {
-    console.log("Mesh conversion service not configured - skipping conversion");
-    await updatePartConversionStatus(partId, "skipped");
-    return { 
-      success: false, 
-      error: "Mesh conversion service not configured" 
-    };
-  }
-
-  try {
-    // Update status to queued
-    await updatePartConversionStatus(partId, "queued");
-
-    // Extract filename from URL
-    const urlParts = brepFileUrl.split("/");
-    const filename = urlParts[urlParts.length - 1];
-    
-    // Check file format
-    const format = detectFileFormat(filename);
-    if (format !== "brep") {
-      await updatePartConversionStatus(partId, "failed", "File is not a BREP format");
-      return { 
-        success: false, 
-        error: "File is not a BREP format that requires conversion" 
-      };
-    }
-
-    // Download file from S3
-    console.log(`Downloading BREP file for part ${partId}`);
-    const fileBuffer = await downloadFromS3(brepFileUrl);
-    
-    if (!fileBuffer) {
-      await updatePartConversionStatus(partId, "failed", "Failed to download file from S3");
-      return { 
-        success: false, 
-        error: "Failed to download file from storage" 
-      };
-    }
-
-    // Validate file size
-    const sizeCheck = validateFileSize(fileBuffer.length);
-    if (!sizeCheck.valid) {
-      await updatePartConversionStatus(partId, "failed", sizeCheck.message);
-      return { 
-        success: false, 
-        error: sizeCheck.message 
-      };
-    }
-
-    // Submit for conversion
-    const conversionOptions: ConversionOptions = {
-      output_format: getRecommendedOutputFormat(),
-      deflection: 0.1, // Good balance of quality and file size
-      angular_deflection: 0.5,
-      async_processing: true, // Always use async for better UX
-    };
-
-    console.log(`Submitting conversion for part ${partId}`);
-    const conversionJob = await submitConversion(
-      fileBuffer,
-      filename,
-      conversionOptions
-    );
-
-    if (!conversionJob) {
-      await updatePartConversionStatus(partId, "failed", "Failed to submit conversion job");
-      return { 
-        success: false, 
-        error: "Failed to submit file for conversion" 
-      };
-    }
-
-    // Update status with job ID
-    await updatePartConversionStatus(partId, "in_progress", null, conversionJob.job_id);
-
-    // Poll for completion
-    console.log(`Polling for conversion completion: job ${conversionJob.job_id}`);
-    const completedJob = await pollForCompletion(conversionJob.job_id);
-
-    if (!completedJob || completedJob.status === "failed") {
-      const error = completedJob?.error || "Conversion failed";
-      await updatePartConversionStatus(partId, "failed", error);
-      return { 
-        success: false, 
-        error,
-        jobId: conversionJob.job_id 
-      };
-    }
-
-    // Download converted file
-    console.log(`Downloading converted mesh for job ${conversionJob.job_id}`);
-    const result = await downloadConversionResult(conversionJob.job_id);
-    
-    if (!result) {
-      await updatePartConversionStatus(partId, "failed", "Failed to download converted file");
-      return { 
-        success: false, 
-        error: "Failed to download converted mesh",
-        jobId: conversionJob.job_id 
-      };
-    }
-
-    // Upload to S3
-    const meshKey = `parts/${partId}/mesh/${result.filename}`;
-    console.log(`Uploading mesh to S3: ${meshKey}`);
-    
-    const meshUrl = await uploadToS3(
-      result.buffer,
-      meshKey,
-      getMimeTypeForMesh(result.filename)
-    );
-
-    if (!meshUrl) {
-      await updatePartConversionStatus(partId, "failed", "Failed to upload mesh to storage");
-      return { 
-        success: false, 
-        error: "Failed to upload converted mesh to storage",
-        jobId: conversionJob.job_id 
-      };
-    }
-
-    // Update part with mesh URL
-    await db.update(parts)
-      .set({
-        partMeshUrl: meshUrl,
-        meshConversionStatus: "completed",
-        meshConversionCompletedAt: new Date(),
-        meshConversionError: null,
-      })
-      .where(eq(parts.id, partId));
-
-    console.log(`Successfully converted part ${partId} to mesh`);
-    return { 
-      success: true, 
-      meshUrl,
-      jobId: conversionJob.job_id 
-    };
-
-  } catch (error) {
-    console.error(`Error converting part ${partId}:`, error);
-    const errorMessage = error instanceof Error ? error.message : "Unknown error";
-    await updatePartConversionStatus(partId, "failed", errorMessage);
-    return { 
-      success: false, 
-      error: errorMessage 
-    };
-  }
-}
+export { convertPartToMesh };
 
 /**
  * Update part conversion status in database
@@ -228,26 +62,6 @@ async function updatePartConversionStatus(
 }
 
 /**
- * Get MIME type for mesh file
- */
-function getMimeTypeForMesh(filename: string): string {
-  const extension = filename.toLowerCase().split(".").pop();
-  
-  switch (extension) {
-    case "glb":
-      return "model/gltf-binary";
-    case "gltf":
-      return "model/gltf+json";
-    case "obj":
-      return "model/obj";
-    case "stl":
-      return "model/stl";
-    default:
-      return "application/octet-stream";
-  }
-}
-
-/**
  * Retry failed conversions for a part
  */
 export async function retryPartConversion(
@@ -265,7 +79,7 @@ export async function retryPartConversion(
 
   await updatePartConversionStatus(partId, "queued");
 
-  const jobId = await sendCadConversionJob({
+  const jobId = await queueCadConversion({
     entityType: "part",
     entityId: partId,
   });
@@ -303,10 +117,18 @@ export async function batchConvertParts(
 
     await updatePartConversionStatus(partId, "queued");
 
-    const jobId = await sendCadConversionJob({
+    const jobId = await queueCadConversion({
       entityType: "part",
       entityId: partId,
     });
+
+    if (!jobId) {
+      await updatePartConversionStatus(
+        partId,
+        "failed",
+        "Failed to enqueue conversion job",
+      );
+    }
 
     results.set(
       partId,
@@ -344,7 +166,7 @@ export async function getConversionStats() {
 export async function findPartsNeedingConversion() {
   return await db.select()
     .from(parts)
-    .where(eq(parts.meshConversionStatus, "pending"))
+    .where(and(eq(parts.meshConversionStatus, "pending"), isNotNull(parts.partFileUrl)))
     .limit(10); // Process in batches
 }
 
@@ -448,7 +270,7 @@ export async function triggerPartConversion(
 
   await updatePartConversionStatus(partId, "queued");
 
-  const jobId = await sendCadConversionJob({
+  const jobId = await queueCadConversion({
     entityType: "part",
     entityId: partId,
   });

@@ -25,6 +25,8 @@ import {
   type LineItemEditField,
 } from "~/lib/quote-detail/line-item-edit";
 import { quotePositiveSubtotalExcluding } from "~/lib/lineItemPricing";
+import type { QuotePriceCalculation } from "~/lib/db/schema";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import { usePolling } from "~/hooks/usePolling";
 import Button from "~/components/shared/Button";
 import { NdaRequiredBanner } from "~/components/shared/NdaRequiredBanner";
@@ -44,7 +46,7 @@ import ReceivePoModal from "~/components/quotes/ReceivePoModal";
 import type { ReceivePoActionData } from "~/components/quotes/ReceivePoModal";
 import QuotePriceCalculatorModal from "~/components/quotes/QuotePriceCalculatorModal";
 import QuoteDeliveryDateCard from "~/components/quotes/QuoteDeliveryDateCard";
-import { formatLeadTimeBusinessDays } from "~/lib/business-days";
+import { APP_TIMEZONE, formatLeadTimeBusinessDays, toAppCalendarDateIsoString } from "~/lib/business-days";
 import GenerateQuotePdfModal from "~/components/quotes/GenerateQuotePdfModal";
 import GenerateInvoicePdfModal from "~/components/orders/GenerateInvoicePdfModal";
 import { HiddenThumbnailGenerator } from "~/components/HiddenThumbnailGenerator";
@@ -58,6 +60,8 @@ import {
   type NormalizedPart,
 } from "~/components/shared/line-items/types";
 import type { loader } from "~/routes/_protected.quotes.$quoteId";
+
+type ActionFailure = { error?: string; validationErrors?: string[] };
 
 export default function QuoteDetailPage() {
   const {
@@ -158,10 +162,11 @@ export default function QuoteDetailPage() {
   const [editingValidUntil, setEditingValidUntil] = useState(false);
   const [validUntilValue, setValidUntilValue] = useState(
     quote.validUntil
-      ? new Date(quote.validUntil).toISOString().split("T")[0]
+      ? toAppCalendarDateIsoString(quote.validUntil)
       : "",
   );
   const lineItemFetcher = useFetcher();
+  const addLineItemFetcher = useFetcher();
   const restoreLineItemFetcher = useFetcher();
   const [restoringArchivedLineItemId, setRestoringArchivedLineItemId] =
     useState<number | null>(null);
@@ -177,16 +182,11 @@ export default function QuoteDetailPage() {
   const quoteReceivedIdempotencyRef = useRef(crypto.randomUUID());
   const isQuoteReceivedEmailSending = quoteReceivedFetcher.state !== "idle";
 
-  useEffect(() => {
-    if (quoteReceivedFetcher.state !== "idle") return;
-    if (!quoteReceivedFetcher.data?.success) return;
+  useFetcherResult(quoteReceivedFetcher, (result) => {
+    if (!result.success) return;
     quoteReceivedIdempotencyRef.current = crypto.randomUUID();
     revalidator.revalidate();
-  }, [
-    quoteReceivedFetcher.state,
-    quoteReceivedFetcher.data,
-    revalidator,
-  ]);
+  });
 
   const [copiedLink, setCopiedLink] = useState(false);
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
@@ -322,37 +322,29 @@ export default function QuoteDetailPage() {
     [optimisticLineItems, quote.parts],
   );
 
-  // Track if we've handled the last fetcher response to prevent re-triggering
-  const [lastHandledFetcherData, setLastHandledFetcherData] =
-    useState<unknown>(null);
+  // The calculator has closed or moved on to the next part by the time the answer
+  // arrives, so calculations that were refused are kept for when it is opened again.
+  const lastSubmittedCalculation = useRef<QuotePriceCalculation | null>(null);
+  const [unsavedCalculations, setUnsavedCalculations] = useState<
+    QuotePriceCalculation[]
+  >([]);
 
-  // Monitor calculator fetcher state to handle success/error
-  useEffect(() => {
-    // Skip if we've already handled this response
-    if (calculatorFetcher.data === lastHandledFetcherData) {
-      return;
-    }
-
-    // When fetcher completes successfully, revalidate data
-    // Note: Modal closing is handled by the modal component itself:
-    // - In singlePart mode: closes immediately after save
-    // - In allParts mode: closes when user clicks "Save & Close" on last part
-    if (calculatorFetcher.state === "idle" && calculatorFetcher.data?.success) {
-      setLastHandledFetcherData(calculatorFetcher.data);
+  useFetcherResult(calculatorFetcher, (result) => {
+    const submitted = lastSubmittedCalculation.current;
+    setUnsavedCalculations((unsaved) => {
+      const others = unsaved.filter(
+        (calc) => calc.quotePartId !== submitted?.quotePartId,
+      );
+      return result.success || !submitted ? others : [submitted, ...others];
+    });
+    if (result.success) {
       revalidator.revalidate();
+    } else {
+      alert(
+        `Failed to save calculation: ${result.error || "unknown error"}\n\nYour figures are kept. Open the calculator for this part to save them again.`,
+      );
     }
-
-    // Handle errors
-    if (calculatorFetcher.state === "idle" && calculatorFetcher.data?.error) {
-      setLastHandledFetcherData(calculatorFetcher.data);
-      alert(`Failed to save calculation: ${calculatorFetcher.data.error}`);
-    }
-  }, [
-    calculatorFetcher.state,
-    calculatorFetcher.data,
-    revalidator,
-    lastHandledFetcherData,
-  ]);
+  });
 
   const handleView3DModel = (part: {
     id: string;
@@ -496,7 +488,7 @@ export default function QuoteDetailPage() {
 
   const handleAddLineItemSubmit = (formData: FormData) => {
     formData.append("intent", "addLineItem");
-    fetcher.submit(formData, {
+    addLineItemFetcher.submit(formData, {
       method: "post",
       encType: "multipart/form-data",
     });
@@ -504,11 +496,10 @@ export default function QuoteDetailPage() {
 
   const handlePromoteLineItemSubmit = (formData: FormData) => {
     formData.append("intent", "promoteLineItemToQuotePart");
-    fetcher.submit(formData, {
+    addLineItemFetcher.submit(formData, {
       method: "post",
       encType: "multipart/form-data",
     });
-    setPromoteLineItemTarget(null);
   };
 
   const handleOpenCalculator = () => {
@@ -553,11 +544,11 @@ export default function QuoteDetailPage() {
     formData.append("intent", "savePriceCalculation");
     formData.append("calculationData", JSON.stringify(calculationData));
 
+    lastSubmittedCalculation.current =
+      calculationData as unknown as QuotePriceCalculation;
     calculatorFetcher.submit(formData, {
       method: "post",
     });
-
-    // Modal closing is handled by the useEffect that monitors calculatorFetcher.state
   };
 
   const handleDeleteLineItem = (lineItemId: number) => {
@@ -666,6 +657,15 @@ export default function QuoteDetailPage() {
   );
 
   const daysUntilExpiry = daysUntil(quote.validUntil);
+  const failedAction = [
+    fetcher,
+    lineItemFetcher,
+    restoreLineItemFetcher,
+    drawingFetcher,
+    quoteReceivedFetcher,
+  ]
+    .map(({ data }) => data as ActionFailure | null | undefined)
+    .find((data) => data && typeof data === "object" && data.error);
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -812,10 +812,7 @@ export default function QuoteDetailPage() {
             </fetcher.Form>
           </div>
           {/* Error Banner */}
-          {fetcher.data &&
-            typeof fetcher.data === "object" &&
-            "error" in fetcher.data &&
-            fetcher.data.error && (
+          {failedAction && (
               <div className="relative bg-red-50 dark:bg-red-900/20 border-2 border-red-300 dark:border-red-700 rounded-lg p-4">
                 <div className="flex items-start gap-3">
                   <svg
@@ -833,13 +830,12 @@ export default function QuoteDetailPage() {
                   </svg>
                   <div className="flex-1">
                     <p className="font-semibold text-red-800 dark:text-red-200">
-                      {(fetcher.data as { error: string }).error}
+                      {failedAction.error}
                     </p>
-                    {"validationErrors" in fetcher.data &&
-                      Array.isArray(fetcher.data.validationErrors) &&
-                      fetcher.data.validationErrors.length > 0 && (
+                    {failedAction.validationErrors &&
+                      failedAction.validationErrors.length > 0 && (
                         <ul className="mt-2 text-sm text-red-700 dark:text-red-300 list-disc list-inside space-y-1">
-                          {(fetcher.data.validationErrors as string[]).map(
+                          {failedAction.validationErrors.map(
                             (error: string, index: number) => (
                               <li key={index}>{error}</li>
                             ),
@@ -986,6 +982,7 @@ export default function QuoteDetailPage() {
                     <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
                       {quote.acceptedAt
                         ? new Date(quote.acceptedAt).toLocaleString("en-US", {
+                            timeZone: APP_TIMEZONE,
                             month: "short",
                             day: "numeric",
                             year: "numeric",
@@ -1086,9 +1083,7 @@ export default function QuoteDetailPage() {
                             e.preventDefault();
                             setValidUntilValue(
                               quote.validUntil
-                                ? new Date(quote.validUntil)
-                                    .toISOString()
-                                    .split("T")[0]
+                                ? toAppCalendarDateIsoString(quote.validUntil)
                                 : "",
                             );
                             setEditingValidUntil(false);
@@ -1846,6 +1841,7 @@ export default function QuoteDetailPage() {
             ? handlePromoteLineItemSubmit
             : handleAddLineItemSubmit
         }
+        fetcher={addLineItemFetcher}
         context="quote"
         positiveSubtotalForDiscount={quotePositiveSubForAddLineModal}
         customerId={quote.customerAccountId}
@@ -1874,7 +1870,10 @@ export default function QuoteDetailPage() {
           onSave={handleSaveCalculation}
           currentPartIndex={currentCalculatorPartIndex}
           onPartChange={setCurrentCalculatorPartIndex}
-          existingCalculations={priceCalculations || []}
+          existingCalculations={[
+            ...unsavedCalculations,
+            ...(priceCalculations || []),
+          ]}
           isSaving={calculatorFetcher.state !== "idle"}
           mode={calculatorMode}
         />

@@ -5,7 +5,7 @@
 import { json } from "@remix-run/node";
 import {
   orderPositiveSubtotalExcluding,
-  parseUnitPriceInput,
+  priceLine,
 } from "~/lib/lineItemPricing";
 import {
   badRequest,
@@ -19,6 +19,7 @@ import {
   uploadDrawings,
 } from "~/lib/route-actions/drawing-uploads";
 import type { OrderCtx } from "../context";
+import { parseQuantity, QUANTITY_ERROR } from "../line-item-edit";
 import type { OrderDeps } from "../ports";
 
 type Ctx = OrderCtx<
@@ -43,25 +44,33 @@ function readPartId(formData: FormData): string | null | undefined {
   return raw || null;
 }
 
+/** The price as posted: a line total when one was worked out, else the unit price. */
+const typedPrice = (formData: FormData) => {
+  const totalPrice = text(formData, "totalPrice").trim();
+  return totalPrice ? { totalPrice } : { unitPrice: text(formData, "unitPrice") };
+};
+
 export const lineItemIntents: IntentTable<Ctx> = {
   async createLineItem(ctx, formData) {
     const name = text(formData, "name");
     const description = text(formData, "description");
-    const quantity = int(formData, "quantity");
+    const quantityRaw = text(formData, "quantity").trim();
     const unitPriceRaw = text(formData, "unitPrice");
     const notes = text(formData, "notes");
     const partId = readPartId(formData) ?? null;
 
-    if (!name || !quantity || !unitPriceRaw) return badRequest("Missing required fields");
+    if (!name || !quantityRaw || !unitPriceRaw) return badRequest("Missing required fields");
+    const quantity = parseQuantity(quantityRaw);
+    if (quantity === null) return badRequest(QUANTITY_ERROR);
 
-    const unit = parseUnitPriceInput(unitPriceRaw.trim(), {
+    const price = priceLine(typedPrice(formData), {
       quantity,
       positiveSubtotal: orderPositiveSubtotalExcluding(
         await ctx.deps.lineItems.list(ctx.order.id),
       ),
       isPartLinked: !!partId,
     });
-    if (!unit.ok) return badRequest(unit.error);
+    if (!price.ok) return badRequest(price.error);
 
     try {
       const lineItem = await ctx.deps.lineItems.create(
@@ -70,7 +79,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
           name,
           description,
           quantity,
-          unitPrice: unit.unitPrice.toFixed(2),
+          unitPrice: price.unitPrice,
+          totalPrice: price.totalPrice,
           partId,
           notes: notes || null,
         },
@@ -86,37 +96,46 @@ export const lineItemIntents: IntentTable<Ctx> = {
   async createLineItemWithUpload(ctx, formData) {
     const name = text(formData, "name");
     const description = text(formData, "description");
-    const quantity = int(formData, "quantity");
+    const quantityRaw = text(formData, "quantity").trim();
     const unitPriceRaw = text(formData, "unitPrice");
     const notes = text(formData, "notes");
     const file = formData.get("file");
-    const customerId = ctx.order.customerAccountId;
+    const customerAccountId = ctx.order.customerAccountId;
 
     if (
       !name ||
-      !quantity ||
+      !quantityRaw ||
       !unitPriceRaw ||
       !file ||
-      typeof file === "string" ||
-      !customerId
+      typeof file === "string"
     ) {
       return badRequest("Missing required fields");
     }
+    const quantity = parseQuantity(quantityRaw);
+    if (quantity === null) return badRequest(QUANTITY_ERROR);
+    if (!customerAccountId) {
+      return badRequest("Choose a customer for this order before uploading a part");
+    }
+
+    // Everything stored so far, to undo if a later step fails.
+    const storedKeys: string[] = [];
 
     try {
       // Price first: a bad entry must not leave an orphaned part or stored file.
-      const unit = parseUnitPriceInput(unitPriceRaw.trim(), {
+      const price = priceLine(typedPrice(formData), {
         quantity,
         positiveSubtotal: orderPositiveSubtotalExcluding(
           await ctx.deps.lineItems.list(ctx.order.id),
         ),
         isPartLinked: true,
       });
-      if (!unit.ok) return badRequest(unit.error);
+      if (!price.ok) return badRequest(price.error);
 
       const safeName = sanitizeUploadFileName(file.name);
+      const key = `parts/${Date.now()}-${safeName}`;
+      storedKeys.push(key);
       const stored = await ctx.deps.files.upload({
-        key: `parts/${Date.now()}-${safeName}`,
+        key,
         buffer: Buffer.from(await file.arrayBuffer()),
         contentType: file.type || "application/octet-stream",
         fileName: safeName,
@@ -124,7 +143,7 @@ export const lineItemIntents: IntentTable<Ctx> = {
 
       const part = await ctx.deps.parts.create(
         {
-          customerId,
+          customerAccountId,
           partName: name,
           notes: text(formData, "partNotes") || null,
           material: text(formData, "material") || null,
@@ -135,7 +154,17 @@ export const lineItemIntents: IntentTable<Ctx> = {
         ctx.actor,
       );
 
-      await uploadDrawings(ctx.deps.drawingUploads, {
+      const { drawingUploads } = ctx.deps;
+      const recordingUploads = {
+        ...drawingUploads,
+        storage: {
+          upload: (input: Parameters<typeof drawingUploads.storage.upload>[0]) => {
+            storedKeys.push(input.key);
+            return drawingUploads.storage.upload(input);
+          },
+        },
+      };
+      await uploadDrawings(recordingUploads, {
         drawings: collectDrawingFiles(formData),
         keyPrefix: `parts/${part.id}/drawings`,
         link: (attachmentId) => ctx.deps.parts.linkDrawing(part.id, attachmentId),
@@ -147,7 +176,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
           name,
           description,
           quantity,
-          unitPrice: unit.unitPrice.toFixed(2),
+          unitPrice: price.unitPrice,
+          totalPrice: price.totalPrice,
           partId: part.id,
           notes: notes || null,
         },
@@ -156,6 +186,13 @@ export const lineItemIntents: IntentTable<Ctx> = {
       return json({ lineItem });
     } catch (error) {
       console.error("createLineItemWithUpload error:", error);
+      if (storedKeys.length > 0) {
+        await ctx.deps.parts
+          .discardUpload(ctx.order.id, storedKeys)
+          .catch((undoError) =>
+            console.error("Failed to undo the half-made line item:", undoError),
+          );
+      }
       return serverError("Failed to create line item with uploaded part");
     }
   },
@@ -164,19 +201,21 @@ export const lineItemIntents: IntentTable<Ctx> = {
     const lineItemId = int(formData, "lineItemId");
     const name = text(formData, "name");
     const description = text(formData, "description");
-    const quantity = int(formData, "quantity");
+    const quantityRaw = text(formData, "quantity").trim();
     const unitPriceRaw = text(formData, "unitPrice");
     const notes = text(formData, "notes");
     const partId = readPartId(formData);
 
-    if (!lineItemId || !name || !quantity || !unitPriceRaw) {
+    if (!lineItemId || !name || !quantityRaw || !unitPriceRaw) {
       return badRequest("Missing required fields");
     }
+    const quantity = parseQuantity(quantityRaw);
+    if (quantity === null) return badRequest(QUANTITY_ERROR);
 
     const line = await ctx.deps.lineItems.find(lineItemId);
     if (!line || line.orderId !== ctx.order.id) return notFound("Line item not found");
 
-    const unit = parseUnitPriceInput(unitPriceRaw.trim(), {
+    const price = priceLine(typedPrice(formData), {
       quantity,
       positiveSubtotal: orderPositiveSubtotalExcluding(
         await ctx.deps.lineItems.list(ctx.order.id),
@@ -184,7 +223,14 @@ export const lineItemIntents: IntentTable<Ctx> = {
       ),
       isPartLinked: !!(partId !== undefined ? partId : line.partId),
     });
-    if (!unit.ok) return badRequest(unit.error);
+    if (!price.ok) return badRequest(price.error);
+
+    // The form posts the whole row, so an edit to the name or notes repeats the
+    // stored rounded price; that must not replace the exact line total.
+    const repriced =
+      formData.has("totalPrice") ||
+      quantity !== line.quantity ||
+      Number(unitPriceRaw) !== Number(line.unitPrice);
 
     try {
       const lineItem = await ctx.deps.lineItems.update(
@@ -193,7 +239,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
           name,
           description,
           quantity,
-          unitPrice: unit.unitPrice.toFixed(2),
+          unitPrice: price.unitPrice,
+          ...(repriced ? { totalPrice: price.totalPrice } : {}),
           ...(partId !== undefined ? { partId } : {}),
           notes: notes || null,
         },
@@ -208,6 +255,9 @@ export const lineItemIntents: IntentTable<Ctx> = {
   async updateLineItemNote(ctx, formData) {
     const lineItemId = int(formData, "lineItemId");
     if (!lineItemId) return badRequest("Missing line item ID");
+
+    const line = await ctx.deps.lineItems.find(lineItemId);
+    if (!line || line.orderId !== ctx.order.id) return notFound("Line item not found");
 
     const lineItem = await ctx.deps.lineItems.update(
       lineItemId,

@@ -65,22 +65,40 @@ describe("addLineItem (standalone)", () => {
   it("rejects a bad quantity", async () => {
     const ctx = makeQuoteCtx();
     const res = await run(ctx, "addLineItem", { ...fields, quantity: "0" });
-    expect(await res.json()).toEqual({ error: "Invalid quantity" });
+    expect(await res.json()).toEqual({ error: "Quantity must be a whole number of 1 or more" });
     expect(ctx.deps.lineItems.create).not.toHaveBeenCalled();
   });
 
-  it("resolves a percent discount against every existing line", async () => {
+  it("resolves a percent discount against the live lines", async () => {
     const ctx = makeQuoteCtx();
     vi.mocked(ctx.deps.lineItems.list).mockResolvedValue([
       line({ id: 1, quantity: 1, unitPrice: "300.00", totalPrice: "300.00" }),
     ]);
     await run(ctx, "addLineItem", { ...fields, unitPrice: "10%" });
-    expect(ctx.deps.lineItems.list).toHaveBeenCalledWith(7, "all");
+    expect(ctx.deps.lineItems.list).toHaveBeenCalledWith(7, "active");
     expect(ctx.deps.lineItems.create).toHaveBeenCalledWith(
       7,
       expect.objectContaining({ unitPrice: -30 }),
       ctx.actor,
     );
+  });
+
+  it("takes the line total over the unit price", async () => {
+    const ctx = makeQuoteCtx();
+    await run(ctx, "addLineItem", { ...fields, quantity: "3", unitPrice: "33.33", totalPrice: "100" });
+    expect(ctx.deps.lineItems.create).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ quantity: 3, unitPrice: 100 / 3 }),
+      ctx.actor,
+    );
+  });
+
+  it("says when the line was not saved", async () => {
+    const ctx = makeQuoteCtx();
+    vi.mocked(ctx.deps.lineItems.create).mockResolvedValue(null);
+    const res = await run(ctx, "addLineItem", fields);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/was not saved/);
   });
 
   it("reports an unexpected failure as 500", async () => {
@@ -254,7 +272,7 @@ describe("promoteLineItemToQuotePart", () => {
 
     const res = await run(ctx, "promoteLineItemToQuotePart", { ...fields, file: file("a.step") });
 
-    expect(ctx.deps.lineItems.linkToPart).toHaveBeenCalledWith(5, {
+    expect(ctx.deps.lineItems.linkToPart).toHaveBeenCalledWith(5, 7, {
       quotePartId: "qp-3",
       name: "Bracket",
       description: null,

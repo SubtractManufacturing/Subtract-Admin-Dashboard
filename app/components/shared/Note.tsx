@@ -1,7 +1,9 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { useState } from "react";
 import { useFetcher } from "@remix-run/react";
 import type { NoteWithAuthor } from "~/lib/notes";
 import Button from "./Button";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 
 interface NoteProps {
   note: NoteWithAuthor;
@@ -14,7 +16,8 @@ interface NoteProps {
 export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, readOnly = false }: NoteProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editContent, setEditContent] = useState(note.content);
-  const fetcher = useFetcher();
+  const [error, setError] = useState<string | null>(null);
+  const fetcher = useFetcher<{ error?: string }>();
   // Check ownership by ID only
   const isOwner = note.createdBy === currentUserId && !readOnly;
   const displayName =
@@ -23,7 +26,18 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
     (note.createdBy === currentUserId ? currentUserName : null) ||
     note.createdBy;
 
+  useFetcherResult(fetcher, (data) => {
+    if (data.error) {
+      setError(data.error);
+      return;
+    }
+    setIsEditing(false);
+    onUpdate?.();
+  });
+
   const handleSave = () => {
+    if (fetcher.state !== "idle") return;
+    setError(null);
     fetcher.submit(
       {
         intent: "updateNote",
@@ -32,12 +46,17 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
       },
       { method: "post" }
     );
+  };
+
+  const cancelEditing = () => {
     setIsEditing(false);
-    onUpdate?.();
+    setEditContent(note.content);
+    setError(null);
   };
 
   const handleDelete = () => {
     if (confirm("Are you sure you want to delete this note?")) {
+      setError(null);
       fetcher.submit(
         {
           intent: "deleteNote",
@@ -45,12 +64,12 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
         },
         { method: "post" }
       );
-      onUpdate?.();
     }
   };
 
   const formatDate = (date: Date | string) => {
     return new Date(date).toLocaleString("en-US", {
+      timeZone: APP_TIMEZONE,
       month: "short",
       day: "numeric",
       year: "numeric",
@@ -72,7 +91,10 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
         {isOwner && !isEditing && (
           <div className="flex gap-2">
             <button
-              onClick={() => setIsEditing(true)}
+              onClick={() => {
+                setEditContent(note.content);
+                setIsEditing(true);
+              }}
               className="text-sm text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
             >
               Edit
@@ -107,10 +129,10 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
                 handleSave();
               } else if (e.key === "Escape") {
                 e.preventDefault();
-                setIsEditing(false);
-                setEditContent(note.content);
+                cancelEditing();
               }
             }}
+            readOnly={fetcher.state !== "idle"}
             className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             rows={3}
           />
@@ -121,10 +143,7 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => {
-                setIsEditing(false);
-                setEditContent(note.content);
-              }}
+              onClick={cancelEditing}
             >
               Cancel
             </Button>
@@ -132,6 +151,11 @@ export function NoteComponent({ note, currentUserId, currentUserName, onUpdate, 
         </div>
       ) : (
         <p className="text-gray-900 dark:text-gray-100 whitespace-pre-wrap">{note.content}</p>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
       )}
     </div>
   );

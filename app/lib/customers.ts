@@ -316,7 +316,7 @@ export async function getCustomerStats(customerId: string) {
       totalOrders: customerOrders.length,
       activeOrders: customerOrders.filter(o => o.status === 'In_Production' || o.status === 'Pending').length,
       completedOrders: customerOrders.filter(o => o.status === 'Completed').length,
-      totalSpent: customerOrders.reduce((sum, o) => sum + parseFloat(o.totalPrice || '0'), 0)
+      totalSpent: customerOrders.filter(o => o.status !== 'Cancelled').reduce((sum, o) => sum + parseFloat(o.totalPrice || '0'), 0)
     }
   } catch (error) {
     console.error('Error fetching customer stats:', error)

@@ -1,13 +1,14 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId } from "react";
 import { useFetcher, useRevalidator } from "@remix-run/react";
 import BusinessDayCalendar from "~/components/shared/BusinessDayCalendar";
 import {
   addBusinessDays,
-  countBusinessDays,
+  businessDaysFrom,
   formatLeadTimeBusinessDays,
   startOfTodayInAppTz,
 } from "~/lib/business-days";
 import { formatDateRangeForDisplay } from "~/lib/date-display";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import type { QuoteWithRelations } from "~/lib/quotes";
 
 type QuoteDeliveryDateCardProps = {
@@ -37,7 +38,8 @@ export default function QuoteDeliveryDateCard({
 }: QuoteDeliveryDateCardProps) {
   const fetcher = useFetcher<{ success?: boolean; error?: string }>();
   const revalidator = useRevalidator();
-  const saveInitiated = useRef(false);
+  const fieldId = useId();
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [editing, setEditing] = useState(startEditing);
 
   const initialMin = quote.leadTimeBusinessDaysMin ?? null;
@@ -76,25 +78,23 @@ export default function QuoteDeliveryDateCard({
     }
   }, [initialMin, initialMax]);
 
-  useEffect(() => {
-    if (fetcher.state === "submitting") {
-      saveInitiated.current = true;
-    }
-    if (!saveInitiated.current || fetcher.state !== "idle") return;
-
-    saveInitiated.current = false;
-    if (fetcher.data?.success) {
+  useFetcherResult(fetcher, (result) => {
+    if (result.success) {
       setEditing(false);
       revalidator.revalidate();
       onSaved?.();
+    } else {
+      setSaveError(result.error || "The lead time could not be saved.");
     }
-  }, [fetcher.state, fetcher.data, onSaved, revalidator]);
+  });
 
   const save = () => {
+    if (fetcher.state !== "idle") return;
     const min = parseInt(minDays, 10);
     const max = parseInt(maxDays, 10);
     if (isNaN(min) || isNaN(max) || min < 0 || max < min) return;
 
+    setSaveError(null);
     fetcher.submit(
       {
         intent: "updateEstimatedDelivery",
@@ -108,8 +108,8 @@ export default function QuoteDeliveryDateCard({
   const handleRangeChange = ({ from, to }: { from: Date; to: Date }) => {
     setRange({ from, to });
     const today = startOfTodayInAppTz();
-    setMinDays(String(countBusinessDays(today, from)));
-    setMaxDays(String(countBusinessDays(today, to)));
+    setMinDays(String(businessDaysFrom(today, from)));
+    setMaxDays(String(businessDaysFrom(today, to)));
   };
 
   const handleRangeClear = () => {
@@ -155,6 +155,15 @@ export default function QuoteDeliveryDateCard({
     onCancel?.();
   };
 
+  const saveErrorMessage = saveError && (
+    <p
+      role="alert"
+      className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-300"
+    >
+      {saveError}
+    </p>
+  );
+
   if (variant === "summary") {
     return (
       <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700 p-6">
@@ -197,11 +206,15 @@ export default function QuoteDeliveryDateCard({
           <div className="flex min-h-full flex-col gap-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <label
+                  htmlFor={`${fieldId}-min`}
+                  className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                >
                   Minimum Lead Time
                 </label>
                 <div className="relative">
                   <input
+                    id={`${fieldId}-min`}
                     type="number"
                     min={0}
                     value={minDays}
@@ -216,11 +229,15 @@ export default function QuoteDeliveryDateCard({
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <label
+                  htmlFor={`${fieldId}-max`}
+                  className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                >
                   Maximum Lead Time
                 </label>
                 <div className="relative">
                   <input
+                    id={`${fieldId}-max`}
                     type="number"
                     min={0}
                     value={maxDays}
@@ -266,6 +283,8 @@ export default function QuoteDeliveryDateCard({
                 time.
               </p>
             )}
+
+            {saveErrorMessage}
 
             <div className="mt-auto flex justify-end gap-3 pt-1">
               <button
@@ -354,10 +373,14 @@ export default function QuoteDeliveryDateCard({
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label
+                  htmlFor={`${fieldId}-min`}
+                  className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                >
                     Lead Time Min (Business Days)
                   </label>
                   <input
+                    id={`${fieldId}-min`}
                     type="number"
                     min={0}
                     value={minDays}
@@ -368,10 +391,14 @@ export default function QuoteDeliveryDateCard({
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label
+                  htmlFor={`${fieldId}-max`}
+                  className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                >
                     Lead Time Max (Business Days)
                   </label>
                   <input
+                    id={`${fieldId}-max`}
                     type="number"
                     min={0}
                     value={maxDays}
@@ -399,6 +426,8 @@ export default function QuoteDeliveryDateCard({
                     : "Enter business-day lead time"}
                 </p>
               </div>
+
+              {saveErrorMessage}
 
               <div className="flex gap-2">
                 <button

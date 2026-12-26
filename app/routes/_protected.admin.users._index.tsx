@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { json, redirect, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import { useFetcher, useLoaderData, Link } from "@remix-run/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -54,6 +55,7 @@ function roleBadgeClass(role: User["role"]) {
 
 function formatDate(date: Date | string) {
   return new Date(date).toLocaleDateString("en-US", {
+    timeZone: APP_TIMEZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

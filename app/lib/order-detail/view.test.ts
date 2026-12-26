@@ -138,8 +138,8 @@ describe("formatters", () => {
     expect(formatOrderMoney(null)).toBe("$0.00");
   });
 
-  it("formats dates", () => {
+  it("formats dates as the shop's calendar day", () => {
     expect(formatOrderDate(null)).toBe("--");
-    expect(formatOrderDate(new Date(2026, 2, 5, 12))).toBe("3/5/2026");
+    expect(formatOrderDate("2026-03-06T01:00:00Z")).toBe("3/5/2026");
   });
 });

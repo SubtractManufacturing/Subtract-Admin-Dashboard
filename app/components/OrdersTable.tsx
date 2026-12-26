@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days"
 import type { Order } from "~/lib/dashboard"
 import { listCardStyles, tableStyles, statusStyles } from "~/utils/tw-styles"
 import { useNavigate, Link, useSearchParams, useSubmit } from "@remix-run/react"
@@ -64,7 +65,8 @@ export default function OrdersTable({ orders }: OrdersTableProps) {
     return dateObj.toLocaleDateString('en-US', {
       year: 'numeric',
       month: '2-digit',
-      day: '2-digit'
+      day: '2-digit',
+      timeZone: APP_TIMEZONE
     })
   }
 

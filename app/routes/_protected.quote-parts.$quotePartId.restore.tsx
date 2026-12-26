@@ -5,7 +5,8 @@ import { restoreVersion, getCadVersionById, getCurrentCadVersion } from "~/lib/c
 import { handleVersionRestore } from "~/lib/quote-part-mesh-converter.server";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
-import { quoteParts } from "~/lib/db/schema";
+import { quoteParts, quotes } from "~/lib/db/schema";
+import { ACCEPTED_QUOTE_ERROR, isQuoteAccepted } from "~/lib/quote-detail/acceptance";
 import { eq } from "drizzle-orm";
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -28,13 +29,20 @@ export async function action({ request, params }: ActionFunctionArgs) {
       id: quoteParts.id,
       partName: quoteParts.partName,
       quoteId: quoteParts.quoteId,
+      quoteStatus: quotes.status,
+      convertedToOrderId: quotes.convertedToOrderId,
     })
     .from(quoteParts)
+    .leftJoin(quotes, eq(quotes.id, quoteParts.quoteId))
     .where(eq(quoteParts.id, quotePartId))
     .limit(1);
 
   if (!quotePart) {
     return json({ error: "Quote part not found" }, { status: 404 });
+  }
+
+  if (isQuoteAccepted({ status: quotePart.quoteStatus ?? "", convertedToOrderId: quotePart.convertedToOrderId })) {
+    return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
   }
 
   try {

@@ -1,9 +1,10 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { CustomersIcon } from "~/components/organizations/AccountIcons";
 import { isUnlocked } from "~/lib/organizations/gate.server";
-import { json, LoaderFunctionArgs, ActionFunctionArgs, redirect, unstable_parseMultipartFormData, unstable_createMemoryUploadHandler } from "@remix-run/node";
+import { json, LoaderFunctionArgs, ActionFunctionArgs, redirect } from "@remix-run/node";
 import { useLoaderData, useFetcher, Link } from "@remix-run/react";
 import { getVendor, updateVendor, archiveVendor, getVendorOrders, getVendorStats, getVendorWithAttachments } from "~/lib/vendors";
-import { authorizeAttachmentDeletion, getAttachment, createAttachment, deleteAttachment, linkAttachmentToAccount, unlinkAttachmentFromAccount, isReferencedByLegacyLinks, type AttachmentEventContext } from "~/lib/attachments";
+import { authorizeAttachmentDeletion, getAttachment, createAttachment, deleteAttachmentIfUnlinked, linkAttachmentToAccount, unlinkAttachmentFromAccount, type AttachmentEventContext } from "~/lib/attachments";
 import {
   accountIdForLegacyId,
   listOrganizationAddresses,
@@ -22,7 +23,8 @@ import { AddressesSection } from "~/components/organizations/AddressesSection";
 import type { Customer } from "~/lib/organizations/types";
 import { getNotes, createNote, updateNote, archiveNote, type NoteEventContext } from "~/lib/notes";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
-import { uploadFile, generateFileKey, deleteFile, getDownloadUrl } from "~/lib/s3.server";
+import { readFormData } from "~/lib/route-actions/request.server";
+import { uploadFile, generateFileKey, getDownloadUrl } from "~/lib/s3.server";
 import Button from "~/components/shared/Button";
 import Breadcrumbs from "~/components/Breadcrumbs";
 import { Notes } from "~/components/shared/Notes";
@@ -117,36 +119,28 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   );
 }
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-
 export async function action({ request, params }: ActionFunctionArgs) {
   const { user, userDetails, headers } = await requireAuth(request);
   
   const vendorId = params.vendorId;
   if (!vendorId) {
-    return json({ error: "Vendor ID is required" }, { status: 400 });
+    return withAuthHeaders(json({ error: "Vendor ID is required" }, { status: 400 }), headers);
   }
 
   const vendor = await getVendor(vendorId);
   if (!vendor) {
-    return json({ error: "Vendor not found" }, { status: 404 });
+    return withAuthHeaders(json({ error: "Vendor not found" }, { status: 404 }), headers);
   }
 
   // Handle file uploads separately
   if (request.headers.get("content-type")?.includes("multipart/form-data")) {
-    const uploadHandler = unstable_createMemoryUploadHandler({
-      maxPartSize: MAX_FILE_SIZE,
-    });
-
-    const formData = await unstable_parseMultipartFormData(request, uploadHandler);
+    const parsed = await readFormData(request);
+    if (!parsed.ok) return withAuthHeaders(parsed.response, headers);
+    const { formData } = parsed;
     const file = formData.get("file") as File;
 
     if (!file) {
-      return json({ error: "No file provided" }, { status: 400 });
-    }
-
-    if (file.size > MAX_FILE_SIZE) {
-      return json({ error: "File size exceeds 10MB limit" }, { status: 400 });
+      return withAuthHeaders(json({ error: "No file provided" }, { status: 400 }), headers);
     }
 
     try {
@@ -185,14 +179,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
       await linkAttachmentToAccount(vendor, attachment.id, eventContext);
 
       if (formData.get("_noRedirect")) {
-        return json({ success: true, attachmentId: attachment.id });
+        return withAuthHeaders(json({ success: true, attachmentId: attachment.id }), headers);
       }
 
       // Return a redirect to refresh the page
-      return redirect(`/vendors/${vendorId}`);
+      return withAuthHeaders(redirect(`/vendors/${vendorId}`), headers);
     } catch (error) {
       console.error('Upload error:', error);
-      return json({ error: "Failed to upload file" }, { status: 500 });
+      return withAuthHeaders(json({ error: "Failed to upload file" }, { status: 500 }), headers);
     }
   }
 
@@ -203,7 +197,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   try {
     if ((isOrganizationIntent(intent) || intent === "addCustomerAccount" ||
         formData.get("website") || formData.get("organizationPhone")) && !await isUnlocked()) {
-      return json({ error: "Locked until Unlock" }, { status: 409 });
+      return withAuthHeaders(json({ error: "Locked until Unlock" }, { status: 409 }), headers);
     }
     if (isOrganizationIntent(intent)) {
       return withAuthHeaders(
@@ -223,7 +217,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
           { userId: user?.id, userEmail: user?.email || userDetails?.name || undefined },
           { organizationId: vendor.organizationId },
         );
-        return redirect(`/customers/${customer.id}`);
+        return withAuthHeaders(redirect(`/customers/${customer.id}`), headers);
       }
 
       case "updateVendor": {
@@ -245,7 +239,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         };
 
         await archiveVendor(vendor.id, eventContext);
-        return redirect("/vendors");
+        return withAuthHeaders(redirect("/vendors"), headers);
       }
 
       case "getNotes": {
@@ -255,10 +249,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
       case "createNote": {
         const content = formData.get("content") as string;
-        const createdBy = formData.get("createdBy") as string;
 
-        if (!content || !createdBy) {
-          return json({ error: "Missing required fields" }, { status: 400 });
+        if (!content) {
+          return withAuthHeaders(json({ error: "Missing required fields" }, { status: 400 }), headers);
         }
 
         const noteEventContext: NoteEventContext = {
@@ -270,7 +263,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
           entityType: "vendor",
           entityId: vendor.id,
           content,
-          createdBy,
+          createdBy: user.id,
         }, noteEventContext);
 
         return withAuthHeaders(json({ note }), headers);
@@ -281,7 +274,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const content = formData.get("content") as string;
 
         if (!noteId || !content) {
-          return json({ error: "Missing required fields" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing required fields" }, { status: 400 }), headers);
         }
 
         const noteEventContext: NoteEventContext = {
@@ -297,7 +290,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const noteId = formData.get("noteId") as string;
 
         if (!noteId) {
-          return json({ error: "Missing note ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing note ID" }, { status: 400 }), headers);
         }
 
         const noteEventContext: NoteEventContext = {
@@ -313,13 +306,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const attachmentId = formData.get("attachmentId") as string;
 
         if (!attachmentId) {
-          return json({ error: "Missing attachment ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing attachment ID" }, { status: 400 }), headers);
         }
 
         // Get attachment details
         const attachment = await getAttachment(attachmentId);
         if (!attachment) {
-          return json({ error: "Attachment not found" }, { status: 404 });
+          return withAuthHeaders(json({ error: "Attachment not found" }, { status: 404 }), headers);
         }
 
         const eventContext: AttachmentEventContext = {
@@ -335,47 +328,45 @@ export async function action({ request, params }: ActionFunctionArgs) {
           eventContext,
         });
         if (!authorizedAttachment) {
-          return json({ error: "Attachment not found on this Vendor" }, { status: 404 });
+          return withAuthHeaders(json({ error: "Attachment not found on this Vendor" }, { status: 404 }), headers);
         }
 
         // Unlink from vendor first
         await unlinkAttachmentFromAccount(vendor, attachmentId, eventContext);
 
-        // Files the legacy link tables still reference stay until deployment 2 (ADR-0013).
-        if (!(await isReferencedByLegacyLinks(attachmentId))) {
-          await deleteFile(authorizedAttachment.s3Key);
-          await deleteAttachment(attachmentId, eventContext);
-        }
+        // A file something else still lists stays, including the legacy link
+        // tables until deployment 2 (ADR-0013).
+        await deleteAttachmentIfUnlinked(attachmentId, eventContext);
 
         // Return a redirect to refresh the page
-        return redirect(`/vendors/${vendorId}`);
+        return withAuthHeaders(redirect(`/vendors/${vendorId}`), headers);
       }
 
       case "downloadAttachment": {
         const attachmentId = formData.get("attachmentId") as string;
 
         if (!attachmentId) {
-          return json({ error: "Missing attachment ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing attachment ID" }, { status: 400 }), headers);
         }
 
         const attachment = await getAttachment(attachmentId);
         if (!attachment) {
-          return json({ error: "Attachment not found" }, { status: 404 });
+          return withAuthHeaders(json({ error: "Attachment not found" }, { status: 404 }), headers);
         }
 
         // Generate a presigned URL for download
         const downloadUrl = await getDownloadUrl(attachment.s3Key);
         
         // Return the URL for client-side redirect
-        return json({ downloadUrl });
+        return withAuthHeaders(json({ downloadUrl }), headers);
       }
 
       default:
-        return json({ error: "Invalid intent" }, { status: 400 });
+        return withAuthHeaders(json({ error: "Invalid intent" }, { status: 400 }), headers);
     }
   } catch (error) {
     console.error("Action error:", error);
-    return json({ error: "Failed to process request" }, { status: 500 });
+    return withAuthHeaders(json({ error: "Failed to process request" }, { status: 500 }), headers);
   }
 }
 
@@ -479,6 +470,8 @@ export default function VendorDetails() {
     const handleKeyDown = (event: KeyboardEvent) => {
       // Check if we're in an editing mode
       if (!isEditingCompanyInfo && !isEditingContactInfo && !isEditingBillingAddress && !isEditingShippingAddress) return;
+      // The key was for a menu, a note or a dialog on top of the form
+      if (event.defaultPrevented || document.querySelector('.modal-overlay')) return;
 
       // Handle Escape key to cancel
       if (event.key === 'Escape') {
@@ -554,7 +547,8 @@ export default function VendorDetails() {
   const formatDate = (date: Date | string | null) => {
     if (!date) return "--";
     const dateObj = typeof date === 'string' ? new Date(date) : date;
-    return dateObj.toLocaleDateString('en-US', {
+    return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: 'numeric',
       month: 'numeric',
       day: 'numeric'

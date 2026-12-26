@@ -32,6 +32,7 @@ export type ConversionResult = {
 };
 
 export type QuotesPort = {
+  /** Null when nothing was saved, for example because the quote was just accepted. */
   update(id: number, updates: Partial<QuoteInput>, actor: Actor): Promise<unknown>;
   archive(id: number, actor: Actor): Promise<unknown>;
   restore(id: number, actor: Actor): Promise<unknown>;
@@ -74,6 +75,7 @@ export type QuoteLineItemsPort = {
   find(id: number): Promise<QuoteLineRow | null>;
   /** Lines used as the base for "% off" entries. */
   list(quoteId: number, scope: "active" | "all"): Promise<QuoteLineRow[]>;
+  /** Null when the line was not saved. */
   create(
     quoteId: number,
     data: {
@@ -86,6 +88,7 @@ export type QuoteLineItemsPort = {
     },
     actor: Actor,
   ): Promise<unknown>;
+  /** Null when the line was not saved. */
   update(
     id: number,
     data: Partial<{
@@ -100,6 +103,7 @@ export type QuoteLineItemsPort = {
   /** Attach a freshly created QuotePart to an existing standalone line. */
   linkToPart(
     id: number,
+    quoteId: number,
     patch: {
       quotePartId: string | null;
       name: string | null;
@@ -116,6 +120,7 @@ export type QuoteLineItemsPort = {
 
 export type QuotePartRow = {
   id: string;
+  quoteId: number;
   partName: string | null;
   partFileUrl: string | null;
   specifications: unknown;
@@ -161,8 +166,13 @@ export type QuotePartsPort = {
   startMeshConversion(id: string, sourceKey: string): Promise<void>;
   /** Link a stored drawing attachment to a QuotePart. */
   linkDrawing(quotePartId: string, attachmentId: string): Promise<void>;
-  /** Remove every QuotePart link that points at this drawing attachment. */
-  unlinkDrawing(attachmentId: string): Promise<void>;
+  /** Take a drawing off a QuotePart; its file goes too unless something else uses it. */
+  deleteDrawing(
+    attachmentId: string,
+    quotePartId: string,
+    quoteId: number,
+    actor: Actor & { canDeleteProtected: boolean },
+  ): Promise<{ ok: true } | { ok: false; error: string; status: number }>;
 };
 
 export type StoredAttachment = {
@@ -185,10 +195,14 @@ export type AttachmentsPort = {
     },
     actor: Actor,
   ): Promise<{ id: string }>;
-  delete(
+  /**
+   * Delete the attachment and its stored files once nothing lists it. A Quote
+   * and the Order made from it share attachments, so unlink first.
+   */
+  deleteIfUnlinked(
     id: string,
     actor: Actor & { canDeleteProtected?: boolean },
-  ): Promise<void>;
+  ): Promise<unknown>;
   /** The attachment, only when it belongs to this Quote. */
   findOnQuote(
     attachmentId: string,

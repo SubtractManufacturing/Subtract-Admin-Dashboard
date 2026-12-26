@@ -37,23 +37,30 @@ const CONVERSION_API_TIMEOUT = parseInt(getEnv("CONVERSION_API_TIMEOUT") || "600
 const CONVERSION_POLLING_INTERVAL = parseInt(getEnv("CONVERSION_POLLING_INTERVAL") || "2000");
 
 /**
- * Create a timeout wrapper for fetch requests
- * This is a workaround for AbortSignal.timeout() compatibility issues with @remix-run/web-fetch
+ * Fetch that gives up when the whole answer, body included, has not arrived in time.
  */
 async function fetchWithTimeout(
   url: string,
-  options: RequestInit & { timeout?: number } = {}
+  { timeout, ...options }: RequestInit & { timeout: number }
 ): Promise<Response> {
-  const { ...fetchOptions } = options;
-
-  // For now, just use regular fetch without timeout
-  // The timeout was causing issues with the polyfill
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`No answer within ${timeout} ms`)),
+    timeout
+  );
   try {
-    const response = await fetch(url, fetchOptions);
-    return response;
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const body = await response.arrayBuffer();
+    return new Response(body.byteLength > 0 ? body : null, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
   } catch (error) {
     console.error(`Request to ${url} failed:`, error);
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -166,12 +173,16 @@ export async function submitConversion(
       return null;
     }
 
-    // Read response text first to avoid stream issues
     const responseText = await response.text();
     console.log(`Conversion API response: ${responseText.substring(0, 200)}`);
 
     try {
-      return JSON.parse(responseText);
+      const job = JSON.parse(responseText);
+      if (!job?.job_id) {
+        console.error("Conversion service answered without a job id");
+        return null;
+      }
+      return job;
     } catch (e) {
       console.error("Failed to parse conversion response:", e);
       return null;

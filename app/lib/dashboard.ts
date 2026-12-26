@@ -107,7 +107,7 @@ export async function getOrders(rfqDays: number = 7, limitCount: number = 10): P
         line_item_count: sql<number>`COALESCE(COUNT(DISTINCT ${orderLineItems.id}), 0)`
       })
       .from(orders)
-      .leftJoin(orderLineItems, eq(orders.id, orderLineItems.orderId))
+      .leftJoin(orderLineItems, and(eq(orders.id, orderLineItems.orderId), eq(orderLineItems.isArchived, false)))
       .where(
         and(
           ne(orders.status, 'Archived'),
@@ -157,7 +157,7 @@ export async function getQuotes(rfqDays: number = 7, limitCount: number = 10): P
         line_item_count: sql<number>`COALESCE(COUNT(DISTINCT ${quoteLineItems.id}), 0)`
       })
       .from(quotes)
-      .leftJoin(quoteLineItems, eq(quotes.id, quoteLineItems.quoteId))
+      .leftJoin(quoteLineItems, and(eq(quotes.id, quoteLineItems.quoteId), eq(quoteLineItems.isArchived, false)))
       .where(and(
         inArray(quotes.status, ['RFQ', 'Draft', 'Sent']),
         eq(quotes.isArchived, false),

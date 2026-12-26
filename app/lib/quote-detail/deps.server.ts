@@ -22,9 +22,10 @@ import {
 import {
   authorizeAttachmentDeletion,
   createAttachment,
-  deleteAttachment,
+  deleteAttachmentIfUnlinked,
   getAttachment,
 } from "~/lib/attachments";
+import { deleteQuotePartDrawing } from "~/lib/technical-drawings.server";
 import { isOutboundEmailEnabled, isStripePaymentLinksEnabled } from "~/lib/featureFlags";
 import {
   archiveQuoteLineItem,
@@ -36,6 +37,9 @@ import {
   convertQuoteToOrder,
   createQuoteLineItem,
   duplicateQuote,
+  lockEditableQuote,
+  lockUnacceptedQuote,
+  recalculateQuoteTotals,
   restoreQuote,
   updateQuote,
   updateQuoteLineItem,
@@ -78,16 +82,19 @@ export function createQuoteDeps(): QuoteDeps {
         return transitionQuoteToSent(id, actor);
       },
       async resetToDraftForRevision(id) {
-        await db
-          .update(quotesTable)
-          .set({
-            status: "Draft",
-            stripePaymentLinkUrl: null,
-            stripePaymentLinkId: null,
-            stripePaymentLinkActive: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(quotesTable.id, id));
+        await db.transaction(async (tx) => {
+          await lockUnacceptedQuote(tx, id);
+          await tx
+            .update(quotesTable)
+            .set({
+              status: "Draft",
+              stripePaymentLinkUrl: null,
+              stripePaymentLinkId: null,
+              stripePaymentLinkActive: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(quotesTable.id, id));
+        });
       },
       recalculateTotals: calculateQuoteTotals,
       savePriceCalculation: (data, userId) =>
@@ -114,11 +121,15 @@ export function createQuoteDeps(): QuoteDeps {
           ),
       create: (quoteId, data, actor) => createQuoteLineItem(quoteId, data, actor),
       update: (id, data, actor) => updateQuoteLineItem(id, data, actor),
-      async linkToPart(id, patch) {
-        await db
-          .update(quoteLineItems)
-          .set({ ...patch, updatedAt: new Date() })
-          .where(eq(quoteLineItems.id, id));
+      async linkToPart(id, quoteId, patch) {
+        await db.transaction(async (tx) => {
+          await lockEditableQuote(tx, quoteId);
+          await tx
+            .update(quoteLineItems)
+            .set({ ...patch, updatedAt: new Date() })
+            .where(eq(quoteLineItems.id, id));
+          await recalculateQuoteTotals(tx, quoteId);
+        });
       },
       archive: archiveQuoteLineItem,
       restore: restoreQuoteLineItem,
@@ -180,17 +191,14 @@ export function createQuoteDeps(): QuoteDeps {
       async linkDrawing(quotePartId, attachmentId) {
         await db.insert(quotePartDrawings).values({ quotePartId, attachmentId, version: 1 });
       },
-      async unlinkDrawing(attachmentId) {
-        await db
-          .delete(quotePartDrawings)
-          .where(eq(quotePartDrawings.attachmentId, attachmentId));
-      },
+      deleteDrawing: (attachmentId, quotePartId, quoteId, actor) =>
+        deleteQuotePartDrawing(attachmentId, quotePartId, quoteId, actor, { ...actor, quoteId }),
     },
 
     attachments: {
       get: getAttachment,
       create: (data, actor) => createAttachment(data, actor),
-      delete: (id, actor) => deleteAttachment(id, actor),
+      deleteIfUnlinked: deleteAttachmentIfUnlinked,
       findOnQuote: (attachmentId, quoteId, canDeleteProtected) =>
         authorizeAttachmentDeletion({
           attachmentId,

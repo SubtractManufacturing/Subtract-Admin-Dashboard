@@ -16,6 +16,7 @@ import type {
 } from "~/lib/job-board/types";
 import type { JobBoardSendProgress } from "~/lib/job-board/sender.server";
 import type { TrackingEntry, TrackingNumberUpdate } from "~/lib/order-tracking";
+import type { TrackingChanges } from "./tracking-form";
 import type { DocumentGenerationDeps } from "~/lib/route-actions/entity-documents";
 import type { DrawingUploadPorts } from "~/lib/route-actions/drawing-uploads";
 import type { NotesPort } from "~/lib/route-actions/note-intents";
@@ -39,6 +40,7 @@ export type OrderLineRow = {
   partId: string | null;
   quantity: number;
   unitPrice: string | null;
+  totalPrice: string | null;
 };
 
 export type OrderLineItemsPort = {
@@ -51,6 +53,8 @@ export type OrderLineItemsPort = {
       description: string;
       quantity: number;
       unitPrice: string;
+      /** The exact line amount; see `extendedFromOrderLine`. */
+      totalPrice: string;
       partId: string | null;
       notes: string | null;
     },
@@ -63,6 +67,7 @@ export type OrderLineItemsPort = {
       description: string;
       quantity: number;
       unitPrice: string;
+      totalPrice: string;
       partId: string | null;
       notes: string | null;
     }>,
@@ -85,7 +90,7 @@ export type OrderPartsPort = {
   find(id: string): Promise<PartRow | null>;
   create(
     data: {
-      customerId: string;
+      customerAccountId: string;
       partName: string;
       notes: string | null;
       material: string | null;
@@ -103,8 +108,13 @@ export type OrderPartsPort = {
   /** Start async CAD to mesh conversion. Rejects when it could not be started. */
   startMeshConversion(id: string, sourceKey: string): Promise<void>;
   linkDrawing(partId: string, attachmentId: string): Promise<void>;
-  /** Remove every Part link that points at this drawing attachment. */
-  unlinkDrawing(attachmentId: string): Promise<void>;
+  /** Remove the drawing from this Part. False when it was not on the Part. */
+  unlinkDrawing(partId: string, attachmentId: string): Promise<boolean>;
+  /**
+   * Undo a half-made upload: removes the Part, drawings and Order line made
+   * from these stored files, then the files.
+   */
+  discardUpload(orderId: number, storedKeys: string[]): Promise<void>;
 };
 
 export type StoredAttachment = {
@@ -128,9 +138,14 @@ export type OrderAttachmentsPort = {
     },
     actor: Actor,
   ): Promise<{ id: string }>;
-  delete(id: string, actor: Actor & { canDeleteProtected?: boolean }): Promise<void>;
-  /** Delete only the attachment row (drawings clean up their own files). */
-  removeRecord(id: string): Promise<void>;
+  /**
+   * Delete the attachment and its stored files once nothing lists it. A Quote
+   * and the Order made from it share attachments, so unlink first.
+   */
+  deleteIfUnlinked(
+    id: string,
+    actor: Actor & { canDeleteProtected?: boolean },
+  ): Promise<unknown>;
   /** The attachment, only when it belongs to this Order. */
   findOnOrder(
     attachmentId: string,
@@ -146,9 +161,8 @@ export type OrderAttachmentsPort = {
 };
 
 export type TrackingPort = {
-  add(orderId: number, entries: TrackingEntry[], actor: Actor): Promise<unknown>;
-  remove(orderId: number, ids: number[], actor: Actor): Promise<unknown>;
-  update(orderId: number, updates: TrackingNumberUpdate[], actor: Actor): Promise<unknown>;
+  /** Deletes, then edits, then additions; all of them or none. */
+  apply(orderId: number, changes: TrackingChanges, actor: Actor): Promise<void>;
   willHaveAfterChanges(
     orderId: number,
     deletedIds: number[],

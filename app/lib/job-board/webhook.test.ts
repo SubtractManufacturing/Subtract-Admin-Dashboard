@@ -32,6 +32,12 @@ describe("job board webhook settings", () => {
     });
   });
 
+  it("rejects a URL with a username or password, which could never be posted to", () => {
+    expect(
+      validateJobBoardWebhookUrl("https://user:secret@discord.com/api/webhooks/1/token"),
+    ).toEqual({ ok: false, error: "Webhook URL must not contain a username or password" });
+  });
+
   it("validates notification role IDs and formats mentions", () => {
     expect(validateJobBoardNotifyRoleId("987654321098765432")).toEqual({
       ok: true,

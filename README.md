@@ -62,6 +62,11 @@ only refreshes existing rows.
 - `npm run lint` - Run ESLint
 - `npm run typecheck` - Check TypeScript types
 - `npm run db:studio` - Open Drizzle Studio database GUI
+- `npm test` - Unit and component tests
+- `npm run test:services:up` then `npm run test:ci` - Every Vitest layer, on disposable Postgres and S3
+- `npm run build && npm run test:e2e` - Browser tests
+
+[docs/testing.md](docs/testing.md) explains the layers, the mocks, and what runs in hooks, pull requests and nightly.
 
 ## Git Workflow
 

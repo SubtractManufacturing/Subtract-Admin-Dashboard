@@ -59,7 +59,7 @@ export function RecordMenu({ name, actions, disabled }: {
             key={action.label}
             onKeyDown={event => {
               if (event.key === "Escape") {
-                event.stopPropagation();
+                event.preventDefault();
                 close();
               }
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {

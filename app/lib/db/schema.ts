@@ -711,6 +711,9 @@ export const orderLineItems = pgTable(
     description: text("description"),
     quantity: integer("quantity").notNull(),
     unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
+    // What the line costs when that is not quantity x unit price, which is
+    // rounded to cents. Null means it is. Read it through extendedFromOrderLine.
+    totalPrice: numeric("total_price", { precision: 10, scale: 2 }),
     notes: text("notes"),
     isArchived: boolean("is_archived").default(false).notNull(),
     archivedAt: timestamp("archived_at"),

@@ -7,7 +7,7 @@ import {
   type LoaderFunctionArgs,
 } from "@remix-run/node";
 import { useFetcher, useLoaderData } from "@remix-run/react";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { matchSorter } from "match-sorter";
 import Button from "~/components/admin/Button";
 import { EmailMergeTokensReferenceModal } from "~/components/admin/EmailMergeTokensReferenceModal";
@@ -26,6 +26,7 @@ import {
   type EmailIdentity,
   type EmailTemplate,
 } from "~/lib/db/schema";
+import { isUniqueViolation } from "~/lib/db/unique-violation";
 import { ATTACHMENT_DOCUMENT_KIND_LABELS } from "~/lib/email/attachment-document-kind-labels";
 import { parseRequiredAttachmentDocumentKindsFromForm } from "~/lib/email/required-attachment-kinds.server";
 import {
@@ -104,7 +105,14 @@ function normalizeContextKey(
   return isEmailContextKey(value) ? value : null;
 }
 
-function contextConflictMessage(conflict: { name: string; slug: string }) {
+function contextConflictMessage(conflict: {
+  name: string;
+  slug: string;
+  isArchived: boolean;
+}) {
+  if (conflict.isArchived) {
+    return `This context is still held by the archived template "${conflict.name}" (${conflict.slug}). Import a template file that contains "${conflict.slug}" without a context to release it, or choose None.`;
+  }
   return `This context is already assigned to "${conflict.name}" (${conflict.slug}). Remove it there first, or choose None.`;
 }
 
@@ -335,8 +343,7 @@ export async function action({ request }: ActionFunctionArgs) {
         kind: "merge",
       });
     } catch (err: unknown) {
-      const code = (err as { code?: string }).code;
-      if (code === "23505") {
+      if (isUniqueViolation(err)) {
         return withAuthHeaders(
           json(
             { error: "A snippet with this name already exists." },
@@ -424,8 +431,7 @@ export async function action({ request }: ActionFunctionArgs) {
           );
         }
       } catch (err: unknown) {
-        const code = (err as { code?: string }).code;
-        if (code === "23505") {
+        if (isUniqueViolation(err)) {
           return withAuthHeaders(
             json(
               { error: "A snippet with this name already exists." },
@@ -545,8 +551,7 @@ export async function action({ request }: ActionFunctionArgs) {
           });
         });
       } catch (err: unknown) {
-        const code = (err as { code?: string; message?: string }).code;
-        if (code === "23505") {
+        if (isUniqueViolation(err)) {
           return withAuthHeaders(
             json(
               {
@@ -604,8 +609,7 @@ export async function action({ request }: ActionFunctionArgs) {
           );
         }
       } catch (err: unknown) {
-        const code = (err as { code?: string }).code;
-        if (code === "23505") {
+        if (isUniqueViolation(err)) {
           return withAuthHeaders(
             json(
               {
@@ -642,12 +646,8 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    await db.transaction(async (tx) => {
-      await tx
-        .update(emailIdentities)
-        .set({ isDefault: false, updatedAt: new Date(), updatedBy })
-        .where(eq(emailIdentities.isArchived, false));
-      await tx
+    const found = await db.transaction(async (tx) => {
+      const updated = await tx
         .update(emailIdentities)
         .set({ isDefault: true, updatedAt: new Date(), updatedBy })
         .where(
@@ -655,8 +655,29 @@ export async function action({ request }: ActionFunctionArgs) {
             eq(emailIdentities.id, id),
             eq(emailIdentities.isArchived, false),
           ),
+        )
+        .returning({ id: emailIdentities.id });
+      if (updated.length === 0) return false;
+      await tx
+        .update(emailIdentities)
+        .set({ isDefault: false, updatedAt: new Date(), updatedBy })
+        .where(
+          and(
+            ne(emailIdentities.id, id),
+            eq(emailIdentities.isArchived, false),
+          ),
         );
+      return true;
     });
+    if (!found) {
+      return withAuthHeaders(
+        json(
+          { error: "That sender identity is archived or was removed." },
+          { status: 404 },
+        ),
+        headers,
+      );
+    }
     return withAuthHeaders(json({ success: true }), headers);
   }
 
@@ -993,8 +1014,7 @@ export async function action({ request }: ActionFunctionArgs) {
           );
       }
     } catch (error) {
-      const dbError = error as { code?: string };
-      if (dbError.code === "23505") {
+      if (isUniqueViolation(error)) {
         return withAuthHeaders(
           json(
             { error: "Slug or context key already exists." },

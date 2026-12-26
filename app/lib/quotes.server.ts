@@ -9,6 +9,11 @@ export type TransitionResult =
   | { success: true }
   | { success: false; error: string };
 
+const NOT_SENT: TransitionResult = {
+  success: false,
+  error: "The quote was not marked as sent. Reload the page and try again.",
+};
+
 export async function validateQuoteCanBeSent(
   quoteId: number
 ): Promise<TransitionResult> {
@@ -143,7 +148,7 @@ export async function transitionQuoteToSent(
         totalDollars: quote.total!,
         customerId: quote.customerAccountId,
       });
-      await updateQuote(
+      const sent = await updateQuote(
         quoteId,
         {
           status: "Sent",
@@ -154,16 +159,16 @@ export async function transitionQuoteToSent(
         },
         eventContext
       );
-      return { success: true };
+      return sent ? { success: true } : NOT_SENT;
     }
   }
 
-  await updateQuote(
+  const sent = await updateQuote(
     quoteId,
     { status: "Sent", rejectionReason: null },
     eventContext
   );
-  return { success: true };
+  return sent ? { success: true } : NOT_SENT;
 }
 
 /**
@@ -221,7 +226,7 @@ export async function revertQuoteAfterPendingEmailRejection(
     previousStatus = "Draft";
   }
 
-  await updateQuote(
+  const reverted = await updateQuote(
     quoteId,
     {
       status: previousStatus,
@@ -229,5 +234,7 @@ export async function revertQuoteAfterPendingEmailRejection(
     },
     eventContext,
   );
-  return { success: true };
+  return reverted
+    ? { success: true }
+    : { success: false, error: "The quote could not be returned to " + previousStatus };
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   json,
   ActionFunctionArgs,
@@ -8,7 +9,7 @@ import { requireAuth } from "~/lib/auth.server";
 import { canUserUploadCadRevision } from "~/lib/featureFlags";
 import { createCadVersion, getLatestVersionNumber, backfillExistingCadFile } from "~/lib/cadVersions";
 import { handlePartCadRevision } from "~/lib/part-mesh-converter.server";
-import { uploadFile } from "~/lib/s3.server";
+import { extractS3Key, uploadFile } from "~/lib/s3.server";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
 import { parts } from "~/lib/db/schema";
@@ -76,10 +77,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // Backfill existing file as v1 if no version history exists
     // This preserves files uploaded before version history was implemented
     if (part.partFileUrl) {
-      const existingFileName = part.partFileUrl.split("/").pop() || "original-file";
+      const existingKey = extractS3Key(part.partFileUrl);
       await backfillExistingCadFile("part", partId, {
-        s3Key: part.partFileUrl,
-        fileName: existingFileName,
+        s3Key: existingKey,
+        fileName: existingKey.split("/").pop() || "original-file",
       });
     }
 
@@ -96,8 +97,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
       .replace(/\s+/g, "-")
       .replace(/[^a-zA-Z0-9._-]/g, "");
 
-    // Upload to versioned S3 path
-    const s3Key = `parts/${partId}/source/v${nextVersion}/${sanitizedFileName}`;
+    // Two uploads at once get the same number here, so the folder is unique
+    const s3Key = `parts/${partId}/source/v${nextVersion}-${randomUUID()}/${sanitizedFileName}`;
     await uploadFile({
       key: s3Key,
       buffer,
@@ -138,10 +139,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       entityId: partId,
       eventType: "cad_revision_uploaded",
       eventCategory: "document",
-      title: `CAD file revised to v${nextVersion}`,
+      title: `CAD file revised to v${version.version}`,
       description: `Uploaded new revision: ${file.name}`,
       metadata: {
-        version: nextVersion,
+        version: version.version,
         fileName: file.name,
         fileSize: file.size,
         notes: notes || undefined,
@@ -158,11 +159,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
         eventType: "cad_revision_uploaded",
         eventCategory: "document",
         title: `CAD revised: ${part.partName || "Part"}`,
-        description: `Uploaded v${nextVersion}: ${file.name}`,
+        description: `Uploaded v${version.version}: ${file.name}`,
         metadata: {
           partId,
           partName: part.partName,
-          version: nextVersion,
+          version: version.version,
           fileName: file.name,
         },
         userId: user.id,
@@ -172,7 +173,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     return json({
       success: true,
-      version: nextVersion,
+      version: version.version,
       versionId: version.id,
     });
   } catch (error) {

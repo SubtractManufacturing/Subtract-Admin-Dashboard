@@ -1,5 +1,6 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { isUnlocked } from "~/lib/organizations/gate.server";
-import { json, LoaderFunctionArgs, ActionFunctionArgs, redirect, unstable_parseMultipartFormData, unstable_createMemoryUploadHandler } from "@remix-run/node";
+import { json, LoaderFunctionArgs, ActionFunctionArgs, redirect } from "@remix-run/node";
 import { useLoaderData, Link, useFetcher, useRevalidator } from "@remix-run/react";
 import { useState, useEffect, type ReactElement } from "react";
 import { VendorsIcon } from "~/components/organizations/AccountIcons";
@@ -18,16 +19,17 @@ import { authorize } from "~/lib/authorization/authorize";
 import { findDuplicateContacts } from "~/lib/customer-merge.server";
 import { ContactsSection } from "~/components/organizations/ContactsSection";
 import { AddressesSection } from "~/components/organizations/AddressesSection";
-import { authorizeAttachmentDeletion, getAttachment, createAttachment, deleteAttachment, deleteAttachmentByS3Key, linkAttachmentToAccount, unlinkAttachmentFromAccount, isReferencedByLegacyLinks, linkAttachmentToPart, type AttachmentEventContext } from "~/lib/attachments";
+import { authorizeAttachmentDeletion, getAttachment, createAttachment, deleteAttachmentIfUnlinked, discardStoredFile, linkAttachmentToAccount, unlinkAttachmentFromAccount, linkAttachmentToPart, type AttachmentEventContext } from "~/lib/attachments";
 import type { Part } from "~/lib/db/schema";
 import type { Customer, Vendor } from "~/lib/organizations/types";
 import { getNotes, createNote, updateNote, archiveNote, type NoteEventContext } from "~/lib/notes";
 import { getPartsByCustomerId, createPart, updatePart, archivePart, getPart, type PartInput, type PartEventContext } from "~/lib/parts";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
+import { readFormData } from "~/lib/route-actions/request.server";
 import { tryPartAssetAdminAction } from "~/lib/part-asset-admin.server";
 import { canUserUploadMesh, canUserUploadCadRevision, isFeatureEnabled, FEATURE_FLAGS } from "~/lib/featureFlags";
 import { getBananaModelUrls } from "~/lib/developerSettings";
-import { uploadFile, generateFileKey, deleteFile, getDownloadUrl, getDownloadUrl as getS3DownloadUrl } from "~/lib/s3.server";
+import { uploadFile, generateFileKey, getDownloadUrl, getDownloadUrl as getS3DownloadUrl } from "~/lib/s3.server";
 import { formatAddress, extractBillingAddress, extractShippingAddress } from "~/lib/address-utils";
 import Breadcrumbs from "~/components/Breadcrumbs";
 import Button from "~/components/shared/Button";
@@ -139,39 +141,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       // Get signed mesh URL if mesh exists and conversion is completed
       if (part.partMeshUrl && part.meshConversionStatus === "completed") {
         try {
-          const { getDownloadUrl } = await import('~/lib/s3.server');
-          let meshKey: string;
-
-          // Extract S3 key from the URL - handle both formats:
-          // 1. Full S3 URLs from mesh conversion: https://...supabase.co/.../testing-bucket/parts/xxx/mesh/file.glb
-          // 2. Relative paths from manual uploads: /attachments/s3/parts/xxx/mesh/file.glb
-          if (part.partMeshUrl.startsWith('http')) {
-            // For full URLs, just extract everything starting from 'parts/'
-            // This works for Supabase URLs like: https://.../storage/v1/s3/testing-bucket/parts/...
-            const partsIndex = part.partMeshUrl.indexOf('parts/');
-            if (partsIndex >= 0) {
-              meshKey = part.partMeshUrl.substring(partsIndex);
-
-              // Check if the key contains duplicated paths (from old buggy URLs)
-              // e.g., "parts/.../.../parts/..." - fix by taking only the last occurrence
-              const secondPartsIndex = meshKey.indexOf('parts/', 1);
-              if (secondPartsIndex > 0) {
-                console.warn(`Found duplicated 'parts/' in mesh URL for part ${part.id}, using last occurrence`);
-                meshKey = meshKey.substring(secondPartsIndex);
-              }
-            } else {
-              console.error(`Could not find 'parts/' in URL for part ${part.id}: ${part.partMeshUrl}`);
-              // Skip this part's mesh URL
-              return { ...part, signedMeshUrl: undefined, thumbnailUrl: signedThumbnailUrl };
-            }
-          } else if (part.partMeshUrl.startsWith('/attachments/s3/')) {
-            meshKey = part.partMeshUrl.replace('/attachments/s3/', '');
-          } else {
-            // Assume it's already just the key
-            meshKey = part.partMeshUrl;
-          }
-
-          signedMeshUrl = await getDownloadUrl(meshKey, 3600);
+          signedMeshUrl = await getDownloadUrl(part.partMeshUrl, 3600);
         } catch (error) {
           console.error(`Failed to generate mesh URL for part ${part.id}:`, error);
           // Continue without mesh URL for this part
@@ -181,7 +151,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       // Get signed thumbnail URL
       if (part.thumbnailUrl && !part.thumbnailUrl.startsWith('http')) {
         try {
-          const { getDownloadUrl } = await import('~/lib/s3.server');
           signedThumbnailUrl = await getDownloadUrl(part.thumbnailUrl, 3600);
         } catch (error) {
           console.error(`Failed to generate thumbnail URL for part ${part.id}:`, error);
@@ -226,8 +195,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     headers
   );
 }
-
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
 async function handlePartsAction(
   formData: FormData,
@@ -326,9 +293,8 @@ async function handlePartsAction(
           // Link to part as a 3D model
           await linkAttachmentToPart(part.id, attachment.id);
           
-          // Store the file URL in partFileUrl (CAD files only)
-          const fileUrl = `/attachments/s3/${uploadResult.key}`;
-          await updatePart(part.id.toString(), { partFileUrl: fileUrl }, eventContext);
+          // Store the S3 key in partFileUrl (CAD files only)
+          await updatePart(part.id.toString(), { partFileUrl: uploadResult.key }, eventContext);
         } catch (error) {
           console.error('Failed to upload 3D model:', error);
         }
@@ -349,9 +315,7 @@ async function handlePartsAction(
             fileName: meshFile.name,
           });
 
-          // Store the mesh URL in partMeshUrl
-          const meshUrl = `/attachments/s3/${uploadResult.key}`;
-          await updatePart(part.id.toString(), { partMeshUrl: meshUrl }, eventContext);
+          await updatePart(part.id.toString(), { partMeshUrl: uploadResult.key }, eventContext);
         } catch (error) {
           console.error('Failed to upload mesh file:', error);
         }
@@ -379,27 +343,6 @@ async function handlePartsAction(
       
       // Handle thumbnail deletion
       if (deleteThumbnail) {
-        // Get the existing part to find the thumbnail URL
-        const existingPart = await getPart(partId);
-        if (existingPart?.thumbnailUrl) {
-          try {
-            // Extract S3 key from the thumbnail URL
-            const match = existingPart.thumbnailUrl.match(/part-thumbnails\/[^?]+/);
-            if (match) {
-              const s3Key = match[0];
-              // Delete from S3
-              await deleteFile(s3Key);
-              // Delete attachment record
-              const attachmentEventContext: AttachmentEventContext = {
-                userId: user?.id,
-                userEmail: user?.email || userDetails?.name || undefined,
-              };
-              await deleteAttachmentByS3Key(s3Key, attachmentEventContext);
-            }
-          } catch (error) {
-            console.error('Failed to delete old thumbnail:', error);
-          }
-        }
         // Set thumbnailUrl to null to clear it from the part
         thumbnailUrl = null;
       }
@@ -419,8 +362,8 @@ async function handlePartsAction(
             fileName: thumbnailFile.name,
           });
 
-          // Create public URL for the thumbnail
-          thumbnailUrl = `/attachments/s3/${uploadResult.key}`;
+          // Store just the S3 key; loaders sign it
+          thumbnailUrl = uploadResult.key;
         } catch (error) {
           console.error('Thumbnail upload error:', error);
           // Continue without updating thumbnail on error
@@ -445,7 +388,9 @@ async function handlePartsAction(
         userEmail: user?.email || userDetails?.name || undefined,
       };
 
+      const previousThumbnail = thumbnailUrl === undefined ? null : (await getPart(partId))?.thumbnailUrl;
       await updatePart(partId, updateData, eventContext);
+      await discardStoredFile(previousThumbnail, eventContext);
 
       // TEMPORARY: Handle mesh file upload separately for updates
       if (meshFile && meshFile.size > 0) {
@@ -462,9 +407,7 @@ async function handlePartsAction(
             fileName: meshFile.name,
           });
 
-          // Store the mesh URL in partMeshUrl
-          const meshUrl = `/attachments/s3/${uploadResult.key}`;
-          await updatePart(partId, { partMeshUrl: meshUrl }, eventContext);
+          await updatePart(partId, { partMeshUrl: uploadResult.key }, eventContext);
         } catch (error) {
           console.error('Failed to upload mesh file:', error);
         }
@@ -484,38 +427,35 @@ export async function action({ request, params }: ActionFunctionArgs) {
   
   const customerId = params.customerId;
   if (!customerId) {
-    return json({ error: "Customer ID is required" }, { status: 400 });
+    return withAuthHeaders(json({ error: "Customer ID is required" }, { status: 400 }), headers);
   }
 
   const customer = await getCustomer(customerId);
   if (!customer) {
-    return json({ error: "Customer not found" }, { status: 404 });
+    return withAuthHeaders(json({ error: "Customer not found" }, { status: 404 }), headers);
   }
 
   // Handle file uploads separately
   if (request.headers.get("content-type")?.includes("multipart/form-data")) {
-    const uploadHandler = unstable_createMemoryUploadHandler({
-      maxPartSize: MAX_FILE_SIZE,
-    });
-
-    const formData = await unstable_parseMultipartFormData(request, uploadHandler);
+    const parsed = await readFormData(request);
+    if (!parsed.ok) return withAuthHeaders(parsed.response, headers);
+    const { formData } = parsed;
     const intent = formData.get("intent") as string;
     
     // Check if this is a parts-related action
     if (intent === "createPart" || intent === "updatePart") {
       // Handle parts actions with multipart data
-      return handlePartsAction(formData, intent, customer, customerId, user, userDetails);
+      return withAuthHeaders(
+        await handlePartsAction(formData, intent, customer, customerId, user, userDetails),
+        headers,
+      );
     }
     
     // Otherwise, it's a regular file upload
     const file = formData.get("file") as File;
 
     if (!file) {
-      return json({ error: "No file provided" }, { status: 400 });
-    }
-
-    if (file.size > MAX_FILE_SIZE) {
-      return json({ error: "File size exceeds 10MB limit" }, { status: 400 });
+      return withAuthHeaders(json({ error: "No file provided" }, { status: 400 }), headers);
     }
 
     try {
@@ -554,14 +494,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
       await linkAttachmentToAccount(customer, attachment.id, eventContext);
 
       if (formData.get("_noRedirect")) {
-        return json({ success: true, attachmentId: attachment.id });
+        return withAuthHeaders(json({ success: true, attachmentId: attachment.id }), headers);
       }
 
       // Return a redirect to refresh the page
-      return redirect(`/customers/${customerId}`);
+      return withAuthHeaders(redirect(`/customers/${customerId}`), headers);
     } catch (error) {
       console.error('Upload error:', error);
-      return json({ error: "Failed to upload file" }, { status: 500 });
+      return withAuthHeaders(json({ error: "Failed to upload file" }, { status: 500 }), headers);
     }
   }
 
@@ -581,10 +521,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     if ((isOrganizationIntent(intent) || intent === "addVendorAccount" ||
         formData.get("website") || formData.get("organizationPhone")) && !await isUnlocked()) {
-      return json({ error: "Locked until Unlock" }, { status: 409 });
+      return withAuthHeaders(json({ error: "Locked until Unlock" }, { status: 409 }), headers);
     }
     if (intent === "addContact" && customer.kind === "individual") {
-      return json({ error: "Edit the primary contact for an individual customer." }, { status: 409 });
+      return withAuthHeaders(json({ error: "Edit the primary contact for an individual customer." }, { status: 409 }), headers);
     }
     if (isOrganizationIntent(intent)) {
       return withAuthHeaders(
@@ -598,7 +538,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     switch (intent) {
       case "addVendorAccount":
-        return json({ error: "Use Add Vendor on the Vendors page." }, { status: 409 });
+        return withAuthHeaders(json({ error: "Use Add Vendor on the Vendors page." }, { status: 409 }), headers);
 
       case "updateCustomer": {
         const eventContext: CustomerEventContext = {
@@ -619,7 +559,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         };
 
         await archiveCustomer(customer.id, eventContext);
-        return redirect("/customers");
+        return withAuthHeaders(redirect("/customers"), headers);
       }
 
       case "getNotes": {
@@ -629,10 +569,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
       case "createNote": {
         const content = formData.get("content") as string;
-        const createdBy = formData.get("createdBy") as string;
 
-        if (!content || !createdBy) {
-          return json({ error: "Missing required fields" }, { status: 400 });
+        if (!content) {
+          return withAuthHeaders(json({ error: "Missing required fields" }, { status: 400 }), headers);
         }
 
         const noteEventContext: NoteEventContext = {
@@ -644,7 +583,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
           entityType: "customer",
           entityId: customer.id,
           content,
-          createdBy,
+          createdBy: user.id,
         }, noteEventContext);
 
         return withAuthHeaders(json({ note }), headers);
@@ -655,7 +594,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const content = formData.get("content") as string;
 
         if (!noteId || !content) {
-          return json({ error: "Missing required fields" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing required fields" }, { status: 400 }), headers);
         }
 
         const noteEventContext: NoteEventContext = {
@@ -671,7 +610,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const noteId = formData.get("noteId") as string;
 
         if (!noteId) {
-          return json({ error: "Missing note ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing note ID" }, { status: 400 }), headers);
         }
 
         const noteEventContext: NoteEventContext = {
@@ -687,13 +626,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const attachmentId = formData.get("attachmentId") as string;
 
         if (!attachmentId) {
-          return json({ error: "Missing attachment ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing attachment ID" }, { status: 400 }), headers);
         }
 
         // Get attachment details
         const attachment = await getAttachment(attachmentId);
         if (!attachment) {
-          return json({ error: "Attachment not found" }, { status: 404 });
+          return withAuthHeaders(json({ error: "Attachment not found" }, { status: 404 }), headers);
         }
 
         const eventContext: AttachmentEventContext = {
@@ -709,39 +648,37 @@ export async function action({ request, params }: ActionFunctionArgs) {
           eventContext,
         });
         if (!authorizedAttachment) {
-          return json({ error: "Attachment not found on this Customer" }, { status: 404 });
+          return withAuthHeaders(json({ error: "Attachment not found on this Customer" }, { status: 404 }), headers);
         }
 
         // Unlink from customer first
         await unlinkAttachmentFromAccount(customer, attachmentId, eventContext);
 
-        // Files the legacy link tables still reference stay until deployment 2 (ADR-0013).
-        if (!(await isReferencedByLegacyLinks(attachmentId))) {
-          await deleteFile(authorizedAttachment.s3Key);
-          await deleteAttachment(attachmentId, eventContext);
-        }
+        // A file something else still lists stays, including the legacy link
+        // tables until deployment 2 (ADR-0013).
+        await deleteAttachmentIfUnlinked(attachmentId, eventContext);
 
         // Return a redirect to refresh the page
-        return redirect(`/customers/${customerId}`);
+        return withAuthHeaders(redirect(`/customers/${customerId}`), headers);
       }
 
       case "downloadAttachment": {
         const attachmentId = formData.get("attachmentId") as string;
 
         if (!attachmentId) {
-          return json({ error: "Missing attachment ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing attachment ID" }, { status: 400 }), headers);
         }
 
         const attachment = await getAttachment(attachmentId);
         if (!attachment) {
-          return json({ error: "Attachment not found" }, { status: 404 });
+          return withAuthHeaders(json({ error: "Attachment not found" }, { status: 404 }), headers);
         }
 
         // Generate a presigned URL for download
         const downloadUrl = await getDownloadUrl(attachment.s3Key);
         
         // Return the URL for client-side redirect
-        return json({ downloadUrl });
+        return withAuthHeaders(json({ downloadUrl }), headers);
       }
 
       // Parts actions are now handled in the multipart section above
@@ -751,7 +688,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const partId = formData.get("partId") as string;
 
         if (!partId) {
-          return json({ error: "Missing part ID" }, { status: 400 });
+          return withAuthHeaders(json({ error: "Missing part ID" }, { status: 400 }), headers);
         }
 
         const eventContext: PartEventContext = {
@@ -761,15 +698,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
         await archivePart(partId, eventContext);
         // Return a redirect to refresh the page
-        return redirect(`/customers/${customerId}`);
+        return withAuthHeaders(redirect(`/customers/${customerId}`), headers);
       }
 
       default:
-        return json({ error: "Invalid intent" }, { status: 400 });
+        return withAuthHeaders(json({ error: "Invalid intent" }, { status: 400 }), headers);
     }
   } catch (error) {
     console.error("Action error:", error);
-    return json({ error: "Failed to process request" }, { status: 500 });
+    return withAuthHeaders(json({ error: "Failed to process request" }, { status: 500 }), headers);
   }
 }
 
@@ -930,6 +867,8 @@ export default function CustomerDetails() {
     const handleKeyDown = (event: KeyboardEvent) => {
       // Check if we're in an editing mode
       if (!isEditingInfo && !isEditingContact && !isEditingBillingAddress && !isEditingShippingAddress) return;
+      // The key was for a menu, a note or a dialog on top of the form
+      if (event.defaultPrevented || document.querySelector('.modal-overlay')) return;
 
       // Handle Escape key to cancel
       if (event.key === 'Escape') {
@@ -1086,7 +1025,8 @@ export default function CustomerDetails() {
   const formatDate = (date: Date | string | null) => {
     if (!date) return "--";
     const dateObj = typeof date === 'string' ? new Date(date) : date;
-    return dateObj.toLocaleDateString('en-US', {
+    return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: 'numeric',
       month: 'numeric',
       day: 'numeric'
@@ -1868,7 +1808,7 @@ export default function CustomerDetails() {
                             {part.finishing || "--"}
                           </td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                            {new Date(part.createdAt).toLocaleDateString()}
+                            {new Date(part.createdAt).toLocaleDateString("en-US", { timeZone: APP_TIMEZONE })}
                           </td>
                           <td className="px-6 py-4 whitespace-nowrap text-right">
                             <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">

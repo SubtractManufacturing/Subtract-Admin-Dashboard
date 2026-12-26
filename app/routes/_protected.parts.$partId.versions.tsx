@@ -1,7 +1,7 @@
 import { json, LoaderFunctionArgs } from "@remix-run/node";
 import { requireAuth } from "~/lib/auth.server";
 import { getCadVersions, backfillExistingCadFile } from "~/lib/cadVersions";
-import { getDownloadUrl } from "~/lib/s3.server";
+import { extractS3Key, getDownloadUrl } from "~/lib/s3.server";
 import { db } from "~/lib/db";
 import { parts } from "~/lib/db/schema";
 import { eq } from "drizzle-orm";
@@ -31,12 +31,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   try {
     // Backfill existing file as v1 if no version history exists
     if (part.partFileUrl) {
-      let s3Key = part.partFileUrl;
-      // Handle proxy URLs if present
-      if (s3Key.startsWith('/attachments/s3/')) {
-        s3Key = s3Key.substring('/attachments/s3/'.length);
-      }
-
+      const s3Key = extractS3Key(part.partFileUrl);
       const fileName = s3Key.split('/').pop() || 'original-file';
       
       await backfillExistingCadFile("part", partId, {

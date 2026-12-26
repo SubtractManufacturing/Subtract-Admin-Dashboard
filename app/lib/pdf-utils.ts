@@ -2,6 +2,8 @@
  * Shared utilities for PDF generation across different document types
  */
 
+import { APP_TIMEZONE } from "~/lib/business-days";
+
 /** Dropdown option for PDF template presets (see each *PdfTemplate for its list). */
 export type PdfPresetOption<TId extends string = string> = {
   id: TId;
@@ -43,11 +45,13 @@ export function formatCurrency(amount: number | string | null): string {
   }).format(num);
 }
 
+/** In Eastern Time, where a calendar date such as a delivery date is stored as midnight. */
 export function formatDate(date: Date | null, format: "long" | "short" = "long"): string {
   if (!date) return "TBD";
 
   if (format === "short") {
     return new Intl.DateTimeFormat("en-US", {
+      timeZone: APP_TIMEZONE,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -55,6 +59,7 @@ export function formatDate(date: Date | null, format: "long" | "short" = "long")
   }
 
   return new Intl.DateTimeFormat("en-US", {
+    timeZone: APP_TIMEZONE,
     year: "numeric",
     month: "long",
     day: "numeric",

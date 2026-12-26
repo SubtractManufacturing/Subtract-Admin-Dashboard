@@ -65,9 +65,23 @@ describe("planQuoteLineItemEdit", () => {
     });
   });
 
-  it("ignores a quantity that is zero, negative or not a number", () => {
-    for (const bad of ["0", "-2", "abc", ""]) {
-      expect(planQuoteLineItemEdit(items(), 1, "quantity", bad)).toEqual({ kind: "ignore" });
+  it("says why a quantity is refused, and ignores a blank one", () => {
+    for (const bad of ["0", "-2", "abc", "2.5", "1e3"]) {
+      expect(planQuoteLineItemEdit(items(), 1, "quantity", bad)).toEqual({
+        kind: "reject",
+        message: "Quantity must be a whole number of 1 or more",
+      });
+    }
+    expect(planQuoteLineItemEdit(items(), 1, "quantity", "")).toEqual({ kind: "ignore" });
+  });
+
+  it("keeps a line total that does not divide by the quantity", () => {
+    const thirds = { quantity: 3, unitPrice: "33.33", totalPrice: "100.00" };
+    expect(planQuoteLineItemEdit(items(), 2, "totalPrice", "1,234.50")).toMatchObject({
+      fields: { totalPrice: "1234.50" },
+    });
+    for (const [field, value] of [["quantity", "3"], ["unitPrice", "33.33"], ["totalPrice", "100"]] as const) {
+      expect(planQuoteLineItemEdit(items(thirds), 2, field, value)).toEqual({ kind: "ignore" });
     }
   });
 
@@ -103,15 +117,25 @@ describe("planQuoteLineItemEdit", () => {
     });
   });
 
-  it("ignores a percentage or negative price on a part-linked line", () => {
-    expect(planQuoteLineItemEdit(items(), 1, "unitPrice", "20%")).toEqual({ kind: "ignore" });
-    expect(planQuoteLineItemEdit(items(), 1, "unitPrice", "-5")).toEqual({ kind: "ignore" });
-    expect(planQuoteLineItemEdit(items(), 1, "totalPrice", "20%")).toEqual({ kind: "ignore" });
+  it("says why a percentage or negative price is refused on a part-linked line", () => {
+    const percent = {
+      kind: "reject",
+      message: "Percentage entry is not available on part-linked line items",
+    };
+    expect(planQuoteLineItemEdit(items(), 1, "unitPrice", "20%")).toEqual(percent);
+    expect(planQuoteLineItemEdit(items(), 1, "totalPrice", "20%")).toEqual(percent);
+    expect(planQuoteLineItemEdit(items(), 1, "unitPrice", "-5")).toEqual({
+      kind: "reject",
+      message: "Part-linked line items cannot have a negative unit price",
+    });
   });
 
-  it("ignores a price that is blank or not a number", () => {
+  it("ignores a blank price and says why one that is not a number is refused", () => {
     expect(planQuoteLineItemEdit(items(), 2, "unitPrice", "")).toEqual({ kind: "ignore" });
-    expect(planQuoteLineItemEdit(items(), 2, "unitPrice", "abc")).toEqual({ kind: "ignore" });
+    expect(planQuoteLineItemEdit(items(), 2, "unitPrice", "abc")).toEqual({
+      kind: "reject",
+      message: "Invalid price",
+    });
   });
 });
 

@@ -5,7 +5,11 @@
  */
 import { isUuid } from "~/lib/organizations/types";
 import { redirect } from "@remix-run/node";
-import { addBusinessDays } from "~/lib/business-days";
+import {
+  addBusinessDays,
+  endOfAppCalendarDay,
+  parseAppCalendarDateString,
+} from "~/lib/business-days";
 import { badRequest, ok, type IntentTable } from "~/lib/route-actions/core";
 import { validateQuoteForAcceptance } from "../acceptance";
 import {
@@ -81,6 +85,16 @@ export async function convertAndRedirect(
   return badRequest(result.error || fallbackError);
 }
 
+/** Save header fields, or say that they were not saved. */
+async function saveHeader(
+  ctx: Ctx,
+  updates: Parameters<QuoteDeps["quotes"]["update"]>[1],
+  notSaved = "Your change was not saved. Reload the page and try again.",
+): Promise<Response> {
+  const saved = await ctx.deps.quotes.update(ctx.quote.id, updates, ctx.actor);
+  return saved ? ok() : badRequest(notSaved);
+}
+
 /** 400 with the reasons when the quote cannot be accepted; null when it can. */
 export function acceptanceBlockedResponse(quote: QuoteEntity): Response | null {
   const validationErrors = validateQuoteForAcceptance(quote);
@@ -117,7 +131,7 @@ export const lifecycleIntents: IntentTable<Ctx> = {
       return convertAndRedirect(ctx, "Failed to convert quote to order");
     }
 
-    await ctx.deps.quotes.update(
+    const saved = await ctx.deps.quotes.update(
       ctx.quote.id,
       {
         status,
@@ -128,6 +142,9 @@ export const lifecycleIntents: IntentTable<Ctx> = {
       },
       ctx.actor,
     );
+    if (!saved) {
+      return badRequest("The status was not changed. Reload the page and try again.");
+    }
     return redirectToQuote(ctx.quote);
   },
 
@@ -144,17 +161,11 @@ export const lifecycleIntents: IntentTable<Ctx> = {
       updates.expirationDays = days;
     }
 
-    await ctx.deps.quotes.update(ctx.quote.id, updates, ctx.actor);
-    return ok();
+    return saveHeader(ctx, updates);
   },
 
   async updateNdaRequired(ctx, formData) {
-    await ctx.deps.quotes.update(
-      ctx.quote.id,
-      { ndaRequired: formData.get("ndaRequired") === "true" },
-      ctx.actor,
-    );
-    return ok();
+    return saveHeader(ctx, { ndaRequired: formData.get("ndaRequired") === "true" });
   },
 
   async updateCustomer(ctx, formData) {
@@ -165,8 +176,11 @@ export const lifecycleIntents: IntentTable<Ctx> = {
     const customerId = String(raw).trim();
     if (!isUuid(customerId)) return badRequest("Invalid customer ID");
 
-    await ctx.deps.quotes.update(ctx.quote.id, { customerAccountId: customerId }, ctx.actor);
-    return ok();
+    return saveHeader(
+      ctx,
+      { customerAccountId: customerId },
+      "The customer was not changed. It may no longer exist: reload the page and choose again.",
+    );
   },
 
   async updateVendor(ctx, formData) {
@@ -178,8 +192,11 @@ export const lifecycleIntents: IntentTable<Ctx> = {
       return badRequest("Invalid vendor ID");
     }
 
-    await ctx.deps.quotes.update(ctx.quote.id, { vendorAccountId: vendorId }, ctx.actor);
-    return ok();
+    return saveHeader(
+      ctx,
+      { vendorAccountId: vendorId },
+      "The vendor was not changed. It may no longer exist: reload the page and choose again.",
+    );
   },
 
   async updateEstimatedDelivery(ctx, formData) {
@@ -192,17 +209,12 @@ export const lifecycleIntents: IntentTable<Ctx> = {
     }
 
     const today = ctx.deps.clock.today();
-    await ctx.deps.quotes.update(
-      ctx.quote.id,
-      {
-        leadTimeBusinessDaysMin: min,
-        leadTimeBusinessDaysMax: max,
-        estimatedDeliveryDateStart: addBusinessDays(today, min),
-        estimatedDeliveryDateEnd: addBusinessDays(today, max),
-      },
-      ctx.actor,
-    );
-    return ok();
+    return saveHeader(ctx, {
+      leadTimeBusinessDaysMin: min,
+      leadTimeBusinessDaysMax: max,
+      estimatedDeliveryDateStart: addBusinessDays(today, min),
+      estimatedDeliveryDateEnd: addBusinessDays(today, max),
+    });
   },
 
   async updateValidUntil(ctx, formData) {
@@ -210,11 +222,14 @@ export const lifecycleIntents: IntentTable<Ctx> = {
 
     const raw = formData.get("validUntil");
     if (!raw) return badRequest("Valid until date is required");
-    const validUntil = new Date(String(raw));
-    if (Number.isNaN(validUntil.getTime())) return badRequest("Invalid date");
-
-    await ctx.deps.quotes.update(ctx.quote.id, { validUntil }, ctx.actor);
-    return ok();
+    let validUntil: Date;
+    try {
+      // Valid until a day means through the end of it.
+      validUntil = endOfAppCalendarDay(parseAppCalendarDateString(String(raw)));
+    } catch {
+      return badRequest("Invalid date");
+    }
+    return saveHeader(ctx, { validUntil });
   },
 
   async convertToOrder(ctx) {

@@ -111,33 +111,27 @@ const tracking = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("manageTrackingNumbers", () => {
-  it("applies deletes, then edits, then additions", async () => {
+  it("saves deletes, edits and additions as one change", async () => {
     const ctx = makeOrderCtx();
-    const calls: string[] = [];
-    vi.mocked(ctx.deps.tracking.remove).mockImplementation(async () => void calls.push("remove"));
-    vi.mocked(ctx.deps.tracking.update).mockImplementation(async () => void calls.push("update"));
-    vi.mocked(ctx.deps.tracking.add).mockImplementation(async () => void calls.push("add"));
-
     const res = await runTrack(ctx, "manageTrackingNumbers", tracking());
 
-    expect(calls).toEqual(["remove", "update", "add"]);
-    expect(ctx.deps.tracking.remove).toHaveBeenCalledWith(12, [5], ctx.actor);
+    expect(ctx.deps.tracking.apply).toHaveBeenCalledExactlyOnceWith(
+      12,
+      {
+        deletedIds: [5],
+        updated: [{ id: 2, trackingNumber: "EDITED", carrier: null, carrierDetails: null }],
+        added: [{ trackingNumber: "1Z999", carrier: "ups", carrierDetails: null }],
+      },
+      ctx.actor,
+    );
     expect(await res.json()).toEqual({ success: true });
-  });
-
-  it("skips untouched groups", async () => {
-    const ctx = makeOrderCtx();
-    await runTrack(ctx, "manageTrackingNumbers", {});
-    expect(ctx.deps.tracking.remove).not.toHaveBeenCalled();
-    expect(ctx.deps.tracking.update).not.toHaveBeenCalled();
-    expect(ctx.deps.tracking.add).not.toHaveBeenCalled();
   });
 
   it("refuses archived orders", async () => {
     const ctx = makeOrderCtx({ order: { status: "Archived" } });
     const res = await runTrack(ctx, "manageTrackingNumbers", tracking());
     expect(res.status).toBe(400);
-    expect(ctx.deps.tracking.add).not.toHaveBeenCalled();
+    expect(ctx.deps.tracking.apply).not.toHaveBeenCalled();
   });
 
   it("answers 400 with the message for malformed input", async () => {
@@ -165,7 +159,7 @@ describe("shipOrder", () => {
   it("saves tracking, then moves the order to Shipped", async () => {
     const ctx = makeOrderCtx(inspection);
     const res = await runTrack(ctx, "shipOrder", tracking());
-    expect(ctx.deps.tracking.add).toHaveBeenCalled();
+    expect(ctx.deps.tracking.apply).toHaveBeenCalled();
     expect(ctx.deps.orders.update).toHaveBeenCalledWith(12, { status: "Shipped" }, ctx.actor);
     expect(await res.json()).toEqual({ success: true });
   });
@@ -176,7 +170,7 @@ describe("shipOrder", () => {
     const res = await runTrack(ctx, "shipOrder", tracking());
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/Add at least one tracking number/);
-    expect(ctx.deps.tracking.add).not.toHaveBeenCalled();
+    expect(ctx.deps.tracking.apply).not.toHaveBeenCalled();
     expect(ctx.deps.orders.update).not.toHaveBeenCalled();
   });
 
@@ -202,7 +196,7 @@ describe("shipOrder", () => {
 
   it("does not ship when saving tracking fails", async () => {
     const ctx = makeOrderCtx(inspection);
-    vi.mocked(ctx.deps.tracking.add).mockRejectedValue(new Error("duplicate tracking number"));
+    vi.mocked(ctx.deps.tracking.apply).mockRejectedValue(new Error("duplicate tracking number"));
     const res = await runTrack(ctx, "shipOrder", tracking());
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "duplicate tracking number" });

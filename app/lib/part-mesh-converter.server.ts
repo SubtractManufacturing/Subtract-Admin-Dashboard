@@ -5,7 +5,7 @@
 
 import { db } from "./db/index.js";
 import { parts } from "./db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   submitConversion,
   pollForCompletion,
@@ -16,15 +16,20 @@ import {
   isConversionEnabled,
   type ConversionOptions,
 } from "./conversion-service.server";
-import { uploadToS3, downloadFromS3, deleteFile, getDownloadUrl } from "./s3.server";
+import { uploadToS3, downloadFromS3, extractS3Key, getDownloadUrl } from "./s3.server";
+import { discardStoredFile } from "./attachments";
+import { getCurrentCadVersion } from "./cadVersions";
 import { createEvent } from "./events";
 import { sendCadConversionJob } from "./queue/producer.server";
+import type { CadConversionPayload } from "./queue/types";
 
 export interface PartMeshConversionResult {
   success: boolean;
   meshUrl?: string;
   error?: string;
   jobId?: string;
+  /** The part got other CAD while this ran; that upload has a job of its own. */
+  superseded?: boolean;
 }
 
 /**
@@ -43,22 +48,26 @@ export async function convertPartToMesh(
     };
   }
 
+  // Only report on the CAD this run started with.
+  const cadAtStart = await getCadUrl(partId);
+  const setStatus = (status: ConversionStatus, error?: string | null, jobId?: string) =>
+    updatePartConversionStatus(partId, status, error, jobId, cadAtStart);
+  const superseded = {
+    success: false,
+    error: "The CAD file was replaced during the conversion",
+    superseded: true,
+  };
+
   try {
     // Update status to queued
-    await updatePartConversionStatus(partId, "queued");
+    await setStatus("queued");
 
-    // Extract filename from URL
-    const urlParts = brepFileUrl.split("/");
-    const filename = urlParts[urlParts.length - 1];
+    const filename = extractS3Key(brepFileUrl).split("/").pop() || "";
 
     // Check file format
     const format = detectFileFormat(filename);
     if (format !== "brep") {
-      await updatePartConversionStatus(
-        partId,
-        "failed",
-        "File is not a BREP format"
-      );
+      await setStatus("failed", "File is not a BREP format");
       return {
         success: false,
         error: "File is not a BREP format that requires conversion",
@@ -69,11 +78,7 @@ export async function convertPartToMesh(
     const fileBuffer = await downloadFromS3(brepFileUrl);
 
     if (!fileBuffer) {
-      await updatePartConversionStatus(
-        partId,
-        "failed",
-        "Failed to download file from S3"
-      );
+      await setStatus("failed", "Failed to download file from S3");
       return {
         success: false,
         error: "Failed to download file from storage",
@@ -83,7 +88,7 @@ export async function convertPartToMesh(
     // Validate file size
     const sizeCheck = validateFileSize(fileBuffer.length);
     if (!sizeCheck.valid) {
-      await updatePartConversionStatus(partId, "failed", sizeCheck.message);
+      await setStatus("failed", sizeCheck.message);
       return {
         success: false,
         error: sizeCheck.message,
@@ -105,11 +110,7 @@ export async function convertPartToMesh(
     );
 
     if (!conversionJob) {
-      await updatePartConversionStatus(
-        partId,
-        "failed",
-        "Failed to submit conversion job"
-      );
+      await setStatus("failed", "Failed to submit conversion job");
       return {
         success: false,
         error: "Failed to submit file for conversion",
@@ -117,19 +118,14 @@ export async function convertPartToMesh(
     }
 
     // Update status with job ID
-    await updatePartConversionStatus(
-      partId,
-      "in_progress",
-      null,
-      conversionJob.job_id
-    );
+    await setStatus("in_progress", null, conversionJob.job_id);
 
     // Poll for completion
     const completedJob = await pollForCompletion(conversionJob.job_id);
 
     if (!completedJob || completedJob.status === "failed") {
       const error = completedJob?.error || "Conversion failed";
-      await updatePartConversionStatus(partId, "failed", error);
+      await setStatus("failed", error);
       return {
         success: false,
         error,
@@ -137,15 +133,13 @@ export async function convertPartToMesh(
       };
     }
 
+    if ((await getCadUrl(partId)) !== brepFileUrl) return superseded;
+
     // Download converted file
     const result = await downloadConversionResult(conversionJob.job_id);
 
     if (!result) {
-      await updatePartConversionStatus(
-        partId,
-        "failed",
-        "Failed to download converted file"
-      );
+      await setStatus("failed", "Failed to download converted file");
       return {
         success: false,
         error: "Failed to download converted mesh",
@@ -166,11 +160,7 @@ export async function convertPartToMesh(
     );
 
     if (!meshUrl) {
-      await updatePartConversionStatus(
-        partId,
-        "failed",
-        "Failed to upload mesh to storage"
-      );
+      await setStatus("failed", "Failed to upload mesh to storage");
       return {
         success: false,
         error: "Failed to upload converted mesh to storage",
@@ -178,8 +168,8 @@ export async function convertPartToMesh(
       };
     }
 
-    // Update part with mesh URL
-    await db
+    // Update with the mesh URL, unless the CAD was replaced meanwhile
+    const applied = await db
       .update(parts)
       .set({
         partMeshUrl: meshUrl,
@@ -187,7 +177,9 @@ export async function convertPartToMesh(
         meshConversionCompletedAt: new Date(),
         meshConversionError: null,
       })
-      .where(eq(parts.id, partId));
+      .where(and(eq(parts.id, partId), eq(parts.partFileUrl, brepFileUrl)))
+      .returning({ id: parts.id });
+    if (applied.length === 0) return superseded;
 
     return {
       success: true,
@@ -197,7 +189,7 @@ export async function convertPartToMesh(
   } catch (error) {
     console.error(`Error converting part ${partId}:`, error);
     const errorMessage = error instanceof Error ? error.message : "Unknown error";
-    await updatePartConversionStatus(partId, "failed", errorMessage);
+    await setStatus("failed", errorMessage);
     return {
       success: false,
       error: errorMessage,
@@ -205,21 +197,31 @@ export async function convertPartToMesh(
   }
 }
 
+type ConversionStatus = "pending" | "queued" | "in_progress" | "completed" | "failed" | "skipped";
+
+async function getCadUrl(partId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ partFileUrl: parts.partFileUrl })
+    .from(parts)
+    .where(eq(parts.id, partId));
+  return row?.partFileUrl ?? null;
+}
+
 /**
- * Update part conversion status in database
+ * Update part conversion status in database. With `onlyForCad`, a part that has
+ * other CAD by now is left alone.
  */
 async function updatePartConversionStatus(
   partId: string,
-  status: "pending" | "queued" | "in_progress" | "completed" | "failed" | "skipped",
+  status: ConversionStatus,
   error?: string | null,
   jobId?: string,
-  meshUrl?: string
+  onlyForCad?: string | null
 ) {
   const updates: {
-    meshConversionStatus: "pending" | "queued" | "in_progress" | "completed" | "failed" | "skipped";
+    meshConversionStatus: ConversionStatus;
     meshConversionError?: string | null;
     meshConversionJobId?: string;
-    partMeshUrl?: string;
     meshConversionStartedAt?: Date;
     meshConversionCompletedAt?: Date;
     updatedAt: Date;
@@ -233,10 +235,6 @@ async function updatePartConversionStatus(
     updates.meshConversionJobId = jobId;
   }
 
-  if (meshUrl) {
-    updates.partMeshUrl = meshUrl;
-  }
-
   if (status === "in_progress" || status === "queued") {
     updates.meshConversionStartedAt = new Date();
   }
@@ -245,7 +243,17 @@ async function updatePartConversionStatus(
     updates.meshConversionCompletedAt = new Date();
   }
 
-  await db.update(parts).set(updates).where(eq(parts.id, partId));
+  await db
+    .update(parts)
+    .set(updates)
+    .where(
+      and(
+        eq(parts.id, partId),
+        onlyForCad === undefined
+          ? undefined
+          : sql`${parts.partFileUrl} is not distinct from ${onlyForCad}`,
+      ),
+    );
 }
 
 /**
@@ -268,6 +276,16 @@ function getMimeTypeForMesh(filename: string): string {
   }
 }
 
+/** Queues a conversion job. Null means no job exists, whether the queue refused it or could not be reached. */
+export async function queueCadConversion(payload: CadConversionPayload): Promise<string | null> {
+  try {
+    return await sendCadConversionJob(payload);
+  } catch (error) {
+    console.error(`[MeshConverter] Failed to reach the queue for ${payload.entityType} ${payload.entityId}:`, error);
+    return null;
+  }
+}
+
 /**
  * Trigger mesh conversion for a part if needed
  */
@@ -279,7 +297,7 @@ export async function triggerPartMeshConversion(
     return;
   }
 
-  const filename = fileUrl.split("/").pop() || "";
+  const filename = extractS3Key(fileUrl).split("/").pop() || "";
   const format = detectFileFormat(filename);
 
   if (format !== "brep") {
@@ -289,7 +307,7 @@ export async function triggerPartMeshConversion(
 
   await updatePartConversionStatus(partId, "queued");
 
-  const jobId = await sendCadConversionJob({
+  const jobId = await queueCadConversion({
     entityType: "part",
     entityId: partId,
   });
@@ -342,23 +360,6 @@ export async function getPartMeshUrl(partId: string): Promise<{ url: string } | 
 }
 
 /**
- * Extract S3 key from a URL or key string
- */
-function extractS3Key(urlOrKey: string): string {
-  if (urlOrKey.startsWith("parts/") || urlOrKey.startsWith("quote-parts/")) {
-    return urlOrKey;
-  }
-
-  const urlParts = urlOrKey.split("/");
-  const partsIndex = urlParts.findIndex(p => p === "parts" || p === "quote-parts");
-  if (partsIndex >= 0) {
-    return urlParts.slice(partsIndex).join("/");
-  }
-
-  return urlOrKey;
-}
-
-/**
  * Delete existing mesh and thumbnail for a part
  */
 export async function deletePartMesh(
@@ -377,26 +378,6 @@ export async function deletePartMesh(
 
   if (!part?.partMeshUrl && !part?.thumbnailUrl) return;
 
-  // Delete mesh from S3
-  if (part.partMeshUrl) {
-    const meshKey = extractS3Key(part.partMeshUrl);
-    try {
-      await deleteFile(meshKey);
-    } catch (error) {
-      console.error(`Failed to delete mesh file ${meshKey}:`, error);
-    }
-  }
-
-  // Delete thumbnail from S3
-  if (part.thumbnailUrl) {
-    const thumbnailKey = extractS3Key(part.thumbnailUrl);
-    try {
-      await deleteFile(thumbnailKey);
-    } catch (error) {
-      console.error(`Failed to delete thumbnail file ${thumbnailKey}:`, error);
-    }
-  }
-
   // Clear mesh and thumbnail URLs in database
   await db
     .update(parts)
@@ -409,6 +390,10 @@ export async function deletePartMesh(
       updatedAt: new Date(),
     })
     .where(eq(parts.id, partId));
+
+  // A quote, its order and copies of it can share these files.
+  await discardStoredFile(part.partMeshUrl, { userId, userEmail });
+  await discardStoredFile(part.thumbnailUrl, { userId, userEmail });
 
   // Log event
   await createEvent({
@@ -439,16 +424,20 @@ export async function handlePartCadRevision(
 ): Promise<void> {
   await deletePartMesh(partId, userId, userEmail, "revision");
 
+  // With two changes at once, both end on the version that was made current last.
+  const cadKey = (await getCurrentCadVersion("part", partId))?.s3Key ?? newCadS3Key;
+
   await db
     .update(parts)
     .set({
-      partFileUrl: newCadS3Key,
+      partFileUrl: cadKey,
+      partMeshUrl: null, // An old conversion may have just finished.
       meshConversionStatus: "pending",
       updatedAt: new Date(),
     })
     .where(eq(parts.id, partId));
 
-  await triggerPartMeshConversion(partId, newCadS3Key);
+  await triggerPartMeshConversion(partId, cadKey);
 }
 
 /**
@@ -462,16 +451,20 @@ export async function handlePartVersionRestore(
 ): Promise<void> {
   await deletePartMesh(partId, userId, userEmail, "restore");
 
+  // With two changes at once, both end on the version that was made current last.
+  const cadKey = (await getCurrentCadVersion("part", partId))?.s3Key ?? restoredVersionS3Key;
+
   await db
     .update(parts)
     .set({
-      partFileUrl: restoredVersionS3Key,
+      partFileUrl: cadKey,
+      partMeshUrl: null, // An old conversion may have just finished.
       meshConversionStatus: "pending",
       updatedAt: new Date(),
     })
     .where(eq(parts.id, partId));
 
-  await triggerPartMeshConversion(partId, restoredVersionS3Key);
+  await triggerPartMeshConversion(partId, cadKey);
 }
 
 /**

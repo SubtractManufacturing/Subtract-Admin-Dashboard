@@ -16,8 +16,9 @@ import { getLineItemArchiveRetentionDays } from "./developerSettings";
 import { createEvent } from "./events";
 import { computeHardDeleteAt } from "./line-item-archive";
 import { recalculateOrderTotal } from "./lineItems";
-import { calculateQuoteTotals } from "./quotes";
-import { deleteFile, extractS3Key } from "./s3.server";
+import { calculateQuoteTotals, lockEditableQuote } from "./quotes";
+import { extractS3Key } from "./s3.server";
+import { deleteUnreferencedFile } from "./attachments";
 
 export type LineItemArchiveEventContext = {
   userId?: string;
@@ -76,6 +77,7 @@ export async function archiveQuoteLineItem(
   const { archivedAt, hardDeleteAt } = await buildArchiveTimestamps();
 
   await db.transaction(async (tx) => {
+    await lockEditableQuote(tx, quoteId);
     await tx
       .update(quoteLineItems)
       .set({
@@ -216,6 +218,7 @@ export async function restoreQuoteLineItem(
   }
 
   await db.transaction(async (tx) => {
+    await lockEditableQuote(tx, quoteId);
     await tx
       .update(quoteLineItems)
       .set({
@@ -456,16 +459,7 @@ export async function hardDeleteQuoteLineItem(
   });
 
   for (const fileKey of filesToDelete) {
-    try {
-      await deleteFile(fileKey);
-    } catch (error: unknown) {
-      const err = error as { Code?: string; name?: string };
-      if (err?.Code === "NoSuchKey" || err?.name === "NoSuchKey") {
-        // ignore
-      } else {
-        console.error(`Error deleting S3 file ${fileKey}:`, error);
-      }
-    }
+    await deleteUnreferencedFile(fileKey);
   }
 
   await calculateQuoteTotals(lineItemRow.quoteId);

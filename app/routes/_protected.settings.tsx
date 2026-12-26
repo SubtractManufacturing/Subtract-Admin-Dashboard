@@ -1,9 +1,11 @@
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import Breadcrumbs from "~/components/Breadcrumbs";
 import { useState, useEffect, useCallback } from "react";
 import {
   json,
   LoaderFunctionArgs,
   ActionFunctionArgs,
+  MaxPartSizeExceededError,
   unstable_parseMultipartFormData,
   unstable_createMemoryUploadHandler,
 } from "@remix-run/node";
@@ -12,9 +14,10 @@ import { useDownload } from "~/hooks/useDownload";
 import Modal from "~/components/shared/Modal";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getAppConfig } from "~/lib/config.server";
-import { createServerClient } from "~/lib/supabase.server";
+import { checkCurrentPassword } from "~/lib/password-setup.server";
 import Button from "~/components/shared/Button";
 import { InputField } from "~/components/shared/FormField";
+import { formStyles } from "~/utils/tw-styles";
 import {
   getAllFeatureFlags,
   updateFeatureFlag,
@@ -95,8 +98,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { user, userDetails } = await requireAuth(request);
-  const { supabase, headers } = createServerClient(request);
+  const { user, userDetails, supabase, headers } = await requireAuth(request);
 
   // Handle banana model upload (multipart form data)
   // MUST come before request.formData() which consumes the body
@@ -105,10 +107,16 @@ export async function action({ request }: ActionFunctionArgs) {
       maxPartSize: 50 * 1024 * 1024, // 50MB for CAD files
     });
 
-    const formData = await unstable_parseMultipartFormData(
-      request,
-      uploadHandler,
-    );
+    let formData: FormData;
+    try {
+      formData = await unstable_parseMultipartFormData(request, uploadHandler);
+    } catch (error) {
+      if (!(error instanceof MaxPartSizeExceededError)) throw error;
+      return withAuthHeaders(
+        json({ error: "File size exceeds 50MB limit" }, { status: 400 }),
+        headers,
+      );
+    }
     const intent = formData.get("intent");
 
     if (intent === "uploadBananaModel" && userDetails.role === "Dev") {
@@ -688,11 +696,12 @@ export async function action({ request }: ActionFunctionArgs) {
 
   if (intent === "updateProfile") {
     const name = formData.get("name") as string;
-    const email = formData.get("email") as string;
+    const email = String(formData.get("email") ?? "").trim();
 
     try {
       // Check if anything actually changed
-      const emailChanged = email !== user.email;
+      const emailChanged =
+        email.toLowerCase() !== (user.email ?? "").toLowerCase();
       const nameChanged = name !== userDetails.name;
 
       if (!emailChanged && !nameChanged) {
@@ -703,7 +712,33 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       // Build updates object
-      const updates: { data?: { name: string; full_name: string } } = {};
+      const updates: {
+        email?: string;
+        data?: { name: string; full_name: string };
+      } = {};
+
+      if (emailChanged) {
+        if (!email.includes("@")) {
+          return withAuthHeaders(
+            json({ error: "Enter a valid email address." }, { status: 400 }),
+            headers,
+          );
+        }
+        // Whoever owns the mailbox can reset the password, so a borrowed
+        // session must not be able to move the account to another one.
+        const refusal = await checkCurrentPassword(
+          supabase,
+          user,
+          String(formData.get("currentPassword") ?? ""),
+        );
+        if (refusal) {
+          return withAuthHeaders(
+            json({ error: refusal }, { status: 400 }),
+            headers,
+          );
+        }
+        updates.email = email;
+      }
 
       // Always update metadata if name changed
       if (nameChanged) {
@@ -715,26 +750,13 @@ export async function action({ request }: ActionFunctionArgs) {
 
       // Simplify: just try to update and handle the response
       const { data: updatedUser, error: updateError } =
-        await supabase.auth.updateUser(updates);
+        await supabase.auth.updateUser(updates, {
+          emailRedirectTo: `${
+            new URL(request.url).origin
+          }/auth/callback?type=email_change`,
+        });
 
       if (updateError) {
-        // Check if this is an email change that requires confirmation
-        // Supabase may return success even when email confirmation is required
-        if (
-          emailChanged &&
-          (updateError.message.includes("Email") ||
-            updateError.message.includes("email"))
-        ) {
-          return withAuthHeaders(
-            json({
-              success: true,
-              message:
-                "A confirmation email has been sent to your new email address. Please check your inbox to confirm the change.",
-            }),
-            headers,
-          );
-        }
-
         return withAuthHeaders(
           json(
             { error: `Failed to update profile: ${updateError.message}` },
@@ -748,7 +770,8 @@ export async function action({ request }: ActionFunctionArgs) {
       // Supabase doesn't always return an error for email changes that require confirmation
       if (emailChanged) {
         // Check if the email actually changed in the response
-        const emailActuallyChanged = updatedUser?.user?.email === email;
+        const emailActuallyChanged =
+          updatedUser?.user?.email?.toLowerCase() === email.toLowerCase();
 
         if (!emailActuallyChanged) {
           // Email didn't change immediately, so confirmation is required
@@ -857,8 +880,13 @@ export async function action({ request }: ActionFunctionArgs) {
       const { createCustomer, updateCustomer } =
         await import("~/lib/customers");
       const { createVendor, updateVendor } = await import("~/lib/vendors");
-      const { validateCustomerRow, validateVendorRow } =
-        await import("~/lib/bulk-import");
+      const {
+        filledInFields,
+        resolveExistingCustomer,
+        resolveExistingVendor,
+        validateCustomerRow,
+        validateVendorRow,
+      } = await import("~/lib/bulk-import");
       const preview: BulkImportPreviewRow[] = JSON.parse(rowsJson);
       const actions: Record<string, "create" | "override" | "modify" | "skip"> =
         JSON.parse(actionsJson);
@@ -872,6 +900,10 @@ export async function action({ request }: ActionFunctionArgs) {
       const errors: { row: number; message: string }[] = [];
       const validate =
         entityType === "customers" ? validateCustomerRow : validateVendorRow;
+      const resolveExisting =
+        entityType === "customers"
+          ? resolveExistingCustomer
+          : resolveExistingVendor;
 
       for (const row of preview) {
         const actionKey = String(row.rowIndex);
@@ -893,6 +925,21 @@ export async function action({ request }: ActionFunctionArgs) {
             continue;
           }
           try {
+            // An earlier row, or someone else since the preview, may have added it.
+            const { email, displayName, companyName } = validated.data;
+            if (
+              await resolveExisting(
+                email ?? null,
+                displayName ?? "",
+                companyName ?? null,
+              )
+            ) {
+              errors.push({
+                row: row.rowIndex,
+                message: `"${companyName || displayName}" was added by an earlier row or since the preview, so this row was not imported. Import the file again to update it.`,
+              });
+              continue;
+            }
             if (entityType === "customers") {
               await createCustomer(
                 validated.data as CustomerInput,
@@ -929,11 +976,7 @@ export async function action({ request }: ActionFunctionArgs) {
           const fullData = validated.data;
           const updatePayload =
             action === "modify"
-              ? (Object.fromEntries(
-                  Object.entries(fullData).filter(
-                    ([, v]) => v !== null && v !== undefined && v !== "",
-                  ),
-                ) as Partial<CustomerInput> & Partial<VendorInput>)
+              ? filledInFields(row.data, fullData)
               : fullData;
 
           if (entityType === "customers") {
@@ -1346,11 +1389,9 @@ export default function Settings() {
   }, [initialFeatureFlags, isSaving, hasUnsavedChanges]);
 
   // Revalidate data after successful update
-  useEffect(() => {
-    if (fetcher.data && "success" in fetcher.data) {
-      revalidator.revalidate();
-    }
-  }, [fetcher.data, revalidator]);
+  useFetcherResult(fetcher, (result) => {
+    if ("success" in result) revalidator.revalidate();
+  });
 
   // When import parse returns preview, store it and default per-row actions
   useEffect(() => {
@@ -1382,20 +1423,13 @@ export default function Settings() {
   }, [importParseFetcher.state, importParseFetcher.data]);
 
   // After successful import confirm, clear preview and revalidate
-  useEffect(() => {
-    const data = importConfirmFetcher.data;
-    if (
-      importConfirmFetcher.state !== "idle" ||
-      !data ||
-      typeof data !== "object"
-    )
-      return;
-    if ("created" in data || "updated" in data || "skipped" in data) {
+  useFetcherResult(importConfirmFetcher, (result) => {
+    if ("created" in result || "updated" in result || "skipped" in result) {
       setImportPreview(null);
       setImportActions({});
       revalidator.revalidate();
     }
-  }, [importConfirmFetcher.state, importConfirmFetcher.data, revalidator]);
+  });
 
   // When switching entity in bulk modal, clear export selection
   useEffect(() => {
@@ -1545,6 +1579,19 @@ export default function Settings() {
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                     Changing your email requires confirmation via email
                   </p>
+                </div>
+
+                <div>
+                  <label htmlFor="currentPassword" className={formStyles.label}>
+                    Current password (only to change your email)
+                  </label>
+                  <input
+                    id="currentPassword"
+                    name="currentPassword"
+                    type="password"
+                    autoComplete="current-password"
+                    className={formStyles.input}
+                  />
                 </div>
 
                 <div className="flex items-center space-x-4">
