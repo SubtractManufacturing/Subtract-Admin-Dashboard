@@ -26,8 +26,10 @@ export type SeededParts = {
   partId: string;
 };
 
+/** Both parts share the files, as after a failed copy, unless `owner` names the one that has them. */
 export async function seedParts(
   files: { partFileUrl?: string; partMeshUrl?: string; thumbnailUrl?: string } = {},
+  owner?: "part" | "quote_part",
 ): Promise<SeededParts> {
   const customer = await createTestCustomer({ name: "Mesh Test Co", kind: "business" });
   const [quote] = await db
@@ -36,11 +38,11 @@ export async function seedParts(
     .returning({ id: quotes.id });
   const [quotePart] = await db
     .insert(quoteParts)
-    .values({ quoteId: quote.id, partNumber: "QP-1", partName: "Bracket", ...files })
+    .values({ quoteId: quote.id, partNumber: "QP-1", partName: "Bracket", ...(owner === "part" ? {} : files) })
     .returning({ id: quoteParts.id });
   const [part] = await db
     .insert(parts)
-    .values({ customerAccountId: customer.id, partName: "Bracket", ...files })
+    .values({ customerAccountId: customer.id, partName: "Bracket", ...(owner === "quote_part" ? {} : files) })
     .returning({ id: parts.id });
   return {
     customerId: customer.id,

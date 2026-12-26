@@ -100,6 +100,35 @@ describe("runQuoteIntent", () => {
     expect(locationOf(res)).toBe("/quotes");
   });
 
+  describe("an accepted quote", () => {
+    const post = (fields: Record<string, string>, over = {}) => {
+      const input = { ...base(), quote: makeQuote({ status: "Accepted", convertedToOrderId: 3, ...over }) };
+      return runQuoteIntent({ ...input, formData: formOf(fields), intent: fields.intent });
+    };
+
+    it.each(
+      EXPECTED_INTENTS.filter(
+        (intent) => /^(add|promote|update|save|upload|delete|(archive|restore)Line)/.test(intent) && !/Note|Nda/.test(intent),
+      ),
+    )("cannot be changed by %s", async (intent) => {
+      const res = await post({ intent });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/has been accepted/);
+    });
+
+    it.each(["deleteCadVersion", "deleteTechnicalDrawing"])("keeps its files from the admin's %s", async (operation) => {
+      const res = await post({ intent: "partAssetAdmin", operation });
+      expect((await res.json()).error).toMatch(/has been accepted/);
+    });
+
+    it("can still be duplicated, and converted while it has no order", async () => {
+      expect(locationOf(await post({ intent: "duplicateQuote" }))).toBe("/quotes/8");
+      const lineItems = [{ id: 1 }] as never;
+      const res = await post({ intent: "updateStatus", status: "Accepted" }, { convertedToOrderId: null, lineItems });
+      expect(locationOf(res)).toBe("/orders/25Z00001");
+    });
+  });
+
   it("turns a part-asset admin failure into a 500", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await runQuoteIntent({

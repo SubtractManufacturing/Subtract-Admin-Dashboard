@@ -10,6 +10,15 @@ export const APP_TIMEZONE = "America/New_York" as const;
 
 const usHolidays = new Holidays("US");
 
+/**
+ * The calendar also lists observances nobody closes for (St. Patrick's Day,
+ * Tax Day, Halloween). Of those, only these are days off.
+ */
+const OBSERVANCES_OFF: ReadonlySet<string> = new Set([
+  "Day after Thanksgiving Day",
+  "New Year's Eve",
+]);
+
 export type AppInstantInput = Date | string | number;
 
 type EtParts = {
@@ -86,14 +95,13 @@ export function getAppCalendarParts(instant: AppInstantInput): {
 /** Parse `YYYY-MM-DD` as midnight ET on that calendar day (never UTC midnight). */
 export function parseAppCalendarDateString(isoDate: string): Date {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) {
+  const [year, month, day] = (match ?? []).slice(1).map(Number);
+  // Date.UTC rolls February 30th over into March; only a real day survives unchanged.
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (!match || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
     throw new Error(`parseAppCalendarDateString: invalid date "${isoDate}"`);
   }
-  return fromAppCalendarDate(
-    Number(match[1]),
-    Number(match[2]),
-    Number(match[3])
-  );
+  return fromAppCalendarDate(year, month, day);
 }
 
 /** Format an instant as `YYYY-MM-DD` in ET. */
@@ -135,8 +143,10 @@ function isWeekendEt(instant: AppInstantInput): boolean {
 export function isBusinessDay(date: AppInstantInput): boolean {
   const calendar = toAppCalendarDate(date);
   if (isWeekendEt(calendar)) return false;
-  const holiday = usHolidays.isHoliday(calendar);
-  return !holiday || (Array.isArray(holiday) && holiday.length === 0);
+  const holidays = usHolidays.isHoliday(calendar) || [];
+  return !holidays.some(
+    ({ type, name }) => type !== "observance" || OBSERVANCES_OFF.has(name),
+  );
 }
 
 export function getNextBusinessDay(date: AppInstantInput): Date {
@@ -151,6 +161,11 @@ function addCalendarDays(instant: Date, days: number): Date {
   const { year, month, day } = getEtParts(instant);
   const base = new Date(Date.UTC(year, month - 1, day + days, 12, 0, 0, 0));
   return toAppCalendarDate(base);
+}
+
+/** The last instant of an ET calendar day, for "valid until" dates that include that day. */
+export function endOfAppCalendarDay(instant: AppInstantInput): Date {
+  return new Date(addCalendarDays(toAppCalendarDate(instant), 1).getTime() - 1);
 }
 
 export function startOfTodayInAppTz(): Date {
@@ -187,20 +202,6 @@ export function countBusinessDays(
   return count;
 }
 
-/** Signed business days from start to end (negative when end is before start). */
-export function signedBusinessDaysBetween(
-  start: AppInstantInput,
-  end: AppInstantInput
-): number {
-  const startCal = toAppCalendarDate(start);
-  const endCal = toAppCalendarDate(end);
-  if (endCal.getTime() === startCal.getTime()) return 0;
-  if (endCal < startCal) {
-    return -countBusinessDays(endCal, startCal) + (isBusinessDay(endCal) ? 0 : 0);
-  }
-  return countBusinessDays(startCal, endCal) - (isBusinessDay(startCal) ? 1 : 0);
-}
-
 /**
  * Business days from start (ET calendar day) to end.
  * Same day → 0. End before start → negative count.
@@ -217,6 +218,9 @@ export function businessDaysFrom(
   }
   return countBusinessDays(startCal, endCal) - (isBusinessDay(startCal) ? 1 : 0);
 }
+
+/** Signed business days from start to end (negative when end is before start). */
+export const signedBusinessDaysBetween = businessDaysFrom;
 
 /** Business days from today (ET) to target; negative if target is in the past. */
 export function businessDaysUntil(target: AppInstantInput): number {

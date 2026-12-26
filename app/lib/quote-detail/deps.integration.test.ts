@@ -67,7 +67,7 @@ it("editing an RFQ line prices it from the live lines and makes the quote a Draf
   expect(await row(quote.id)).toMatchObject({ status: "Draft", total: "180.00" });
 });
 
-it.fails("BUG: a new percentage discount is also taken off lines that were removed from the quote", async () => {
+it("takes a new percentage discount off the live lines only", async () => {
   const quote = await world.quote();
   await world.line(quote.id, { unitPrice: "200.00", totalPrice: "200.00" });
   await world.line(quote.id, { unitPrice: "1000.00", totalPrice: "1000.00", isArchived: true });

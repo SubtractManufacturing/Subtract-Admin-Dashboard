@@ -16,6 +16,17 @@ export type QuoteForAcceptance = {
   parts?: ReadonlyArray<PartLike> | null;
 };
 
+export const ACCEPTED_QUOTE_ERROR =
+  "This quote has been accepted and can no longer be changed. Duplicate it to quote again.";
+
+/** Accepted quotes are immutable: the order was made from them. */
+export function isQuoteAccepted(quote: {
+  status: string;
+  convertedToOrderId: number | null;
+}): boolean {
+  return quote.status === "Accepted" || quote.convertedToOrderId !== null;
+}
+
 /** A part whose mesh is still being (or about to be) converted. */
 export function hasPendingMeshConversion(part: PartLike): boolean {
   return (

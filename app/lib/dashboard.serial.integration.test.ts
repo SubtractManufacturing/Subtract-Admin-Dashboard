@@ -1,11 +1,12 @@
 /** Serial: the stat cards count every order and quote in the database. */
 import "~/test/route-stage";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createQuoteWorld, inDays, type QuoteWorld } from "~/test/quotes-fixtures";
 import { getDashboardStats, getOrders, getQuotes } from "./dashboard";
 import { db } from "./db";
-import { orders } from "./db/schema";
+import { orderLineItems, orders } from "./db/schema";
 
 let world: QuoteWorld;
 beforeEach(async () => { world = await createQuoteWorld(); });
@@ -68,11 +69,17 @@ describe("recent lists", () => {
     expect(mine).toMatchObject([{ id: shown.id, po_amount: "10.00", vendor_name: "Unassigned" }]);
   });
 
-  it.fails("BUG: the item count of a recent quote includes lines that were removed", async () => {
+  it("count only the live lines of a recent quote or order", async () => {
     const quote = await world.quote();
     await world.line(quote.id);
     await world.line(quote.id, { isArchived: true });
     const listed = (await getQuotes(7, 1000)).find((row) => row.id === quote.id);
     expect(listed?.quantity).toBe(1);
+
+    const placed = await order({});
+    const line = { orderId: placed.id, name: "Plate", quantity: 1, unitPrice: "1.00" };
+    await db.insert(orderLineItems).values([line, { ...line, isArchived: true, archivedAt: new Date(), hardDeleteAt: inDays(1) }]);
+    expect((await getOrders(7, 1000)).find((row) => row.id === placed.id)?.quantity).toBe(1);
+    await db.delete(orderLineItems).where(eq(orderLineItems.orderId, placed.id));
   });
 });

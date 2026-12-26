@@ -6,11 +6,11 @@ import {
   orderAttachments,
   attachments,
 } from "./db/schema.js"
-import { eq, desc, ne } from 'drizzle-orm'
+import { and, eq, desc, ne } from 'drizzle-orm'
 import type { OrderLineItem } from "./db/schema.js"
 import type { AddressFields, Customer, Vendor } from "./organizations/types.js"
 import { loadAccountRecordMap } from "./organizations/accounts.server.js"
-import { getNextOrderNumber, generateUniqueOrderNumber } from "./number-generator.js"
+import { allocateOrderNumber } from "./number-generator.js"
 import { getOrderAttachments } from "./attachments.js"
 import { createEvent } from "./events.js"
 import { isFeatureEnabled, FEATURE_FLAGS } from "./featureFlags.js"
@@ -167,6 +167,32 @@ export async function getOrderByNumber(orderNumber: string): Promise<OrderWithRe
   }
 }
 
+export class OrderNumberTakenError extends Error {
+  constructor() {
+    super('Order number already exists')
+  }
+}
+
+/**
+ * The number to save on an order: the requested one, or the next free one.
+ * `order_number` has no unique constraint, so the check only holds because
+ * allocateOrderNumber makes every other claim wait until this transaction ends.
+ */
+async function claimOrderNumber(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  requested?: string | null,
+  orderId?: number,
+): Promise<string> {
+  const nextFree = await allocateOrderNumber(tx)
+  if (!requested) return nextFree
+  const holders = await tx
+    .select({ id: orders.id })
+    .from(orders)
+    .where(eq(orders.orderNumber, requested))
+  if (holders.some((holder) => holder.id !== orderId)) throw new OrderNumberTakenError()
+  return requested
+}
+
 export async function checkOrderNumberExists(orderNumber: string): Promise<boolean> {
   try {
     const result = await db
@@ -184,9 +210,6 @@ export async function checkOrderNumberExists(orderNumber: string): Promise<boole
 
 export async function createOrder(orderData: OrderInput, eventContext?: OrderEventContext): Promise<OrderWithRelations> {
   try {
-    // Use provided orderNumber or generate a new one
-    const orderNumber = orderData.orderNumber || await getNextOrderNumber()
-
     // Remove orderNumber from orderData before inserting
     const orderDataWithoutOrderNumber = { ...orderData }
     delete orderDataWithoutOrderNumber.orderNumber
@@ -197,18 +220,19 @@ export async function createOrder(orderData: OrderInput, eventContext?: OrderEve
     // It should be set manually or calculated when line items are added
     const vendorPay = orderData.vendorPay || "0"
 
-    const insertResult = await db.transaction(async tx => saveLinks(tx, "orders", null, orderData, legacy => tx
+    const insertResult = await db.transaction(async tx => saveLinks(tx, "orders", null, orderData, async legacy => tx
       .insert(orders)
       .values({
         ...orderDataWithoutOrderNumber,
         ...legacy,
-        orderNumber: orderNumber as string,
+        orderNumber: await claimOrderNumber(tx, orderData.orderNumber),
         vendorPay, // Store as dollar amount
         totalPrice: "0" // Initialize with 0, will be updated when line items are added
       })
       .returning()))
 
     const newOrder = insertResult[0]
+    const orderNumber = newOrder.orderNumber
 
     // Log event for order creation
     await createEvent({
@@ -238,6 +262,7 @@ export async function createOrder(orderData: OrderInput, eventContext?: OrderEve
 
     return result[0]
   } catch (error) {
+    if (error instanceof OrderNumberTakenError) throw error
     throw new Error(`Failed to create order: ${error}`)
   }
 }
@@ -300,10 +325,14 @@ export async function updateOrder(id: number, orderData: Partial<OrderInput>, ev
       changes.newTotalPrice = restData.totalPrice as string | null;
       changedFields.push('totalPrice');
     }
-    if (vendorPay !== undefined && vendorPay !== currentOrder.vendorPay) {
-      changes.previousVendorPay = currentOrder.vendorPay;
-      changes.newVendorPay = vendorPay;
-      changedFields.push('vendorPay');
+    if (updateData.vendorPay !== undefined) {
+      // Compare as stored: "700" and "700.00" are the same amount.
+      const newVendorPay = updateData.vendorPay === null ? null : Number(updateData.vendorPay).toFixed(2);
+      if (newVendorPay !== currentOrder.vendorPay) {
+        changes.previousVendorPay = currentOrder.vendorPay;
+        changes.newVendorPay = newVendorPay;
+        changedFields.push('vendorPay');
+      }
     }
     if ('leadTime' in restData && restData.leadTime !== currentOrder.leadTime) {
       changes.previousLeadTime = currentOrder.leadTime;
@@ -441,8 +470,14 @@ export async function restoreOrder(id: number, eventContext?: OrderEventContext)
     const [order] = await db
       .update(orders)
       .set({ status: 'Pending' })
-      .where(eq(orders.id, id))
+      .where(and(eq(orders.id, id), eq(orders.status, 'Archived')))
       .returning()
+
+    if (!order) {
+      // Already restored, by a second click or in another tab: keep the status it has now.
+      if (await getOrder(id)) return
+      throw new Error('Order not found')
+    }
 
     // Log event for order restoration
     await createEvent({
@@ -475,25 +510,16 @@ export async function reassignOrderNumber(id: number, newOrderNumber: string, ev
 
     const previousOrderNumber = currentOrder.orderNumber
 
-    // Check if the new order number already exists (on a different order)
-    const existing = await db
-      .select({ id: orders.id })
-      .from(orders)
-      .where(eq(orders.orderNumber, newOrderNumber))
-      .limit(1)
-
-    if (existing.length > 0 && existing[0].id !== id) {
-      return { success: false, error: 'Order number already exists' }
-    }
-
-    // Update the order number
-    await db
-      .update(orders)
-      .set({ 
-        orderNumber: newOrderNumber,
-        updatedAt: new Date()
-      })
-      .where(eq(orders.id, id))
+    // Update the order number, unless a different order has it
+    await db.transaction(async (tx) => {
+      await tx
+        .update(orders)
+        .set({
+          orderNumber: await claimOrderNumber(tx, newOrderNumber, id),
+          updatedAt: new Date()
+        })
+        .where(eq(orders.id, id))
+    })
 
     // Log event for order number change
     await createEvent({
@@ -513,6 +539,7 @@ export async function reassignOrderNumber(id: number, newOrderNumber: string, ev
 
     return { success: true, orderNumber: newOrderNumber }
   } catch (error) {
+    if (error instanceof OrderNumberTakenError) return { success: false, error: error.message }
     console.error(`Failed to reassign order number: ${error}`)
     return { success: false, error: 'Failed to reassign order number' }
   }
@@ -561,20 +588,35 @@ export async function duplicateOrder(
     const sourceLineItems = await db
       .select()
       .from(orderLineItems)
-      .where(eq(orderLineItems.orderId, orderId));
+      .where(
+        and(
+          eq(orderLineItems.orderId, orderId),
+          eq(orderLineItems.isArchived, false)
+        )
+      );
 
-    // Generate a unique order number before the transaction
-    const newOrderNumber = await generateUniqueOrderNumber();
     const includeAttachments = await isFeatureEnabled(
       FEATURE_FLAGS.DUPLICATE_INCLUDE_ATTACHMENTS
     );
+    const sourceOrderAttachments = includeAttachments
+      ? await db
+          .select({
+            attachment: attachments,
+          })
+          .from(orderAttachments)
+          .innerJoin(
+            attachments,
+            eq(orderAttachments.attachmentId, attachments.id)
+          )
+          .where(eq(orderAttachments.orderId, orderId))
+      : [];
 
     const result = await db.transaction(async (tx) => {
       // Create the new order record
-      const [newOrder] = await saveLinks(tx, "orders", null, order, legacy => tx
+      const [newOrder] = await saveLinks(tx, "orders", null, order, async legacy => tx
         .insert(orders)
         .values({
-          orderNumber: newOrderNumber,
+          orderNumber: await claimOrderNumber(tx),
           ...legacy,
           customerAccountId: order.customerAccountId,
           vendorAccountId: order.vendorAccountId,
@@ -582,6 +624,7 @@ export async function duplicateOrder(
           totalPrice: order.totalPrice,
           vendorPay: order.vendorPay,
           leadTime: order.leadTime,
+          ndaRequired: order.ndaRequired,
           // Reset/clear fields
           quoteId: null,
           sourceQuoteId: null,
@@ -608,66 +651,57 @@ export async function duplicateOrder(
         );
       }
 
-      // Duplicate order-level attachments when feature flag is enabled
-      if (includeAttachments) {
-        const sourceOrderAttachments = await tx
-          .select({
-            attachment: attachments,
-          })
-          .from(orderAttachments)
-          .innerJoin(
-            attachments,
-            eq(orderAttachments.attachmentId, attachments.id)
-          )
-          .where(eq(orderAttachments.orderId, orderId));
-
-        for (const { attachment } of sourceOrderAttachments) {
-          try {
-            const sourceKey = attachment.s3Key;
-            const fileName =
-              sourceKey.split("/").pop() || attachment.fileName;
-            const destKey = `orders/${newOrder.id}/attachments/${fileName}`;
-            await copyFile(sourceKey, destKey);
-
-            let newThumbnailS3Key: string | null = null;
-            if (attachment.thumbnailS3Key) {
-              const thumbSourceKey = attachment.thumbnailS3Key;
-              const thumbFileName =
-                thumbSourceKey.split("/").pop() || "thumbnail.png";
-              const thumbDestKey = `orders/${newOrder.id}/attachments/${thumbFileName}`;
-              await copyFile(thumbSourceKey, thumbDestKey);
-              newThumbnailS3Key = thumbDestKey;
-            }
-
-            const [newAttachment] = await tx
-              .insert(attachments)
-              .values({
-                s3Bucket: attachment.s3Bucket,
-                s3Key: destKey,
-                fileName: attachment.fileName,
-                contentType: attachment.contentType,
-                fileSize: attachment.fileSize,
-                thumbnailS3Key: newThumbnailS3Key,
-                source: attachment.source ?? "system",
-                documentKind: attachment.documentKind,
-              })
-              .returning();
-
-            await tx.insert(orderAttachments).values({
-              orderId: newOrder.id,
-              attachmentId: newAttachment.id,
-            });
-          } catch (orderAttachmentCopyError) {
-            console.warn(
-              "Failed to copy order attachment:",
-              orderAttachmentCopyError
-            );
-          }
-        }
-      }
-
       return { orderId: newOrder.id, orderNumber: newOrder.orderNumber };
     });
+
+    // Duplicate order-level attachments when feature flag is enabled. Not in the
+    // transaction: nobody else can get an order number until that ends, and
+    // copying files is slow.
+    for (const { attachment } of sourceOrderAttachments) {
+      try {
+        const sourceKey = attachment.s3Key;
+        const fileName =
+          sourceKey.split("/").pop() || attachment.fileName;
+        const destKey = `orders/${result.orderId}/attachments/${fileName}`;
+        await copyFile(sourceKey, destKey);
+
+        let newThumbnailS3Key: string | null = null;
+        if (attachment.thumbnailS3Key) {
+          const thumbSourceKey = attachment.thumbnailS3Key;
+          const thumbFileName =
+            thumbSourceKey.split("/").pop() || "thumbnail.png";
+          const thumbDestKey = `orders/${result.orderId}/attachments/${thumbFileName}`;
+          await copyFile(thumbSourceKey, thumbDestKey);
+          newThumbnailS3Key = thumbDestKey;
+        }
+
+        await db.transaction(async (tx) => {
+          const [newAttachment] = await tx
+            .insert(attachments)
+            .values({
+              s3Bucket: attachment.s3Bucket,
+              s3Key: destKey,
+              fileName: attachment.fileName,
+              contentType: attachment.contentType,
+              fileSize: attachment.fileSize,
+              thumbnailS3Key: newThumbnailS3Key,
+              source: attachment.source ?? "system",
+              documentKind: attachment.documentKind,
+            })
+            .returning();
+
+          await tx.insert(orderAttachments).values({
+            orderId: result.orderId,
+            attachmentId: newAttachment.id,
+          });
+        });
+      } catch (orderAttachmentCopyError) {
+        console.warn(
+          "Failed to copy order attachment:",
+          orderAttachmentCopyError
+        );
+      }
+    }
 
     // Only create event log entries after duplication has fully succeeded
     if (!result?.orderId || !result?.orderNumber) {

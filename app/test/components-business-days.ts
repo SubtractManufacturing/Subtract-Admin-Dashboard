@@ -21,6 +21,7 @@ function remember<R>(rule: (instant: string | number | Date) => R) {
 export const {
   APP_TIMEZONE,
   addBusinessDays,
+  businessDaysFrom,
   countBusinessDays,
   formatLeadTimeBusinessDays,
   startOfTodayInAppTz,

@@ -180,6 +180,29 @@ describe("header fields", () => {
     expect(ctx.deps.quotes.update).not.toHaveBeenCalled();
   });
 
+  it("keeps the quote valid through the end of the chosen day, Eastern time", async () => {
+    const ctx = makeQuoteCtx();
+    await run(ctx, "updateValidUntil", { validUntil: "2026-12-31" });
+    expect(ctx.deps.quotes.update).toHaveBeenCalledWith(
+      7,
+      { validUntil: new Date("2027-01-01T04:59:59.999Z") },
+      ctx.actor,
+    );
+  });
+
+  it.each([
+    ["updateStatus", { status: "Dropped" }],
+    ["updateQuote", { expirationDays: "30" }],
+    ["updateNdaRequired", { ndaRequired: "true" }],
+    ["updateValidUntil", { validUntil: "2026-12-31" }],
+  ])("%s says when nothing was saved", async (intent, fields) => {
+    const ctx = makeQuoteCtx();
+    vi.mocked(ctx.deps.quotes.update).mockResolvedValue(null);
+    const res = await run(ctx, intent, fields);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/not (saved|changed)/);
+  });
+
   it("clears the vendor when none is posted", async () => {
     const ctx = makeQuoteCtx({ quote: { vendorAccountId: testUuid(4) } });
     await run(ctx, "updateVendor", { vendorId: "" });

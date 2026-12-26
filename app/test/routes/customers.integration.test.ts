@@ -21,6 +21,7 @@ import * as detail from "~/routes/_protected.customers.$customerId";
 import * as list from "~/routes/_protected.customers._index";
 import * as download from "~/routes/_protected.download.$";
 import { mockServices } from "~/test/mocks/server";
+import { TEST_USERS } from "~/test/mocks/users";
 import { callAction, callLoader, seedStaff } from "~/test/route-harness";
 import { fetchSigned, routeRecords, storedText, storeText, unique } from "~/test/route-records";
 
@@ -167,7 +168,7 @@ describe("opening a customer", () => {
     expect((await open(id)).status).toBe(404);
   });
 
-  it.fails("BUG: an integer id too large for the database crashes the page instead of answering 404", async () => {
+  it("answers 404 for an integer id too large for the database", async () => {
     const status = await open("99999999999").then((response) => response.status, () => 500);
     expect(status).toBe(404);
   });
@@ -340,6 +341,8 @@ describe("notes", () => {
     await post(customer.id, { intent: "updateNote", noteId: note.id, content: "Called" });
     const listed = await (await post(customer.id, { intent: "getNotes" })).json();
     expect(listed.notes.map((row: { content: string }) => row.content)).toEqual(["Called"]);
+    // Signed by whoever is signed in, whatever the form says.
+    expect(note.createdBy).toBe(TEST_USERS.user.id);
 
     await post(customer.id, { intent: "deleteNote", noteId: note.id });
     expect((await page(customer.id)).notes).toEqual([]);
@@ -387,7 +390,7 @@ describe("customer files", () => {
     expect(response.status).toBe(400);
   });
 
-  it.fails("BUG: a file over 10MB crashes the page instead of saying it is too large", async () => {
+  it("refuses a file over 10MB", async () => {
     const customer = await records.customer();
     const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.pdf");
     const status = await upload(customer.id, big).then((response) => response.status, () => 500);
@@ -493,7 +496,7 @@ describe("customer parts", () => {
     expect((await page(customer.id)).parts).toEqual([]);
   });
 
-  it.fails("BUG: replacing a part's thumbnail from the customer page leaves a broken image", async () => {
+  it("shows a thumbnail replaced from the customer page", async () => {
     const customer = await records.customer();
     const part = await records.part(customer.id);
     await post(customer.id, { intent: "updatePart", partId: part.id, partName: "P", thumbnailFile: thumb() });
@@ -501,15 +504,31 @@ describe("customer parts", () => {
     expect(await fetchSigned(shown.thumbnailUrl)).toBe("png-bytes");
   });
 
-  it.fails.each([["part", "modelFile", "housing.step"], ["mesh", "meshFile", "housing.stl"]])(
-    "BUG: the %s file uploaded on the customer page cannot be downloaded",
+  it.each([["part", "modelFile", "housing.step"], ["mesh", "meshFile", "housing.stl"]])(
+    "downloads the %s file uploaded on the customer page",
     async (type, field, name) => {
       const customer = await records.customer();
       await post(customer.id, { intent: "createPart", partName: "Housing", [field]: file("contents", name) });
       const [part] = await partsOf(customer.id);
-      const text = await callLoader(download.loader, `/download/${type}/${part.id}`, {
+      const response = await callLoader(download.loader, `/download/${type}/${part.id}`, {
         as: "user", params: { "*": `${type}/${part.id}` },
-      }).then((response) => response.text(), (error: Error) => `crashed: ${error.message}`);
+      });
+      // The mesh route answers with a signed link.
+      const text = type === "mesh" ? await fetchSigned((await response.json()).url) : await response.text();
+      expect(text).toBe("contents");
+    },
+  );
+
+  it.each([["part", "partFileUrl"], ["mesh", "partMeshUrl"]])(
+    "still downloads a %s file stored as /attachments/s3/<key>",
+    async (type, column) => {
+      const customer = await records.customer();
+      const key = await storeText(`orders/${randomUUID()}/1700-housing.step`, "contents");
+      const part = await records.part(customer.id, { [column]: `/attachments/s3/${key}` });
+      const response = await callLoader(download.loader, `/download/${type}/${part.id}`, {
+        as: "user", params: { "*": `${type}/${part.id}` },
+      });
+      const text = type === "mesh" ? await fetchSigned((await response.json()).url) : await response.text();
       expect(text).toBe("contents");
     },
   );

@@ -109,7 +109,7 @@ describe("tracking numbers against real tables", () => {
     expect(await numbers(order.id)).toEqual(["1", "2", "3"]);
   });
 
-  it.fails("BUG: swapping two tracking numbers is refused, because rows are saved one at a time", async () => {
+  it("swaps two tracking numbers", async () => {
     const order = await fixture.order();
     const [one, two] = await addTrackingNumbers(order.id, [{ trackingNumber: "1" }, { trackingNumber: "2" }]);
     const swap = updateTrackingNumbers(order.id, [
@@ -119,6 +119,7 @@ describe("tracking numbers against real tables", () => {
     await expect(swap.then(() => "saved")).resolves.toBe("saved");
     const rows = await getTrackingNumbersByOrderId(order.id);
     expect(rows.find((row) => row.id === one.id)?.trackingNumber).toBe("2");
+    expect(rows.find((row) => row.id === two.id)?.trackingNumber).toBe("1");
   });
 
   it("knows whether a shipped order would lose its last tracking number", async () => {

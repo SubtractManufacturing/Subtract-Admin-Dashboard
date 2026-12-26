@@ -183,13 +183,13 @@ describe("order lines", () => {
     expect(await lines(other.order.id)).toMatchObject([{ name: "Milling", quantity: 2, isArchived: false }]);
   });
 
-  it.fails("BUG: a negative quantity is accepted on an order line and lowers the order total", async () => {
+  it("refuses a negative quantity on an order line", async () => {
     const { order, number, line } = await placed();
     await post(number, { intent: "updateLineItem", lineItemId: String(line.id), name: "Milling", quantity: "-2", unitPrice: "50" });
     expect((await row(order.id)).totalPrice).toBe("100.00");
   });
 
-  it.fails("BUG: adding a line with an uploaded CAD file always fails", async () => {
+  it("adds a line with an uploaded CAD file as a new part of the customer", async () => {
     const { order, number } = await placed();
     const response = await post(number, {
       intent: "createLineItemWithUpload", name: "Plate", quantity: "1", unitPrice: "10", file: file("solid", "plate.step"),
@@ -199,6 +199,43 @@ describe("order lines", () => {
     const [part] = await db.select().from(parts).where(eq(parts.id, added.partId!));
     expect(part.customerAccountId).toBe(order.customerAccountId);
     expect(await storedText(part.partFileUrl)).toBe("solid");
+    expect((await row(order.id)).totalPrice).toBe("110.00");
+  });
+
+  it("leaves nothing behind when a line with an uploaded CAD file cannot be finished", async () => {
+    const { order, number, customer } = await placed();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const realTransaction = db.transaction.bind(db);
+    const insert = db.insert.bind(db);
+    const stored: string[] = [];
+    // The line is written last; by then the file, the part and the drawing exist.
+    const spy = vi.spyOn(db, "insert").mockImplementation(((table: Parameters<typeof insert>[0]) => {
+      if (table === orderLineItems) throw new Error("connection lost");
+      return insert(table);
+    }) as typeof db.insert);
+    const seen = vi.spyOn(db, "transaction").mockImplementation((async (run: Parameters<typeof realTransaction>[0]) => {
+      if (stored.length === 0) {
+        const made = (await db.select().from(parts).where(eq(parts.customerAccountId, customer.id))).filter((entry) => entry.partName === "Plate");
+        for (const entry of made) {
+          const [link] = await db.select().from(partDrawings).where(eq(partDrawings.partId, entry.id));
+          stored.push(entry.partFileUrl!, (await records.find(link.attachmentId))!.s3Key);
+        }
+      }
+      return realTransaction(run);
+    }) as typeof db.transaction);
+    const response = await post(number, {
+      intent: "createLineItemWithUpload", name: "Plate", quantity: "1", unitPrice: "10", file: file("solid", "undo.step"),
+      drawingCount: "1", drawing_0: file("dwg", "undo.png", "image/png"),
+    });
+    for (const mock of [spy, seen, quiet]) mock.mockRestore();
+
+    expect(response.status).toBe(500);
+    expect(stored).toHaveLength(2);
+    expect(await Promise.all(stored.map(storedText))).toEqual([null, null]);
+    expect(await db.select().from(attachments).where(eq(attachments.s3Key, stored[1]))).toEqual([]);
+    expect((await db.select().from(parts).where(eq(parts.customerAccountId, customer.id))).map((entry) => entry.partName)).not.toContain("Plate");
+    expect(await lines(order.id)).toHaveLength(1);
+    expect((await row(order.id)).totalPrice).toBe("100.00");
   });
 });
 
@@ -345,14 +382,14 @@ describe("order files", () => {
     return { number, order, po, onQuote };
   }
 
-  it.fails("BUG: deleting a customer PO from the order fails with an error and destroys the quote's copy", async () => {
+  it("deleting a customer PO from the order keeps the quote's copy", async () => {
     const { number, po } = await orderWithPo();
     const response = await post(number, { intent: "deleteAttachment", attachmentId: po.id });
     expect(await storedText(po.s3Key)).toBe("signed PO");
     expect(response.status).toBe(302);
   });
 
-  it.fails("BUG: deleting the file from the accepted quote destroys the order's copy", async () => {
+  it("deleting the file from the accepted quote keeps the order's copy", async () => {
     const { po, onQuote } = await orderWithPo();
     await onQuote({ intent: "deleteAttachment", attachmentId: po.id });
     expect(await storedText(po.s3Key)).toBe("signed PO");

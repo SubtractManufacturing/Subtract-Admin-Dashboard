@@ -127,13 +127,12 @@ const mocks = vi.hoisted(() => {
     })),
   }));
 
+  const queries = { select, insert, update, delete: remove };
   return {
     state,
     db: {
-      select,
-      insert,
-      update,
-      delete: remove,
+      ...queries,
+      transaction: vi.fn(async <T>(run: (tx: typeof queries) => Promise<T>) => run(queries)),
     },
     createEvent: vi.fn(),
   };

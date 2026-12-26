@@ -55,7 +55,7 @@ describe("parts and notes", () => {
     expect(await getNotes("order", String(order.id))).toEqual([]);
   });
 
-  it.fails("BUG: a note can be written to a line of another order", async () => {
+  it("refuses a note on a line of another order", async () => {
     const [mine, theirs] = [await fixture.order(), await fixture.order()];
     const line = await fixture.line(theirs.id, { notes: "theirs" });
     await post(mine, { intent: "updateLineItemNote", lineItemId: String(line.id), notes: "overwritten" });

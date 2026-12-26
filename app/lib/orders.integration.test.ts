@@ -72,6 +72,35 @@ describe("createOrder", () => {
   });
 });
 
+describe("order numbers", () => {
+  it("gives orders created at the same moment different numbers", async () => {
+    const source = await fixture.order();
+    const [first, second, third] = await Promise.all([
+      createOrder({}, actor),
+      createOrder({}, actor),
+      duplicateOrder(source.id, actor),
+    ]);
+    fixture.track.orderIds.push(first.id, second.id, third.orderId!);
+    expect(new Set([first.orderNumber, second.orderNumber, third.orderNumber]).size).toBe(3);
+  });
+
+  it("lets only one of two orders have the number both ask for", async () => {
+    const orderNumber = fixture.next();
+    const other = await fixture.order();
+    const results = await Promise.allSettled([
+      createOrder({ orderNumber }, actor),
+      createOrder({ orderNumber }, actor),
+      reassignOrderNumber(other.id, orderNumber, actor),
+    ]);
+    const saved = await db.select().from(orders).where(eq(orders.orderNumber, orderNumber));
+    fixture.track.orderIds.push(...saved.map((order) => order.id));
+    expect(saved).toHaveLength(1);
+    for (const result of results) {
+      if (result.status === "rejected") expect(result.reason.message).toBe("Order number already exists");
+    }
+  });
+});
+
 describe("reading orders", () => {
   it("finds an order by id and by number, and returns null for neither", async () => {
     const order = await fixture.order();
@@ -125,10 +154,11 @@ describe("updateOrder", () => {
       poNumber: "PO-1",
       leadTime: 7,
       ndaRequired: true,
+      vendorPay: "700.00",
       deliveryDate: fromAppCalendarDate(2026, 6, 15),
     } as const;
     const order = await fixture.order(values);
-    await updateOrder(order.id, { ...values });
+    await updateOrder(order.id, { ...values, vendorPay: "700" });
     expect(await eventTypes(order.id)).toEqual([]);
   });
 
@@ -220,7 +250,7 @@ describe("updateOrder", () => {
     expect((await updateOrder(order.id, { vendorPay: "0.00" })).vendorPay).toBe("0.00");
   });
 
-  it.fails("BUG: changing vendor pay leaves no trace in the event log", async () => {
+  it("logs a vendor pay change with the old and new amount", async () => {
     const order = await fixture.order({ totalPrice: "1000.00", vendorPay: "700.00" });
     await updateOrder(order.id, { vendorPay: "100.00" }, actor);
     expect((await fixture.readOrder(order.id)).vendorPay).toBe("100.00");
@@ -260,12 +290,13 @@ describe("archive, restore and delete", () => {
     await expect(run(2_000_000_000)).rejects.toThrow(new RegExp(`Failed to ${verb} order`));
   });
 
-  it.fails("BUG: a repeated restore resets an order that is already back in production to Pending", async () => {
+  it("leaves an order alone that was already restored and moved on", async () => {
     const order = await fixture.order({ status: "Archived" });
     await restoreOrder(order.id);
     await updateOrder(order.id, { status: "Shipped" });
     await restoreOrder(order.id).catch(() => undefined);
     expect((await fixture.readOrder(order.id)).status).toBe("Shipped");
+    expect((await eventTypes(order.id)).filter((type) => type === "order_restored")).toHaveLength(1);
   });
 
   it("refuses to delete an order that still has line items", async () => {
@@ -353,7 +384,7 @@ describe("duplicateOrder", () => {
     );
   });
 
-  it.fails("BUG: duplicating an order brings its archived line items back as live ones", async () => {
+  it("leaves archived line items out of the copy", async () => {
     const source = await fixture.order({ totalPrice: "10.00" });
     await fixture.line(source.id, { name: "Kept", unitPrice: "10.00" });
     await fixture.line(source.id, {
@@ -367,7 +398,7 @@ describe("duplicateOrder", () => {
     expect((await getOrderLineItems(copy.orderId)).map((line) => line.name)).toEqual(["Kept"]);
   });
 
-  it.fails("BUG: duplicating an order that requires an NDA drops the requirement", async () => {
+  it("keeps the NDA requirement on the copy", async () => {
     const source = await fixture.order({ ndaRequired: true });
     const copy = await duplicate(source.id);
     expect((await fixture.readOrder(copy.orderId)).ndaRequired).toBe(true);

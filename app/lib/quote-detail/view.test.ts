@@ -50,10 +50,10 @@ describe("formatters", () => {
   it("formats dates, with a placeholder for none", () => {
     expect(formatQuoteDate(null)).toBe("--");
     expect(formatQuoteDateTime(undefined)).toBe("--");
-    // Local-noon dates avoid timezone edge cases.
-    expect(formatQuoteDate(new Date(2026, 2, 5, 12))).toBe("3/5/2026");
-    expect(formatQuoteDate(new Date(2026, 2, 5, 12).toISOString())).toBe("3/5/2026");
-    expect(formatQuoteDateTime(new Date(2026, 2, 5, 15, 7))).toBe("3/5/2026, 3:07 PM");
+    // Eastern time, so the last instant of March 5th is not March 6th.
+    expect(formatQuoteDate(new Date("2026-03-06T04:59:59.999Z"))).toBe("3/5/2026");
+    expect(formatQuoteDate("2026-03-05T05:00:00.000Z")).toBe("3/5/2026");
+    expect(formatQuoteDateTime(new Date("2026-03-05T20:07:00Z"))).toBe("3/5/2026, 3:07 PM");
   });
 });
 

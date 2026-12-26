@@ -3,12 +3,14 @@ import {
   orderLineItems,
   parts,
   orders,
+  quoteLineItems,
   type OrderLineItem,
   type NewOrderLineItem,
   type Part,
 } from "./db/schema";
 import { eq, and } from "drizzle-orm";
 import { createEvent } from "./events";
+import { extendedFromOrderLine, extendedFromQuoteLine, sumMoney } from "./lineItemPricing";
 
 export type PartDrawing = {
   id: string;
@@ -47,8 +49,15 @@ export async function getLineItemsByOrderId(
     );
 }
 
-export async function recalculateOrderTotal(orderId: number): Promise<number> {
-  const lineItems = await db
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * What an order's lines add up to. A line still at its quoted quantity and unit
+ * price counts at the quoted line total, which is what the customer accepted:
+ * $1,234.50 for 1000 pieces has a unit price of $1.23, and 1000 x $1.23 is less.
+ */
+async function sumOrderLines(tx: Tx | typeof db, orderId: number): Promise<number> {
+  const lines = await tx
     .select()
     .from(orderLineItems)
     .where(
@@ -57,21 +66,40 @@ export async function recalculateOrderTotal(orderId: number): Promise<number> {
         eq(orderLineItems.isArchived, false),
       ),
     );
+  const quoted = await tx
+    .select({ line: quoteLineItems })
+    .from(quoteLineItems)
+    .innerJoin(orders, eq(orders.sourceQuoteId, quoteLineItems.quoteId))
+    .where(and(eq(orders.id, orderId), eq(quoteLineItems.isArchived, false)));
 
-  const total = lineItems.reduce((sum, item) => {
-    const itemTotal = parseFloat(item.unitPrice || "0") * (item.quantity || 0);
-    return sum + itemTotal;
-  }, 0);
+  return sumMoney(
+    lines.map((item) => {
+      const same = quoted.filter(
+        ({ line }) =>
+          line.quantity === item.quantity && line.unitPrice === item.unitPrice,
+      );
+      const match = same.find(({ line }) => line.name === item.name) ?? same[0];
+      if (!match) return extendedFromOrderLine(item);
+      quoted.splice(quoted.indexOf(match), 1);
+      return extendedFromQuoteLine(match.line);
+    }),
+  );
+}
 
-  await db
-    .update(orders)
-    .set({
-      totalPrice: total.toFixed(2),
-      updatedAt: new Date(),
-    })
-    .where(eq(orders.id, orderId));
-
-  return total;
+export async function recalculateOrderTotal(orderId: number): Promise<number> {
+  return db.transaction(async (tx) => {
+    // Lock the order first, so two edits at once cannot each miss the other's line.
+    await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, orderId)).for("update");
+    const total = await sumOrderLines(tx, orderId);
+    await tx
+      .update(orders)
+      .set({
+        totalPrice: total.toFixed(2),
+        updatedAt: new Date(),
+      })
+      .where(eq(orders.id, orderId));
+    return total;
+  });
 }
 
 // Helper function to recalculate and update order total
@@ -136,20 +164,7 @@ export async function updateLineItem(
   }
 
   // Calculate the old order total before the update
-  const allLineItems = await db
-    .select()
-    .from(orderLineItems)
-    .where(
-      and(
-        eq(orderLineItems.orderId, currentLineItem.orderId),
-        eq(orderLineItems.isArchived, false),
-      ),
-    );
-
-  const oldOrderTotal = allLineItems.reduce((sum, item) => {
-    const itemTotal = parseFloat(item.unitPrice || "0") * (item.quantity || 0);
-    return sum + itemTotal;
-  }, 0);
+  const oldOrderTotal = await sumOrderLines(db, currentLineItem.orderId);
 
   const mergedPartId =
     data.partId !== undefined ? data.partId : currentLineItem.partId;

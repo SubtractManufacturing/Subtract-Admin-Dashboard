@@ -70,7 +70,7 @@ describe("quote list", () => {
     expect(await db.select().from(quotes).where(eq(quotes.quoteNumber, number))).toEqual([]);
   });
 
-  it.fails("BUG: creating a quote under a number already in use reports success but creates nothing", async () => {
+  it("says so when the quote number is already in use", async () => {
     const customer = await records.customer();
     const taken = await records.quote(customer.id);
     const other = await records.customer();
@@ -85,7 +85,7 @@ describe("quote list", () => {
     expect((await quotesOf(quote.customerAccountId!))[0].isArchived).toBe(true);
   });
 
-  it.fails("BUG: archiving a quote that does not exist is reported as done", async () => {
+  it("does not report a quote that does not exist as archived", async () => {
     expect(await (await submit({ intent: "archive", quoteId: "2147483647" })).json()).not.toHaveProperty("success");
   });
 
@@ -173,7 +173,7 @@ describe("new quote form", () => {
     expect(await quotesOf(customer.id)).toHaveLength(1);
   });
 
-  it.fails("BUG: two parts whose files share a name both get the last file", async () => {
+  it("gives each part its own file when the files share a name", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     const customer = await records.customer();
     const { quoteId } = await (await submit({
@@ -185,7 +185,7 @@ describe("new quote form", () => {
     expect(Object.fromEntries(stored)).toEqual({ Left: "left-cad", Right: "right-cad" });
   });
 
-  it.fails("BUG: a refused part leaves a half-made quote behind, so trying again makes a duplicate", async () => {
+  it("creates nothing when one part is refused", async () => {
     const customer = await records.customer();
     const response = await submit({
       customerId: customer.id, partsCount: "2",
@@ -196,7 +196,7 @@ describe("new quote form", () => {
     expect(await quotesOf(customer.id)).toEqual([]);
   });
 
-  it.fails("BUG: a negative quantity is accepted", async () => {
+  it("refuses a negative quantity", async () => {
     const customer = await records.customer();
     const response = await submit({
       customerId: customer.id, partsCount: "1",

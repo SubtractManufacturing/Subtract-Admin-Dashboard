@@ -80,7 +80,7 @@ describe("editing a message", () => {
     });
   });
 
-  it.fails("BUG: with a thread webhook (?thread_id=) the message can be posted but never edited", async () => {
+  it("edits a message in the thread the webhook posts to", async () => {
     const urls: string[] = [];
     const recording = createFetchDiscordWebhookClient(async (url) => {
       urls.push(String(url));
@@ -88,5 +88,6 @@ describe("editing a message", () => {
     });
     await recording.editWebhookMessage(`${HOOK}?thread_id=77`, "555", { content: "Claimed" });
     expect(new URL(urls[0]).pathname).toBe("/api/webhooks/123/token/messages/555");
+    expect(new URL(urls[0]).search).toBe("?thread_id=77");
   });
 });

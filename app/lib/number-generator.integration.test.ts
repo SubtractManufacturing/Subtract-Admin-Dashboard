@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQuoteWorld, type QuoteWorld } from "~/test/quotes-fixtures";
 import { db } from "./db";
 import { orders } from "./db/schema";
-import { generateUniqueOrderNumber, getNextOrderNumber, getNextQuoteNumber } from "./number-generator";
+import { allocateOrderNumber, generateUniqueOrderNumber, getNextOrderNumber, getNextQuoteNumber } from "./number-generator";
 
 let world: QuoteWorld;
 
@@ -37,9 +37,22 @@ describe("order numbers", () => {
     expect(await generateUniqueOrderNumber(2071)).toBe(next);
   });
 
-  it.fails("BUG: a year with no numbers left starts again at the first number instead of failing", async () => {
+  it("refuses to hand out a number when the year has none left", async () => {
     await ordersNamed("73Z00001", "73A99999");
     await expect(getNextOrderNumber(2073)).rejects.toThrow("Maximum number reached");
+  });
+});
+
+describe("allocating a number", () => {
+  it("makes the next order wait until the first one is saved", async () => {
+    const order = (orderNumber: string) => ({ orderNumber, customerAccountId: world.customer.id });
+    const take = () =>
+      db.transaction(async (tx) => {
+        const orderNumber = await allocateOrderNumber(tx, 2074);
+        await tx.insert(orders).values(order(orderNumber));
+        return orderNumber;
+      });
+    expect((await Promise.all([take(), take(), take(), take()])).sort()).toEqual(["74Z00001", "74Z00002", "74Z00003", "74Z00004"]);
   });
 });
 

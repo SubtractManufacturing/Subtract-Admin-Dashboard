@@ -191,20 +191,20 @@ describe("duplicating a quote", () => {
     expect(await duplicateQuote(2_000_000_000)).toEqual({ success: false, error: "Quote not found" });
   });
 
-  it.fails("BUG: a duplicated quote drops the NDA requirement", async () => {
+  it("keeps the NDA requirement", async () => {
     const source = await world.quote({ ndaRequired: true });
     const { quoteId } = await duplicateQuote(source.id);
     expect((await row(quoteId!)).ndaRequired).toBe(true);
   });
 
-  it.fails("BUG: duplicating while a mesh converts leaves the copy stuck converting, which blocks acceptance", async () => {
+  it("does not leave the copy waiting for the source's mesh conversion", async () => {
     const source = await world.quote({ total: "100.00" });
     const part = await world.part(source.id, { conversionStatus: "in_progress", meshConversionJobId: "job-1" });
     await world.line(source.id, { quotePartId: part.id });
 
     const { quoteId } = await duplicateQuote(source.id);
 
-    // The copy has no conversion job, so nothing moves it on.
+    // The source's job never touches the copy.
     const [copy] = await db.select().from(quoteParts).where(eq(quoteParts.quoteId, quoteId!));
     expect(copy.meshConversionJobId).toBeNull();
     expect(copy.conversionStatus).not.toBe("in_progress");

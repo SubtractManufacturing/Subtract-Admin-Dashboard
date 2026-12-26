@@ -68,6 +68,13 @@ describe("planOrderLineItemEdit", () => {
     });
   });
 
+  it.each(["-2", "2.5"])("refuses a quantity of %s", (value) => {
+    expect(planOrderLineItemEdit(lines(), 1, "quantity", value)).toEqual({
+      kind: "reject",
+      message: "Quantity must be a whole number of 1 or more",
+    });
+  });
+
   it("normalizes a unit price to two decimals", () => {
     expect(planOrderLineItemEdit(lines(), 1, "unitPrice", " 30 ")).toMatchObject({
       kind: "save",

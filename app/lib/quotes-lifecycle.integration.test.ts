@@ -10,6 +10,7 @@ import {
   waitUntilBlocking,
   type QuoteWorld,
 } from "~/test/quotes-fixtures";
+import { endOfAppCalendarDay } from "./business-days";
 import { db } from "./db";
 import { quotes } from "./db/schema";
 import {
@@ -57,7 +58,7 @@ describe("creating a quote", () => {
     expect((await createQuote(input))!.quoteNumber).toBe("Q035-A101");
   });
 
-  it.fails("BUG: when two people create a quote at the same moment, one quote is not created", async () => {
+  it("numbers both quotes when two people create one at the same moment", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: MAY_2003 });
     let created!: ReturnType<typeof createQuote>;
     await db.transaction(async (tx) => {
@@ -88,7 +89,8 @@ describe("status changes", () => {
     const sent = await row(quote.id);
     expect(sent.status).toBe("Sent");
     expect(Math.abs(daysFromNow(sent.sentAt))).toBeLessThan(0.01);
-    expect(Math.abs(daysFromNow(sent.validUntil) - days)).toBeLessThan(0.1);
+    // Through the end of the last day.
+    expect(sent.validUntil).toEqual(endOfAppCalendarDay(inDays(days)));
     const [event] = await eventsFor("quote", quote.id);
     expect(event).toMatchObject({
       eventType: "quote_status_changed",
@@ -270,7 +272,7 @@ describe("expiry", () => {
     expect((await getQuote(quote.id))?.status).toBe(status);
   });
 
-  it.fails("BUG: a quote that expired once and was sent again never expires", async () => {
+  it("expires a quote again after it expired once and was sent again", async () => {
     const quote = await world.quote({ status: "Expired", expiredAt: inDays(-10), validUntil: inDays(-10) });
     await updateQuote(quote.id, { status: "Draft" });
     await updateQuote(quote.id, { status: "Sent", validUntil: new Date(Date.now() - 60_000) });

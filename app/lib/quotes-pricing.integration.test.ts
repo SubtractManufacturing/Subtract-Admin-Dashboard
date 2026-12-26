@@ -112,7 +112,7 @@ describe("line items", () => {
     expect(await updateQuoteLineItem(2_000_000_000, { quantity: 2 })).toBeNull();
   });
 
-  it.fails("BUG: renaming a line changes its price when the total does not divide by the quantity", async () => {
+  it("renaming a line keeps a total that does not divide by the quantity", async () => {
     const quote = await world.quote();
     const line = await world.line(quote.id, { quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" });
     await updateQuoteLineItem(line.id, { name: "Bracket, rev B" });

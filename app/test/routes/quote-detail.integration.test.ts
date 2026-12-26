@@ -93,7 +93,7 @@ describe("opening a quote", () => {
     expect((await page(quote.id)).quote.status).toBe("Expired");
   });
 
-  it.fails("BUG: a quote set to be valid until today has already expired that same day", async () => {
+  it("a quote valid until today stays open through today", async () => {
     const { quote } = await priced("Sent", { validUntil: new Date(Date.now() + 86_400_000) });
     const today = new Date().toISOString().slice(0, 10);
     await post(quote.id, { intent: "updateValidUntil", validUntil: today });
@@ -160,14 +160,14 @@ describe("editing prices", () => {
     expect(await lines(other.quote.id)).toMatchObject([{ quantity: 2, isArchived: false }]);
   });
 
-  it.fails("BUG: a line whose total is too large to store disappears without an error", async () => {
+  it("refuses a line whose total is too large to store", async () => {
     const { quote } = await priced();
     const response = await post(quote.id, { intent: "addLineItem", name: "Huge", quantity: "1000", unitPrice: "99999999" });
     const saved = (await lines(quote.id)).some((line) => line.name === "Huge");
     expect(saved || response.status >= 400).toBe(true);
   });
 
-  it.fails("BUG: a tab left open before acceptance can still change the price of an accepted quote", async () => {
+  it("does not change the price of an accepted quote from a tab left open", async () => {
     const { quote, line } = await priced("Sent");
     await post(quote.id, { intent: "updateStatus", status: "Accepted" });
     await post(quote.id, { intent: "updateLineItem", lineItemId: String(line.id), unitPrice: "1" });
@@ -236,7 +236,7 @@ describe("parts added to a quote", () => {
     expect(await storedText(attachment.s3Key)).toBeNull();
   });
 
-  it.fails("BUG: Delete drawing destroys a file that is not a drawing of that part, such as another customer's NDA", async () => {
+  it("Delete drawing leaves a file alone that is not a drawing of that part, such as another customer's NDA", async () => {
     const { quote, part } = await priced();
     const other = await records.customer();
     const nda = await records.attachment({ text: "signed NDA", organizationId: other.organizationId, isProtected: true });
@@ -309,8 +309,8 @@ describe("quote header", () => {
     expect((await row(quote.id)).vendorAccountId).toBeNull();
   });
 
-  it.fails.each([["updateCustomer", "customerId"], ["updateVendor", "vendorId"]])(
-    "BUG: %s to an account that no longer exists is reported as saved",
+  it.each([["updateCustomer", "customerId"], ["updateVendor", "vendorId"]])(
+    "%s to an account that no longer exists is reported as not saved",
     async (intent, field) => {
       const { quote } = await priced();
       const body = await (await post(quote.id, { intent, [field]: randomUUID() })).json();
@@ -365,7 +365,7 @@ describe("quote status", () => {
     await post(quote.id, { intent: "updateStatus", status: "Sent" });
     const sent = await row(quote.id);
     expect(sent.status).toBe("Sent");
-    expect(Math.round((sent.validUntil!.getTime() - Date.now()) / 86_400_000)).toBe(7);
+    expect(Math.floor((sent.validUntil!.getTime() - Date.now()) / 86_400_000)).toBe(7);
 
     await post(quote.id, { intent: "reviseQuote" });
     expect(await row(quote.id)).toMatchObject({ status: "Draft", total: "100.00" });

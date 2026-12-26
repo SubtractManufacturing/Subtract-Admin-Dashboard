@@ -208,7 +208,8 @@ export async function accountIdForLegacyId(
   legacyId: number,
   executor: Executor = db,
 ): Promise<string | null> {
-  if (!Number.isInteger(legacyId)) return null;
+  // Postgres refuses to compare the integer column with anything larger.
+  if (!Number.isInteger(legacyId) || legacyId > 2_147_483_647) return null;
   const [row] = await executor
     .select({ id: accounts.id })
     .from(accounts)

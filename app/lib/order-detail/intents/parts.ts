@@ -5,6 +5,7 @@
 import { json } from "@remix-run/node";
 import {
   badRequest,
+  forbidden,
   MAX_UPLOAD_BYTES,
   notFound,
   ok,
@@ -20,11 +21,11 @@ import {
   diffAttributes,
   normalizeAttribute,
 } from "~/lib/route-actions/part-attribute-changes";
-import type { OrderCtx } from "../context";
+import { canDeleteProtectedAttachments, type OrderCtx } from "../context";
 import type { OrderDeps } from "../ports";
 
 type Ctx = OrderCtx<
-  Pick<OrderDeps, "parts" | "events" | "files" | "attachments" | "drawingUploads">
+  Pick<OrderDeps, "parts" | "events" | "attachments" | "drawingUploads">
 >;
 
 const ATTRIBUTE_FIELDS = ["material", "tolerance", "finishing"] as const;
@@ -128,22 +129,21 @@ export const partIntents: IntentTable<Ctx> = {
     if (!drawingId || !partId) return badRequest("Missing drawing ID or part ID");
 
     try {
-      // Read the keys before the record disappears.
       const attachment = await ctx.deps.attachments.get(drawingId);
       if (!attachment) return notFound("Drawing not found");
 
-      await ctx.deps.parts.unlinkDrawing(drawingId);
-      await ctx.deps.attachments.removeRecord(drawingId);
-
-      // The records are gone; a storage hiccup is logged, not surfaced.
-      try {
-        await ctx.deps.files.delete(attachment.s3Key);
-        if (attachment.thumbnailS3Key) {
-          await ctx.deps.files.delete(attachment.thumbnailS3Key);
-        }
-      } catch (s3Error) {
-        console.error("Error deleting S3 files:", s3Error);
+      const canDeleteProtected = canDeleteProtectedAttachments(ctx.auth);
+      if (attachment.isProtected && !canDeleteProtected) {
+        return forbidden("Admin or Dev role required to delete this protected attachment");
       }
+
+      if (!(await ctx.deps.parts.unlinkDrawing(partId, drawingId))) {
+        return notFound("Drawing not found on this part");
+      }
+      await ctx.deps.attachments.deleteIfUnlinked(drawingId, {
+        ...ctx.actor,
+        canDeleteProtected,
+      });
 
       await ctx.deps.events.create({
         entityType: "order",

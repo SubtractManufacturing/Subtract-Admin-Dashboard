@@ -5,11 +5,8 @@
  * Pure and client-safe. Quantity, unit price and line total are kept consistent
  * here (editing one recomputes the others) so the page only applies the plan.
  */
-import {
-  parseLineTotalInput,
-  parseUnitPriceInput,
-  quotePositiveSubtotalExcluding,
-} from "~/lib/lineItemPricing";
+import { priceLine, quotePositiveSubtotalExcluding } from "~/lib/lineItemPricing";
+import { parseQuantity, QUANTITY_ERROR } from "./line-item-form";
 
 export type LineItemEditField =
   | "name"
@@ -38,7 +35,7 @@ export type QuoteLinePatch = Partial<
 >;
 
 export type QuoteLineEditPlan =
-  /** Unknown line or an unusable number: leave the cell as it was. */
+  /** Unknown line, a blank number or no change: leave the cell as it was. */
   | { kind: "ignore" }
   /** Tell the person why the edit was refused. */
   | { kind: "reject"; message: string }
@@ -64,42 +61,34 @@ export function planQuoteLineItemEdit(
   if (field === "description") patch.description = value || null;
   if (field === "notes") patch.notes = value || null;
 
-  if (field === "quantity") {
-    const quantity = parseInt(value, 10);
-    if (Number.isNaN(quantity) || quantity <= 0) return { kind: "ignore" };
-    patch.quantity = quantity;
-    patch.totalPrice = (quantity * parseFloat(current.unitPrice || "0")).toFixed(2);
-  }
+  if (field === "quantity" || field === "unitPrice" || field === "totalPrice") {
+    if (!value.trim()) return { kind: "ignore" };
+    const quantity = field === "quantity" ? parseQuantity(value) : current.quantity;
+    if (quantity === null) return { kind: "reject", message: QUANTITY_ERROR };
 
-  // Discount lines are capped by what the other lines add up to.
-  const pricingContext = {
-    quantity: current.quantity,
-    positiveSubtotal: quotePositiveSubtotalExcluding(
-      items.map((item) => ({
-        id: item.id,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        totalPrice: item.totalPrice,
-      })),
-      lineItemId,
-    ),
-    isPartLinked: current.quotePartId != null,
-  };
+    const typed =
+      field === "totalPrice"
+        ? { totalPrice: value }
+        : { unitPrice: field === "unitPrice" ? value : current.unitPrice || "0" };
+    // Discount lines are capped by what the other lines add up to.
+    const line = priceLine(typed, {
+      quantity,
+      positiveSubtotal: quotePositiveSubtotalExcluding([...items], lineItemId),
+      isPartLinked: current.quotePartId != null,
+    });
+    if (!line.ok) return { kind: "reject", message: line.error };
 
-  if (field === "unitPrice") {
-    const parsed = parseUnitPriceInput(value, pricingContext);
-    if (!parsed.ok) return { kind: "ignore" };
-    patch.unitPrice = parsed.unitPrice.toFixed(2);
-    patch.totalPrice = (current.quantity * parsed.unitPrice).toFixed(2);
-  }
+    // Saving a cell as it was must not reprice a line whose total does not
+    // divide by its quantity.
+    const unchanged =
+      field === "quantity"
+        ? quantity === current.quantity
+        : line[field] === current[field];
+    if (unchanged) return { kind: "ignore" };
 
-  if (field === "totalPrice") {
-    const parsed = parseLineTotalInput(value, pricingContext);
-    if (!parsed.ok) return { kind: "ignore" };
-    patch.totalPrice = parsed.totalPrice.toFixed(2);
-    if (current.quantity > 0) {
-      patch.unitPrice = (parsed.totalPrice / current.quantity).toFixed(2);
-    }
+    if (field === "quantity") patch.quantity = quantity;
+    else patch.unitPrice = line.unitPrice;
+    patch.totalPrice = line.totalPrice;
   }
 
   const fields: Record<string, string> = {

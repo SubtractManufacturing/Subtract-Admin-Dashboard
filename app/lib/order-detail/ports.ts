@@ -85,7 +85,7 @@ export type OrderPartsPort = {
   find(id: string): Promise<PartRow | null>;
   create(
     data: {
-      customerId: string;
+      customerAccountId: string;
       partName: string;
       notes: string | null;
       material: string | null;
@@ -103,8 +103,13 @@ export type OrderPartsPort = {
   /** Start async CAD to mesh conversion. Rejects when it could not be started. */
   startMeshConversion(id: string, sourceKey: string): Promise<void>;
   linkDrawing(partId: string, attachmentId: string): Promise<void>;
-  /** Remove every Part link that points at this drawing attachment. */
-  unlinkDrawing(attachmentId: string): Promise<void>;
+  /** Remove the drawing from this Part. False when it was not on the Part. */
+  unlinkDrawing(partId: string, attachmentId: string): Promise<boolean>;
+  /**
+   * Undo a half-made upload: removes the Part, drawings and Order line made
+   * from these stored files, then the files.
+   */
+  discardUpload(orderId: number, storedKeys: string[]): Promise<void>;
 };
 
 export type StoredAttachment = {
@@ -128,9 +133,14 @@ export type OrderAttachmentsPort = {
     },
     actor: Actor,
   ): Promise<{ id: string }>;
-  delete(id: string, actor: Actor & { canDeleteProtected?: boolean }): Promise<void>;
-  /** Delete only the attachment row (drawings clean up their own files). */
-  removeRecord(id: string): Promise<void>;
+  /**
+   * Delete the attachment and its stored files once nothing lists it. A Quote
+   * and the Order made from it share attachments, so unlink first.
+   */
+  deleteIfUnlinked(
+    id: string,
+    actor: Actor & { canDeleteProtected?: boolean },
+  ): Promise<unknown>;
   /** The attachment, only when it belongs to this Order. */
   findOnOrder(
     attachmentId: string,

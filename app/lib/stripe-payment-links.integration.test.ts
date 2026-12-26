@@ -84,8 +84,8 @@ describe("createQuotePaymentLink", () => {
     expect(sentToStripe()).toHaveLength(0);
   });
 
-  it.fails.each(["", "abc", null as unknown as string])("BUG: a missing total (%j) is sent to Stripe as NaN cents", async (totalDollars) => {
-    await createQuotePaymentLink({ ...quote, totalDollars }).catch(() => undefined);
+  it.each(["", "abc", "Infinity", "1,200.00", null as unknown as string])("refuses a missing or unreadable total (%j) and says why", async (totalDollars) => {
+    await expect(createQuotePaymentLink({ ...quote, totalDollars })).rejects.toThrow("no valid total");
     expect(sentToStripe()).toHaveLength(0);
   });
 

@@ -81,7 +81,7 @@ describe("vendor list", () => {
     expect((await page(vendor.id)).vendor).toMatchObject({ kind: "business", displayName: name, ...changed, phone: null });
   });
 
-  it.fails("BUG: changing only the Display Name of a business vendor in quick edit is silently dropped", async () => {
+  it("quick edit renames a business vendor when only the Display Name was changed", async () => {
     const vendor = await records.vendor(profile());
     const name = unique("Renamed");
     const response = await submit({ intent: "update", id: vendor.id, companyName: vendor.displayName, ...profile(), displayName: name });
@@ -162,7 +162,7 @@ describe("vendor page actions", () => {
     expect(await storedText(attachment.s3Key)).toBe("theirs");
   });
 
-  it.fails("BUG: a file over 10MB crashes the vendor page instead of saying it is too large", async () => {
+  it("refuses a file over 10MB", async () => {
     const vendor = await records.vendor();
     const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.pdf");
     expect(await post(vendor.id, { file: big }).then((response) => response.status, () => 500)).toBe(400);

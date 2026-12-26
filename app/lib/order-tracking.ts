@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "./db/index.js";
 import {
@@ -256,24 +258,41 @@ export async function updateTrackingNumbers(
     );
   }
 
-  const updated: OrderTrackingNumber[] = [];
-  for (const update of changed) {
-    const [row] = await db
-      .update(orderTrackingNumbers)
-      .set({
-        trackingNumber: update.trackingNumber,
-        carrier: update.carrier,
-        carrierDetails: update.carrierDetails,
-      })
-      .where(
-        and(
-          eq(orderTrackingNumbers.orderId, orderId),
-          eq(orderTrackingNumbers.id, update.id),
-        ),
-      )
-      .returning();
-    if (row) updated.push(row);
-  }
+  // Numbers are unique per order and rows are saved one at a time, so a row
+  // whose number moves to another row (a swap) gives it up first.
+  const handedOver = changed.filter((update) => {
+    const current = ownedById.get(update.id)?.trackingNumber;
+    return changed.some(
+      (other) => other.id !== update.id && other.trackingNumber === current,
+    );
+  });
+
+  const updated = await db.transaction(async (tx) => {
+    const rowOnOrder = (id: number) =>
+      and(eq(orderTrackingNumbers.orderId, orderId), eq(orderTrackingNumbers.id, id));
+
+    for (const { id } of handedOver) {
+      await tx
+        .update(orderTrackingNumbers)
+        .set({ trackingNumber: `moving-${randomUUID()}` })
+        .where(rowOnOrder(id));
+    }
+
+    const rows: OrderTrackingNumber[] = [];
+    for (const update of changed) {
+      const [row] = await tx
+        .update(orderTrackingNumbers)
+        .set({
+          trackingNumber: update.trackingNumber,
+          carrier: update.carrier,
+          carrierDetails: update.carrierDetails,
+        })
+        .where(rowOnOrder(update.id))
+        .returning();
+      if (row) rows.push(row);
+    }
+    return rows;
+  });
 
   await createEvent({
     entityType: "order",

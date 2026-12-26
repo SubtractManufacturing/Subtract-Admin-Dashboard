@@ -141,7 +141,7 @@ describe("order history and totals", () => {
     expect(await getVendorStats(randomUUID())).toMatchObject({ totalOrders: 0, totalEarnings: 0 });
   });
 
-  it.fails("BUG: a cancelled order still counts as money spent and earned", async () => {
+  it("leaves cancelled orders out of the money spent and earned", async () => {
     const [customer, vendor] = [await fixture.customer(), await fixture.vendor()];
     const link = { customerAccountId: customer.id, vendorAccountId: vendor.id };
     await fixture.order({ ...link, status: "Completed", totalPrice: "100.00", vendorPay: "70.00" });

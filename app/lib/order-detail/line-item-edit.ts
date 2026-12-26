@@ -36,6 +36,16 @@ export type OrderLineEditPlan =
   /** Post `fields` to the `updateLineItem` intent. */
   | { kind: "save"; fields: Record<string, string> };
 
+export const QUANTITY_ERROR = "Quantity must be a whole number of 1 or more";
+
+/** A quantity as typed, or null when it is not a whole number of 1 or more. */
+export function parseQuantity(raw: string): number | null {
+  const value = raw.trim();
+  const quantity = /^\d+$/.test(value) ? Number(value) : 0;
+  // The column is a 32-bit integer.
+  return quantity >= 1 && quantity <= 2_147_483_647 ? quantity : null;
+}
+
 export function planOrderLineItemEdit(
   lines: readonly EditableOrderLine[],
   lineItemId: number,
@@ -49,9 +59,13 @@ export function planOrderLineItemEdit(
     return { kind: "reject", message: "Name is required" };
   }
 
-  // An unusable quantity keeps the stored one rather than failing the save.
-  const quantity =
-    field === "quantity" ? parseInt(value, 10) || existing.quantity : existing.quantity;
+  // A blank or zero quantity keeps the stored one rather than failing the save.
+  let quantity = existing.quantity;
+  if (field === "quantity" && parseInt(value, 10)) {
+    const parsed = parseQuantity(value);
+    if (parsed === null) return { kind: "reject", message: QUANTITY_ERROR };
+    quantity = parsed;
+  }
 
   let unitPrice = existing.unitPrice || "0";
   if (field === "unitPrice") {

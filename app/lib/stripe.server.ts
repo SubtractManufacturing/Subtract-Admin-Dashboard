@@ -41,7 +41,11 @@ export async function createQuotePaymentLink(
 
   const defaults = await getStripeDefaults();
 
-  const amountCents = Math.round(parseFloat(params.totalDollars) * 100);
+  // Number, not parseFloat: "1,200.00" must be refused, not charged as $1.
+  const total = params.totalDollars?.trim();
+  const amountCents = total ? Math.round(Number(total) * 100) : NaN;
+  if (!Number.isFinite(amountCents))
+    throw new Error("The quote has no valid total, so a payment link cannot be created. Check its prices and try again.");
   if (amountCents <= 0)
     throw new Error("Quote total must be greater than $0.");
 

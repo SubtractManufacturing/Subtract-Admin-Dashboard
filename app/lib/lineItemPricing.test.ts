@@ -7,6 +7,7 @@ import {
   orderPositiveSubtotalExcluding,
   parseLineTotalInput,
   parseUnitPriceInput,
+  priceLine,
   quotePositiveSubtotalExcluding,
 } from "./lineItemPricing";
 
@@ -114,21 +115,49 @@ describe("the subtotal a discount is based on", () => {
   });
 });
 
-describe("known defects", () => {
+describe("amounts the way people write them", () => {
   // Service-line price cells are text inputs, so people paste amounts the way they are written.
-  it.fails.each([
+  it.each([
     ["1,200.50", 1200.5],
     ["12,000", 12000],
-  ])("BUG: a price with a thousands separator, %s, is saved as a few dollars", (raw, price) => {
-    const unit = parseUnitPriceInput(raw, service);
-    const total = parseLineTotalInput(raw, service);
-    // Reading it right or refusing it are both fine.
-    if (unit.ok) expect(unit.unitPrice).toBe(price);
-    if (total.ok) expect(total.totalPrice).toBe(price);
+    ["$1,234.50", 1234.5],
+    ["-$1,234,567.89", -1234567.89],
+    ["$ 40", 40],
+    ["12.", 12],
+  ])("reads %j in full", (raw, price) => {
+    expect(parseUnitPriceInput(raw, service)).toEqual({ ok: true, unitPrice: price });
+    expect(parseLineTotalInput(raw, service)).toEqual({ ok: true, totalPrice: price });
   });
 
-  it.fails.each(["10% off", ".5%"])("BUG: a discount typed as %j is added to the quote as a charge", (raw) => {
-    const parsed = parseUnitPriceInput(raw, service);
-    if (parsed.ok) expect(parsed.unitPrice).toBeLessThan(0);
+  it.each([["10% off", -100], [".5%", -5], ["5% Discount", -50]])("takes a discount typed as %j off the quote", (raw, off) => {
+    expect(parseUnitPriceInput(raw, service)).toEqual({ ok: true, unitPrice: off });
+    expect(parseLineTotalInput(raw, service)).toEqual({ ok: true, totalPrice: off });
+  });
+
+  it.each(["1,20", "1.200,50", "12,00,000", "12 000", "1.2.3", "10-20", "1e5", "12.50 each", "$", "10 off", "10% of 500", "+10%", "150%", "100000000"])(
+    "refuses %j instead of guessing",
+    (raw) => {
+      expect(parseUnitPriceInput(raw, service)).toEqual({ ok: false, error: expect.stringMatching(/\w/) });
+      expect(parseLineTotalInput(raw, service)).toEqual({ ok: false, error: expect.stringMatching(/\w/) });
+    },
+  );
+});
+
+describe("both prices of a line", () => {
+  it.each([
+    [{ totalPrice: "100" }, 3, "33.33", "100.00"],
+    [{ totalPrice: "$1,234.50" }, 1000, "1.23", "1234.50"],
+    [{ unitPrice: "0.005" }, 1000, "0.01", "5.00"],
+    [{ unitPrice: "1.005" }, 1, "1.01", "1.01"],
+    [{ unitPrice: "19.99" }, 3, "19.99", "59.97"],
+    [{ unitPrice: "10%" }, 3, "-33.33", "-100.00"],
+    [{ totalPrice: "-0" }, 1, "0.00", "0.00"],
+  ])("%j for %i pieces is %s each, %s in all", (typed, quantity, unitPrice, totalPrice) => {
+    expect(priceLine(typed, { ...service, quantity })).toEqual({ ok: true, unitPrice, totalPrice });
+  });
+
+  it("refuses a line total that cannot be stored, and no quantity", () => {
+    expect(priceLine({ unitPrice: "99999999" }, { ...service, quantity: 1000 })).toEqual({ ok: false, error: expect.stringMatching(/too large/) });
+    expect(priceLine({ unitPrice: "5" }, { ...service, quantity: 0 })).toEqual({ ok: false, error: "Invalid quantity" });
   });
 });

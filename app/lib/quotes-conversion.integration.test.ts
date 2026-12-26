@@ -27,6 +27,7 @@ import {
   quoteAttachments,
   quotes,
 } from "./db/schema";
+import { updateLineItem } from "./lineItems";
 import { checkAndUpdateExpiredQuotes, convertQuoteToOrder, updateQuoteLineItem } from "./quotes";
 
 let world: QuoteWorld;
@@ -395,9 +396,9 @@ describe("converting twice", () => {
   });
 });
 
-describe("known defects", () => {
-  // orders.order_number has no unique constraint, and the number is read before the transaction.
-  it.fails("BUG: two quotes accepted at the same moment get the same order number", async () => {
+describe("several people at once", () => {
+  // orders.order_number has no unique constraint to catch a number used twice.
+  it("gives two quotes accepted at the same moment different order numbers", async () => {
     // A year no other test numbers in.
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2001-06-15T15:00:00Z") });
     const second = await createQuoteWorld();
@@ -409,7 +410,7 @@ describe("known defects", () => {
         quoteIds.push(quote.id);
       }
       let conversions!: Promise<Awaited<ReturnType<typeof convertQuoteToOrder>>[]>;
-      // Hold both conversions after they picked a number, then let them commit.
+      // Hold both conversions, then let them go on together.
       await db.transaction(async (tx) => {
         const pid = await backendPid(tx);
         await tx.select().from(quotes).where(inArray(quotes.id, quoteIds)).for("update");
@@ -426,8 +427,7 @@ describe("known defects", () => {
     }
   });
 
-  // Each conversion holds a key-share lock on the customer account and then asks for the full lock.
-  it.fails("BUG: accepting two quotes of one customer at the same moment deadlocks and loses one", async () => {
+  it("accepts two quotes of one customer at the same moment", async () => {
     const [first, second] = [await sentQuote(), await sentQuote()];
     let conversions!: Promise<Awaited<ReturnType<typeof convertQuoteToOrder>>[]>;
     await db.transaction(async (tx) => {
@@ -439,7 +439,7 @@ describe("known defects", () => {
     expect((await conversions).map((result) => result.success)).toEqual([true, true]);
   });
 
-  it.fails("BUG: an order loses money when the quoted line total does not divide by the quantity", async () => {
+  it("charges exactly the quoted total when it does not divide by the quantity", async () => {
     const quote = await world.quote({ status: "Draft", total: "0.00" });
     const line = await world.line(quote.id, { quantity: 1000, unitPrice: "0.00", totalPrice: "0.00" });
     // What the page posts when someone types a line total of $1,234.50.
@@ -450,9 +450,16 @@ describe("known defects", () => {
     const { orderId } = await convertQuoteToOrder(quote.id);
 
     expect((await orderRow(orderId!)).totalPrice).toBe("1234.50");
+
+    // Editing the order keeps the agreed amount until the price or quantity changes.
+    const [ordered] = await orderLines(orderId!);
+    await updateLineItem(ordered.id, { notes: "Pack in foam" });
+    expect((await orderRow(orderId!)).totalPrice).toBe("1234.50");
+    await updateLineItem(ordered.id, { quantity: 500 });
+    expect((await orderRow(orderId!)).totalPrice).toBe("615.00");
   });
 
-  it.fails("BUG: an expiry sweep that overlaps an acceptance marks the accepted quote Expired", async () => {
+  it("does not expire a quote that is accepted while the expiry sweep runs", async () => {
     const quote = await sentQuote({ validUntil: inDays(-1) });
     let sweep!: Promise<number>;
 

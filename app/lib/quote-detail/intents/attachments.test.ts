@@ -68,10 +68,10 @@ describe("deleteAttachment", () => {
     const ctx = makeQuoteCtx();
     const res = await run(ctx, "deleteAttachment", { attachmentId: "att-9" });
     expect(locationOf(res)).toBe("/quotes/7");
-    expect(ctx.deps.files.delete).not.toHaveBeenCalled();
+    expect(ctx.deps.attachments.deleteIfUnlinked).not.toHaveBeenCalled();
   });
 
-  it("unlinks, deletes the file and the record", async () => {
+  it("unlinks, then deletes the file unless something else uses it", async () => {
     const ctx = makeQuoteCtx();
     vi.mocked(ctx.deps.attachments.get).mockResolvedValue(stored);
     vi.mocked(ctx.deps.attachments.findOnQuote).mockResolvedValue(stored);
@@ -79,8 +79,7 @@ describe("deleteAttachment", () => {
     const res = await run(ctx, "deleteAttachment", { attachmentId: "att-9" });
 
     expect(ctx.deps.attachments.unlinkFromQuote).toHaveBeenCalledWith(7, "att-9");
-    expect(ctx.deps.files.delete).toHaveBeenCalledWith("quotes/7/x.pdf");
-    expect(ctx.deps.attachments.delete).toHaveBeenCalledWith("att-9", {
+    expect(ctx.deps.attachments.deleteIfUnlinked).toHaveBeenCalledWith("att-9", {
       ...ctx.actor,
       canDeleteProtected: false,
     });
@@ -92,7 +91,7 @@ describe("deleteAttachment", () => {
     vi.mocked(ctx.deps.attachments.get).mockResolvedValue(stored);
     const res = await run(ctx, "deleteAttachment", { attachmentId: "att-9" });
     expect(res.status).toBe(404);
-    expect(ctx.deps.files.delete).not.toHaveBeenCalled();
+    expect(ctx.deps.attachments.deleteIfUnlinked).not.toHaveBeenCalled();
   });
 
   it("protects protected attachments from ordinary users", async () => {
@@ -111,6 +110,6 @@ describe("deleteAttachment", () => {
     const res = await run(ctx, "deleteAttachment", { attachmentId: "att-9" });
     expect(res.status).toBe(302);
     expect(ctx.deps.attachments.findOnQuote).toHaveBeenCalledWith("att-9", 7, true);
-    expect(ctx.deps.attachments.delete).toHaveBeenCalled();
+    expect(ctx.deps.attachments.deleteIfUnlinked).toHaveBeenCalled();
   });
 });

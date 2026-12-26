@@ -10,7 +10,7 @@ import {
 } from "./db/schema";
 import { eq, and, desc } from "drizzle-orm";
 import { createEvent } from "./events";
-import { calculateQuoteTotals } from "./quotes";
+import { lockEditableQuote, recalculateQuoteTotals } from "./quotes";
 
 export type PriceCalculationEventContext = {
   quoteId: number;
@@ -62,64 +62,70 @@ export async function createPriceCalculation(
   calculation: NewQuotePriceCalculation,
   userId: string
 ): Promise<QuotePriceCalculation> {
-  const [newCalculation] = await db
-    .insert(quotePriceCalculations)
-    .values({
-      ...calculation,
-      calculatedBy: userId,
-    })
-    .returning();
-
   // Format final price to 2 decimal places
   const finalPrice = typeof calculation.finalPrice === 'string'
     ? parseFloat(calculation.finalPrice)
     : calculation.finalPrice;
   const formattedFinalPrice = finalPrice.toFixed(2);
 
-  // Log event
-  await createEvent({
-    entityType: "quote",
-    entityId: calculation.quoteId.toString(),
-    eventType: "price_calculated",
-    eventCategory: "financial",
-    title: "Price Calculated",
-    description: `Price calculated: $${formattedFinalPrice}`,
-    metadata: {
-      calculationId: newCalculation.id,
-      quotePartId: calculation.quotePartId,
-      quoteLineItemId: calculation.quoteLineItemId,
-      finalPrice: formattedFinalPrice,
-      leadTimeOption: calculation.leadTimeOption,
-    },
-    userId,
-    userEmail: undefined,
+  // The calculation, the line's price and the quote's total change together.
+  return db.transaction(async (tx) => {
+    await lockEditableQuote(tx, calculation.quoteId);
+    const [newCalculation] = await tx
+      .insert(quotePriceCalculations)
+      .values({
+        ...calculation,
+        calculatedBy: userId,
+      })
+      .returning();
+
+    // Log event
+    await createEvent({
+      entityType: "quote",
+      entityId: calculation.quoteId.toString(),
+      eventType: "price_calculated",
+      eventCategory: "financial",
+      title: "Price Calculated",
+      description: `Price calculated: $${formattedFinalPrice}`,
+      metadata: {
+        calculationId: newCalculation.id,
+        quotePartId: calculation.quotePartId,
+        quoteLineItemId: calculation.quoteLineItemId,
+        finalPrice: formattedFinalPrice,
+        leadTimeOption: calculation.leadTimeOption,
+      },
+      userId,
+      userEmail: undefined,
+    }, tx);
+
+    // If there's an associated line item, update its price
+    if (calculation.quoteLineItemId) {
+      await updateLineItemPrice(
+        tx,
+        calculation.quoteId,
+        calculation.quoteLineItemId,
+        finalPrice,
+        userId
+      );
+    }
+
+    return newCalculation;
   });
-
-  // If there's an associated line item, update its price
-  if (calculation.quoteLineItemId) {
-    await updateLineItemPrice(
-      calculation.quoteLineItemId,
-      typeof calculation.finalPrice === 'string'
-        ? parseFloat(calculation.finalPrice)
-        : calculation.finalPrice,
-      userId
-    );
-  }
-
-  return newCalculation;
 }
 
-// Update line item price based on calculation
-export async function updateLineItemPrice(
+// Update line item price based on calculation. The quote must be locked.
+async function updateLineItemPrice(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  quoteId: number,
   lineItemId: number,
   totalPrice: number,
   userId: string
 ): Promise<void> {
   // Get the current line item to get quantity
-  const [lineItem] = await db
+  const [lineItem] = await tx
     .select()
     .from(quoteLineItems)
-    .where(eq(quoteLineItems.id, lineItemId))
+    .where(and(eq(quoteLineItems.id, lineItemId), eq(quoteLineItems.quoteId, quoteId)))
     .limit(1);
 
   if (!lineItem) {
@@ -131,7 +137,7 @@ export async function updateLineItemPrice(
   const unitPrice = quantity > 0 ? totalPrice / quantity : 0;
 
   // Update the line item prices
-  await db
+  await tx
     .update(quoteLineItems)
     .set({
       unitPrice: unitPrice.toFixed(2),
@@ -141,12 +147,12 @@ export async function updateLineItemPrice(
     .where(eq(quoteLineItems.id, lineItemId));
 
   // Recalculate quote totals after updating line item
-  await calculateQuoteTotals(lineItem.quoteId);
+  await recalculateQuoteTotals(tx, quoteId);
 
   // Log event
   await createEvent({
     entityType: "quote",
-    entityId: lineItem.quoteId.toString(),
+    entityId: quoteId.toString(),
     eventType: "line_item_price_updated",
     eventCategory: "financial",
     title: "Line Item Price Updated",
@@ -159,7 +165,7 @@ export async function updateLineItemPrice(
     },
     userId,
     userEmail: undefined,
-  });
+  }, tx);
 }
 
 // Get all calculation templates
@@ -302,12 +308,15 @@ export async function batchCreatePriceCalculations(
   });
 
   // Update line item prices
-  for (const calc of calculations) {
-    if (calc.quoteLineItemId) {
-      const price = typeof calc.finalPrice === 'string'
-        ? parseFloat(calc.finalPrice)
-        : calc.finalPrice;
-      await updateLineItemPrice(calc.quoteLineItemId, price, userId);
+  for (const { quoteId, quoteLineItemId, finalPrice } of calculations) {
+    if (quoteLineItemId) {
+      const price = typeof finalPrice === 'string'
+        ? parseFloat(finalPrice)
+        : finalPrice;
+      await db.transaction(async (tx) => {
+        await lockEditableQuote(tx, quoteId);
+        await updateLineItemPrice(tx, quoteId, quoteLineItemId, price, userId);
+      });
     }
   }
 

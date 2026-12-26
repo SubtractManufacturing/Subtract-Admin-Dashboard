@@ -6,6 +6,7 @@ import {
   businessDaysFrom,
   businessDaysUntil,
   countBusinessDays,
+  endOfAppCalendarDay,
   formatLeadTimeBusinessDays,
   fromAppCalendarDate,
   getAppCalendarParts,
@@ -84,11 +85,17 @@ describe("calendar days in New York", () => {
     expect(() => day(text)).toThrow(/invalid date/);
   });
 
-  it.fails.each([
-    ["2026-02-30", "2026-03-02"],
-    ["2026-13-01", "2027-01-01"],
-  ])("BUG: the impossible date %s is accepted (as %s)", (text) => {
+  it.each(["2026-02-30", "2026-13-01", "2026-00-10", "2027-02-29"])("refuses the impossible date %s", (text) => {
     expect(() => day(text)).toThrow(/invalid date/);
+  });
+
+  it.each([
+    ["2026-06-15", "2026-06-16T03:59:59.999Z"],
+    ["2026-03-08", "2026-03-09T03:59:59.999Z"],
+    ["2026-11-01", "2026-11-02T04:59:59.999Z"],
+    ["2026-12-31", "2027-01-01T04:59:59.999Z"],
+  ])("%s ends just before the next midnight ET", (text, instant) => {
+    expect(endOfAppCalendarDay(day(text)).toISOString()).toBe(instant);
   });
 
   it("fails loudly on values that are not dates", () => {
@@ -108,12 +115,21 @@ describe("working days", () => {
     expect(isBusinessDay(day(text))).toBe(false);
   });
 
-  it.fails.each([
+  it.each([
     ["St. Patrick's Day", "2026-03-17"],
     ["Tax Day", "2026-04-15"],
     ["Administrative Professionals Day", "2026-04-22"],
-  ])("BUG: %s counts as a holiday and pushes delivery dates back", (_name, text) => {
+    ["Halloween", "2025-10-31"],
+  ])("%s is an ordinary working day", (_name, text) => {
     expect(isBusinessDay(day(text))).toBe(true);
+  });
+
+  it.each([
+    ["the day after Thanksgiving", "2026-11-27"],
+    ["Christmas Eve", "2026-12-24"],
+    ["New Year's Eve", "2026-12-31"],
+  ])("%s is a day off", (_name, text) => {
+    expect(isBusinessDay(day(text))).toBe(false);
   });
 
   it.each([
@@ -169,7 +185,7 @@ describe("working days", () => {
     );
   });
 
-  it.fails("BUG: signedBusinessDaysBetween is one day off for past dates (no callers today)", () => {
+  it("signedBusinessDaysBetween counts backwards for past dates", () => {
     expect(signedBusinessDaysBetween(day("2026-06-10"), day("2026-06-11"))).toBe(1);
     expect(signedBusinessDaysBetween(day("2026-06-11"), day("2026-06-10"))).toBe(-1);
   });
