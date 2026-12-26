@@ -28,6 +28,13 @@ export async function handleCadConversion(jobs: Job<CadConversionPayload>[]) {
           ? await convertPartToMesh(entityId, fileUrl)
           : await convertQuotePartToMesh(entityId, fileUrl);
 
+      if (result.superseded) {
+        console.log(
+          `[Worker:CadConversion] ${entityType} ${entityId} got new CAD meanwhile; result dropped`,
+        );
+        continue;
+      }
+
       if (!result.success) {
         throw new Error(result.error || "Conversion returned unsuccessful");
       }

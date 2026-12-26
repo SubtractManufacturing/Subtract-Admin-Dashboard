@@ -1,10 +1,10 @@
 import { BOUNCING_DOMAIN } from "../../app/test/mocks/handlers";
 import { letEmailLimitsPass, seedCustomer, seedQuote } from "../support/data";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 import { card, sendQuote } from "../support/ui";
 
 // The trace recorder adds a script to the sandboxed email preview, which refuses it.
-test.use({ allowedErrors: [new RegExp(`${HYDRATION_BUG.source}|Blocked script execution in 'about:srcdoc'`)] });
+test.use({ allowedErrors: [/Blocked script execution in 'about:srcdoc'/] });
 
 test("a quote Postmark refuses to deliver is not marked sent, and staff can see why", async ({
   page,

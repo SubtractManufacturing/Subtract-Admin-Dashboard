@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { seedCustomer } from "../support/data";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 import { callRfqWebhook, putRfqPackage } from "../support/intake";
 import { card, searchList } from "../support/ui";
 
-test.use({ allowedErrors: [HYDRATION_BUG] });
 
 test("a request from the website becomes one quote and is acknowledged", async ({ page, sql, outbox, unique }) => {
   const company = unique("Webform Works");

@@ -20,7 +20,7 @@ const PREVIEW_SUBJECT_PREFIX = "[Not sent to customer] ";
 export async function sendApprovalPreviewToApproverInbox(
   row: SentEmail,
   approverEmail: string,
-): Promise<string> {
+): Promise<string | null> {
   if (!(await isOutboundEmailEnabled())) {
     const err = new Error("Outbound email is disabled by feature flag");
     (err as { permanent?: boolean }).permanent = true;

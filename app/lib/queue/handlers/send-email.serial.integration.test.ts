@@ -1,4 +1,4 @@
-import "~/test/unlocked-stage";
+import "~/test/route-stage";
 /**
  * The send-email job against a real queue, real rows and a mocked Postmark:
  * what the customer receives, how often, and what staff see afterwards.
@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/lib/db";
 import { eventLogs, quotes, sentEmailAttachments } from "~/lib/db/schema";
 import { enqueueOutboundUserEmail } from "~/lib/email/enqueue-outbound-email.server";
+import * as gate from "~/lib/organizations/gate.server";
 import { uploadFile } from "~/lib/s3.server";
 import { emailEntities, emailsFor, ownEmailConfig, reloadEmail, seedSender } from "~/test/email-fixtures";
 import { mockServices } from "~/test/mocks/server";
@@ -60,6 +61,7 @@ function postmarkAnswers(...statuses: number[]) {
 }
 
 beforeEach(async () => {
+  vi.restoreAllMocks();
   await queue.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -157,7 +159,8 @@ describe("exactly one email", () => {
   it("lets only one of two workers that pick up the message at once send it", async () => {
     const email = await seed.email();
     const job = { data: { sentEmailId: email.id } } as Parameters<typeof handleSendEmail>[0][number];
-    await Promise.all([handleSendEmail([job]), handleSendEmail([job])]);
+    // The loser may also step back with an error, which only means "look again later".
+    await Promise.allSettled([handleSendEmail([job]), handleSendEmail([job])]);
     expect(sent()).toHaveLength(1);
   });
 
@@ -180,7 +183,7 @@ describe("exactly one email", () => {
     expect((await reloadEmail(email.id)).status).toBe("sent");
   });
 
-  it.fails("BUG: a message Postmark already accepted is sent again on every retry when its context is unknown", async () => {
+  it("sends a message once when its context is unknown", async () => {
     const email = await seed.email({ contextKey: "context_from_an_older_release" });
     await sendEmailJob({ sentEmailId: email.id });
     await runUntilIdle();
@@ -207,7 +210,7 @@ describe("when Postmark fails", () => {
     expect(await reloadEmail(email.id)).toMatchObject({ status: "sent", providerMessageId: "pm-3" });
   });
 
-  it.fails("BUG: a delivered message keeps showing the error of an earlier attempt", async () => {
+  it("clears the error of an earlier attempt once the message is delivered", async () => {
     postmarkAnswers(503, 200);
     const email = await seed.email();
     await sendEmailJob({ sentEmailId: email.id });
@@ -236,7 +239,7 @@ describe("when Postmark fails", () => {
     expect((await queue.jobs(QUEUES.SEND_EMAIL)).map((job) => job.state)).toEqual(["failed"]);
   });
 
-  it.fails("BUG: a message that ran out of retries still says it is queued, so nobody learns it was never sent", async () => {
+  it("marks a message that ran out of retries as failed", async () => {
     postmarkAnswers(500);
     const email = await seed.email();
     await sendEmailJob({ sentEmailId: email.id });
@@ -244,11 +247,84 @@ describe("when Postmark fails", () => {
     expect((await reloadEmail(email.id)).status).toBe("failed");
   });
 
-  it.fails("BUG: a message whose worker died mid-send stays \"sending\" for ever", async () => {
+  it("does not leave a message whose worker died mid-send \"sending\" for ever", async () => {
     const email = await seed.email({ status: "sending" });
     await sendEmailJob({ sentEmailId: email.id }); // pg-boss redelivers the expired job
     await runUntilIdle();
     expect((await reloadEmail(email.id)).status).not.toBe("sending");
+  });
+
+  it("reports a message a dead worker left behind to staff, without sending it again", async () => {
+    const email = await seed.email({ status: "sending", updatedAt: new Date(Date.now() - 16 * 60_000) });
+    await sendEmailJob({ sentEmailId: email.id });
+    expect((await runDue())?.error).toBeNull();
+    expect(await reloadEmail(email.id)).toMatchObject({
+      status: "failed",
+      errorMessage: expect.stringMatching(/could not confirm whether this email was delivered/),
+    });
+    expect(sent()).toHaveLength(0);
+  });
+
+  it("leaves a message alone while another worker may still be sending it", async () => {
+    const email = await seed.email({ status: "sending" });
+    await sendEmailJob({ sentEmailId: email.id });
+    expect((await runDue())?.error?.message).toMatch(/earlier attempt/);
+    expect((await reloadEmail(email.id)).status).toBe("sending");
+  });
+
+  it.each([
+    ["the connection drops", () => HttpResponse.error()],
+    ["a gateway in front of Postmark gives up", () => new HttpResponse(null, { status: 504 })],
+  ])("does not send again when %s, because Postmark may have the message", async (_case, answer) => {
+    let attempts = 0;
+    services.use(
+      http.post(POSTMARK_URL, () => {
+        attempts += 1;
+        return answer();
+      }),
+    );
+    const email = await seed.email();
+    await sendEmailJob({ sentEmailId: email.id });
+    await runUntilIdle();
+    expect(attempts).toBe(1);
+    expect(await reloadEmail(email.id)).toMatchObject({
+      status: "failed",
+      errorMessage: expect.stringMatching(/could not confirm whether this email was delivered/),
+    });
+  });
+
+  it("counts an accepted message as sent even when Postmark's answer is unreadable", async () => {
+    services.use(http.post(POSTMARK_URL, () => new HttpResponse("<html>")));
+    const email = await seed.email();
+    await sendEmailJob({ sentEmailId: email.id });
+    expect(await runUntilIdle()).toBe(1);
+    expect(await reloadEmail(email.id)).toMatchObject({ status: "sent", providerMessageId: null, errorMessage: null });
+  });
+
+  it("does not send again when the accepted message could not be recorded", async () => {
+    const email = await seed.email();
+    await sendEmailJob({ sentEmailId: email.id });
+    const update = db.update.bind(db);
+    vi.spyOn(db, "update")
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(() => {
+        throw new Error("connection lost");
+      });
+    expect((await runDue())?.error?.message).toBe("connection lost");
+    await runUntilIdle();
+    expect(sent()).toHaveLength(1);
+    expect(await reloadEmail(email.id)).toMatchObject({ status: "failed", errorMessage: expect.stringMatching(/could not confirm/) });
+  });
+
+  it("tells staff when a message ran out of retries during maintenance", async () => {
+    vi.spyOn(gate, "trafficOpen").mockResolvedValue(false);
+    const email = await seed.email();
+    await sendEmailJob({ sentEmailId: email.id });
+    await runDue();
+    expect((await reloadEmail(email.id)).status).toBe("queued");
+    await runUntilIdle();
+    expect(sent()).toHaveLength(0);
+    expect(await reloadEmail(email.id)).toMatchObject({ status: "failed", errorMessage: expect.stringMatching(/Maintenance/) });
   });
 });
 

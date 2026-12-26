@@ -130,7 +130,7 @@ describe("approving", () => {
     expect((await reloadEmail(email.id)).status).toBe("pending_approval");
   });
 
-  it.fails("BUG: when the queue refuses the message the approver is told it is on its way, and it is never sent", async () => {
+  it("tells the approver when the queue refuses the message, and keeps it waiting for approval", async () => {
     const email = await pending();
     vi.spyOn(PgBoss.prototype, "send").mockRejectedValue(new Error("queue down"));
     const response = await review(admin, email.id, "approve");
@@ -138,6 +138,10 @@ describe("approving", () => {
     // Any honest outcome will do: an error, or a message that can still be approved or seen as failed.
     const { status } = await reloadEmail(email.id);
     expect(response.status >= 500 || status !== "queued").toBe(true);
+    expect(await reloadEmail(email.id)).toMatchObject({ status: "pending_approval", approvedByUserId: null });
+    vi.restoreAllMocks();
+    expect((await review(admin, email.id, "approve")).status).toBe(200);
+    expect(await jobs()).toHaveLength(1);
   });
 
   it.each([

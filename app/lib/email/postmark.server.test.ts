@@ -2,7 +2,7 @@ import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { mockServices } from "~/test/mocks/server";
-import type { PostmarkTransactionalPayload } from "./postmark.server";
+import type { PostmarkSendError, PostmarkTransactionalPayload } from "./postmark.server";
 
 const services = mockServices();
 const POSTMARK_URL = "https://api.postmarkapp.com/email";
@@ -136,7 +136,7 @@ describe("which failures are worth retrying", () => {
       () => {
         throw new Error("expected the send to fail");
       },
-      (error: Error & { permanent?: boolean }) => error,
+      (error: PostmarkSendError) => error,
     );
   };
 
@@ -152,6 +152,7 @@ describe("which failures are worth retrying", () => {
     services.use(http.post(POSTMARK_URL, () => HttpResponse.json({ Message: "nope" }, { status })));
     const error = await failure();
     expect(error.permanent === true).toBe(permanent);
+    expect(error.deliveryUnknown).toBeUndefined();
     expect(error.message).toContain(String(status));
   });
 
@@ -162,11 +163,21 @@ describe("which failures are worth retrying", () => {
     expect((await failure()).message).toContain("Recipient is inactive");
   });
 
-  it("treats a dropped connection as temporary", async () => {
+  it("reports a dropped connection as unknown: Postmark may have the message", async () => {
     services.use(http.post(POSTMARK_URL, () => HttpResponse.error()));
     const error = await failure();
     expect(error.permanent).toBeUndefined();
+    expect(error.deliveryUnknown).toBe(true);
     expect(error.message).not.toMatch(/timed out/);
+  });
+
+  it.each(["ECONNREFUSED", "ENOTFOUND", "UND_ERR_CONNECT_TIMEOUT"])("lets %s be retried: nothing was sent", async (code) => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(
+      Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code }) }),
+    );
+    const error = await failure();
+    expect(error).toMatchObject({ message: "fetch failed" });
+    expect(error.deliveryUnknown ?? error.permanent).toBeUndefined();
   });
 
   it("explains a request that hangs instead of waiting for ever", async () => {
@@ -179,6 +190,7 @@ describe("which failures are worth retrying", () => {
     expect(timeout).toHaveBeenCalledWith(60_000);
     expect(error.message).toMatch(/timed out after 60s/);
     expect(error.permanent).toBeUndefined();
+    expect(error.deliveryUnknown).toBe(true);
     timeout.mockRestore();
   });
 });

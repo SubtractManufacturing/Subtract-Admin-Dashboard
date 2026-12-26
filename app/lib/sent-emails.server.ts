@@ -5,7 +5,7 @@ import type { SentEmail } from "./db/schema";
 import type { EmailContextKey } from "./email/email-context-registry";
 
 /** Blocks a new send while one of these exists for (order, context). */
-const ORDER_CONTEXT_BLOCKING_STATUSES = [
+export const ORDER_CONTEXT_BLOCKING_STATUSES = [
   "queued",
   "sending",
   "pending_approval",

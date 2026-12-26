@@ -6,7 +6,7 @@ import { isOutboundEmailEnabled } from "../featureFlags";
 import { getEmailSettings } from "./templates.server";
 import { sendViaPostmark } from "./postmark.server";
 
-export async function sendOutboundEmail(sentEmailId: number): Promise<string> {
+export async function sendOutboundEmail(sentEmailId: number): Promise<string | null> {
   const [row] = await db
     .select()
     .from(sentEmails)

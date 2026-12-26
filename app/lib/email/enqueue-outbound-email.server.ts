@@ -1,4 +1,4 @@
-import { and, count, eq, gte, inArray } from "drizzle-orm";
+import { and, count, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import { db } from "~/lib/db";
 import {
   attachments,
@@ -6,15 +6,23 @@ import {
   sentEmailAttachments,
   type SentEmailEntityType,
 } from "~/lib/db/schema";
+import { isUniqueViolation } from "~/lib/db/unique-violation";
 import { getEmailSettings } from "~/lib/email/templates.server";
-import { getEmailSendHandler } from "~/lib/email/email-send-context-registry.server";
+import {
+  getEmailSendHandler,
+  type EmailSendContextHandler,
+} from "~/lib/email/email-send-context-registry.server";
 import {
   EMAIL_CONTEXT,
   type EmailContextKey,
 } from "~/lib/email/email-context-registry";
 import { sendEmailJob } from "~/lib/queue/producer.server";
 import type { EmailEnqueueAuth } from "~/lib/email/handlers/quote-send-email.server";
-import { buildEmailContent } from "~/lib/email/build-email-content.server";
+import {
+  buildEmailContent,
+  type BuildEmailContentResult,
+} from "~/lib/email/build-email-content.server";
+import { ORDER_CONTEXT_BLOCKING_STATUSES } from "~/lib/sent-emails.server";
 import { SYSTEM_ACTOR_EMAIL, SYSTEM_ACTOR_ID } from "~/lib/system-actor";
 
 const MAX_EMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -55,6 +63,209 @@ export type EnqueueOutboundEmailInput = {
 export type EnqueueOutboundEmailResult =
   | { ok: true; delivery: "queued" | "awaiting_approval" }
   | { ok: false; status: number; error: string };
+
+const IN_FLIGHT_OR_SENT_STATUSES = [
+  "queued",
+  "sending",
+  "sent",
+  "pending_approval",
+] as const;
+
+const BUSY_MESSAGE = "A send is already in progress. Please wait 60 seconds.";
+
+/** Rolls the message back and carries the answer for the person who pressed Send. */
+class EnqueueRefusedError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type EnqueueTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * The checks before this transaction can be passed by two requests at once. Taking
+ * the lock after the insert means the later one always sees the earlier one's
+ * committed row here, and rolls its own back.
+ */
+async function assertFirstForEntity(
+  tx: EnqueueTransaction,
+  input: {
+    sentEmailId: number;
+    source: "user" | "system";
+    contextKey: EmailContextKey;
+    entityType: SentEmailEntityType;
+    entityId: string;
+  },
+) {
+  const { sentEmailId, source, contextKey, entityType, entityId } = input;
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`sent-email:${contextKey}:${entityType}:${entityId}`}))`,
+  );
+
+  // An order is confirmed once and an automatic message goes out once; anything else
+  // may be sent again after the throttle window.
+  const isOrder = entityType === "order";
+  const isOnce = isOrder || source === "system";
+  const [other] = await tx
+    .select({ id: sentEmails.id })
+    .from(sentEmails)
+    .where(
+      and(
+        ne(sentEmails.id, sentEmailId),
+        eq(sentEmails.entityType, entityType),
+        eq(sentEmails.entityId, entityId),
+        eq(sentEmails.contextKey, contextKey),
+        inArray(sentEmails.status, [
+          ...(isOrder
+            ? ORDER_CONTEXT_BLOCKING_STATUSES
+            : IN_FLIGHT_OR_SENT_STATUSES),
+        ]),
+        isOnce
+          ? undefined
+          : gte(
+              sentEmails.createdAt,
+              new Date(Date.now() - ENTITY_THROTTLE_WINDOW_MS),
+            ),
+      ),
+    )
+    .limit(1);
+  if (!other) return;
+  throw isOnce
+    ? new EnqueueRefusedError(
+        409,
+        "This email has already been sent or is in progress.",
+      )
+    : new EnqueueRefusedError(429, BUSY_MESSAGE);
+}
+
+/** Stores the message and, unless it needs approval, its send job: both or neither. */
+async function storeAndQueue(input: {
+  source: "user" | "system";
+  auth: EmailEnqueueAuth;
+  handler: EmailSendContextHandler;
+  contextKey: EmailContextKey;
+  entityType: SentEmailEntityType;
+  entityId: string;
+  idempotencyKey: string;
+  cc: string;
+  attachmentIds: string[];
+  settings: Awaited<ReturnType<typeof getEmailSettings>>;
+  content: Extract<BuildEmailContentResult, { ok: true }>;
+}): Promise<EnqueueOutboundEmailResult> {
+  const {
+    source,
+    auth,
+    handler,
+    contextKey,
+    entityType,
+    entityId,
+    idempotencyKey,
+    cc,
+    attachmentIds,
+    settings,
+    content,
+  } = input;
+
+  const quoteIdForRow =
+    entityType === "quote" ? Number.parseInt(entityId, 10) : null;
+  if (entityType === "quote" && !Number.isFinite(quoteIdForRow)) {
+    return fail(400, "Invalid quote id");
+  }
+
+  let sentEmailId: number;
+  try {
+    sentEmailId = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(sentEmails)
+        .values({
+          quoteId: quoteIdForRow,
+          contextKey,
+          entityType,
+          entityId,
+          idempotencyKey,
+          fromEmail: content.fromEmail,
+          fromDisplayName: content.fromDisplayName,
+          subject: content.subjectResolved,
+          toAddresses: [content.toAddress],
+          ccAddresses: cc ? [cc] : undefined,
+          replyTo: content.replyToEmail,
+          recipientOverride: settings.recipientOverride || null,
+          htmlBody: content.htmlBody,
+          textBody: content.textBody,
+          source,
+          sentByUserId: auth.user.id,
+          sentByUserEmail: auth.user.email ?? undefined,
+          status: settings.approvalRequired ? "pending_approval" : "queued",
+        })
+        .returning({ id: sentEmails.id });
+      if (!row) {
+        throw new Error("insert returned no row");
+      }
+      await assertFirstForEntity(tx, {
+        sentEmailId: row.id,
+        source,
+        contextKey,
+        entityType,
+        entityId,
+      });
+      if (attachmentIds.length > 0) {
+        await tx.insert(sentEmailAttachments).values(
+          attachmentIds.map((aid) => ({
+            sentEmailId: row.id,
+            attachmentId: aid,
+          })),
+        );
+      }
+      if (!settings.approvalRequired) {
+        await queueSendJob(row.id, settings.outboundDelayMinutes, tx);
+      }
+      return row.id;
+    });
+  } catch (err: unknown) {
+    if (err instanceof EnqueueRefusedError) return fail(err.status, err.message);
+    if (isUniqueViolation(err)) return fail(409, "Duplicate send request");
+    throw err;
+  }
+
+  if (settings.approvalRequired && handler.afterPendingApprovalQueued) {
+    const [fullRow] = await db
+      .select()
+      .from(sentEmails)
+      .where(eq(sentEmails.id, sentEmailId))
+      .limit(1);
+    if (fullRow) {
+      await handler.afterPendingApprovalQueued(fullRow, auth);
+    }
+  }
+
+  return {
+    ok: true,
+    delivery: settings.approvalRequired ? "awaiting_approval" : "queued",
+  };
+}
+
+async function queueSendJob(
+  sentEmailId: number,
+  delayMinutes: number,
+  tx: EnqueueTransaction,
+) {
+  let jobId: string | null;
+  try {
+    jobId = await sendEmailJob({ sentEmailId }, delayMinutes, tx);
+  } catch (error) {
+    console.error("[enqueueOutboundEmail] sendEmailJob failed", error);
+    jobId = null;
+  }
+  if (jobId === null) {
+    throw new EnqueueRefusedError(
+      503,
+      "The email could not be queued, so nothing was sent. Please try again in a few minutes.",
+    );
+  }
+}
 
 export async function enqueueOutboundUserEmail(
   input: EnqueueOutboundEmailInput,
@@ -155,18 +366,13 @@ export async function enqueueOutboundUserEmail(
         // Scoped per context so an auto/manual "quote received" ack doesn't
         // block a priced quote_send on the same quote.
         eq(sentEmails.contextKey, contextKey),
-        inArray(sentEmails.status, [
-          "queued",
-          "sending",
-          "sent",
-          "pending_approval",
-        ]),
+        inArray(sentEmails.status, [...IN_FLIGHT_OR_SENT_STATUSES]),
         gte(sentEmails.createdAt, throttleSince),
       ),
     )
     .limit(1);
   if (entityBusy) {
-    return fail(429, "A send is already in progress. Please wait 60 seconds.");
+    return fail(429, BUSY_MESSAGE);
   }
 
   const userThrottleSince = new Date(Date.now() - GLOBAL_USER_THROTTLE_MS);
@@ -209,102 +415,19 @@ export async function enqueueOutboundUserEmail(
     return fail(contentResult.status, contentResult.error);
   }
 
-  const {
-    subjectResolved,
-    htmlBody,
-    textBody,
-    fromEmail,
-    fromDisplayName,
-    replyToEmail,
-    toAddress: recipientEmail,
-  } = contentResult;
-
-  const quoteIdForRow =
-    entityType === "quote" ? Number.parseInt(entityId, 10) : null;
-  if (entityType === "quote" && !Number.isFinite(quoteIdForRow)) {
-    return fail(400, "Invalid quote id");
-  }
-
-  const initialStatus = settings.approvalRequired
-    ? "pending_approval"
-    : "queued";
-
-  let sentEmailId: number;
-  try {
-    sentEmailId = await db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(sentEmails)
-        .values({
-          quoteId:
-            entityType === "quote" && quoteIdForRow != null
-              ? quoteIdForRow
-              : null,
-          contextKey,
-          entityType,
-          entityId,
-          idempotencyKey,
-          fromEmail,
-          fromDisplayName,
-          subject: subjectResolved,
-          toAddresses: [recipientEmail],
-          ccAddresses: cc ? [cc] : undefined,
-          replyTo: replyToEmail,
-          recipientOverride: settings.recipientOverride || null,
-          htmlBody,
-          textBody,
-          source: "user",
-          sentByUserId: user.id,
-          sentByUserEmail: user.email ?? undefined,
-          status: initialStatus,
-        })
-        .returning({ id: sentEmails.id });
-      if (!row) {
-        throw new Error("insert returned no row");
-      }
-      if (attachmentIds.length > 0) {
-        await tx.insert(sentEmailAttachments).values(
-          attachmentIds.map((aid) => ({
-            sentEmailId: row.id,
-            attachmentId: aid,
-          })),
-        );
-      }
-      return row.id;
-    });
-  } catch (err: unknown) {
-    const dbError = err as { code?: string };
-    if (dbError.code === "23505") {
-      return fail(409, "Duplicate send request");
-    }
-    throw err;
-  }
-
-  if (settings.approvalRequired && handler.afterPendingApprovalQueued) {
-    const [fullRow] = await db
-      .select()
-      .from(sentEmails)
-      .where(eq(sentEmails.id, sentEmailId))
-      .limit(1);
-    if (fullRow) {
-      await handler.afterPendingApprovalQueued(fullRow, auth);
-    }
-  }
-
-  if (!settings.approvalRequired) {
-    try {
-      await sendEmailJob(
-        { sentEmailId },
-        settings.outboundDelayMinutes,
-      );
-    } catch (e) {
-      console.error("[enqueueOutboundUserEmail] sendEmailJob failed", e);
-    }
-  }
-
-  return {
-    ok: true,
-    delivery: settings.approvalRequired ? "awaiting_approval" : "queued",
-  };
+  return storeAndQueue({
+    source: "user",
+    auth,
+    handler,
+    contextKey,
+    entityType,
+    entityId,
+    idempotencyKey,
+    cc,
+    attachmentIds,
+    settings,
+    content: contentResult,
+  });
 }
 
 export type EnqueueOutboundSystemEmailInput = Omit<
@@ -403,97 +526,17 @@ export async function enqueueOutboundSystemEmail(
     return fail(contentResult.status, contentResult.error);
   }
 
-  const {
-    subjectResolved,
-    htmlBody,
-    textBody,
-    fromEmail,
-    fromDisplayName,
-    replyToEmail,
-    toAddress: recipientEmail,
-  } = contentResult;
-
-  const quoteIdForRow =
-    entityType === "quote" ? Number.parseInt(entityId, 10) : null;
-  if (entityType === "quote" && !Number.isFinite(quoteIdForRow)) {
-    return fail(400, "Invalid quote id");
-  }
-
-  const initialStatus = settings.approvalRequired
-    ? "pending_approval"
-    : "queued";
-
-  let sentEmailId: number;
-  try {
-    sentEmailId = await db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(sentEmails)
-        .values({
-          quoteId:
-            entityType === "quote" && quoteIdForRow != null
-              ? quoteIdForRow
-              : null,
-          contextKey,
-          entityType,
-          entityId,
-          idempotencyKey,
-          fromEmail,
-          fromDisplayName,
-          subject: subjectResolved,
-          toAddresses: [recipientEmail],
-          ccAddresses: cc ? [cc] : undefined,
-          replyTo: replyToEmail,
-          recipientOverride: settings.recipientOverride || null,
-          htmlBody,
-          textBody,
-          source: "system",
-          sentByUserId: SYSTEM_ACTOR_ID,
-          sentByUserEmail: SYSTEM_ACTOR_EMAIL,
-          status: initialStatus,
-        })
-        .returning({ id: sentEmails.id });
-      if (!row) {
-        throw new Error("insert returned no row");
-      }
-      if (attachmentIds.length > 0) {
-        await tx.insert(sentEmailAttachments).values(
-          attachmentIds.map((aid) => ({
-            sentEmailId: row.id,
-            attachmentId: aid,
-          })),
-        );
-      }
-      return row.id;
-    });
-  } catch (err: unknown) {
-    const dbError = err as { code?: string };
-    if (dbError.code === "23505") {
-      return fail(409, "Duplicate send request");
-    }
-    throw err;
-  }
-
-  if (settings.approvalRequired && handler.afterPendingApprovalQueued) {
-    const [fullRow] = await db
-      .select()
-      .from(sentEmails)
-      .where(eq(sentEmails.id, sentEmailId))
-      .limit(1);
-    if (fullRow) {
-      await handler.afterPendingApprovalQueued(fullRow, auth);
-    }
-  }
-
-  if (!settings.approvalRequired) {
-    try {
-      await sendEmailJob({ sentEmailId }, settings.outboundDelayMinutes);
-    } catch (e) {
-      console.error("[enqueueOutboundSystemEmail] sendEmailJob failed", e);
-    }
-  }
-
-  return {
-    ok: true,
-    delivery: settings.approvalRequired ? "awaiting_approval" : "queued",
-  };
+  return storeAndQueue({
+    source: "system",
+    auth,
+    handler,
+    contextKey,
+    entityType,
+    entityId,
+    idempotencyKey,
+    cc,
+    attachmentIds,
+    settings,
+    content: contentResult,
+  });
 }

@@ -10,7 +10,7 @@ import postgres from "postgres";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/lib/db";
-import { eventLogs, quotes, sentEmailAttachments } from "~/lib/db/schema";
+import { emailTemplates, eventLogs, quotes, sentEmailAttachments } from "~/lib/db/schema";
 import type { QuoteCreationMetadataV1 } from "~/lib/quotes/creation-metadata";
 import { QUEUES } from "~/lib/queue/types";
 import { emailEntities, emailsFor, ownEmailConfig, seedSender } from "~/test/email-fixtures";
@@ -339,7 +339,7 @@ describe("one click, one email", () => {
     expect(await queuedIds()).toEqual([rows[0].id]);
   });
 
-  it.fails("BUG: a repeated idempotency key crashes instead of answering 409 Duplicate send request", async () => {
+  it("answers 409 Duplicate send request to a repeated idempotency key", async () => {
     await config.createTemplate("quote_send");
     const [first, second] = [await seed.quote(), await seed.quote()];
     const input = await quoteInput(first);
@@ -351,7 +351,7 @@ describe("one click, one email", () => {
     });
   });
 
-  it.fails("BUG: two people confirming the same order at the same moment send the customer two emails", async () => {
+  it("sends the customer one email when two people confirm the same order at the same moment", async () => {
     await config.createTemplate("order_confirmation");
     const order = await seed.order();
     const inputs = [await orderInput(order), await orderInput(order)];
@@ -359,7 +359,7 @@ describe("one click, one email", () => {
     expect(await emailsFor("order", order.id)).toHaveLength(1);
   });
 
-  it.fails("BUG: staff are told \"queued\" when the queue refused the message, and it is never sent", async () => {
+  it("tells staff the message was not sent when the queue refuses it", async () => {
     await config.createTemplate("quote_send");
     const quote = await seed.quote();
     const send = vi.spyOn(PgBoss.prototype, "send").mockRejectedValueOnce(new Error("Connection terminated"));
@@ -368,6 +368,31 @@ describe("one click, one email", () => {
     const [row] = await emailsFor("quote", quote.id);
     // Either answer is honest; "queued" with no job behind it is not.
     expect(result.ok === false || row.status === "failed").toBe(true);
+  });
+
+  it("sends once when staff press Send again after the queue refused", async () => {
+    await config.createTemplate("quote_send");
+    const quote = await seed.quote();
+    const input = await quoteInput(quote);
+    vi.spyOn(PgBoss.prototype, "send").mockRejectedValueOnce(new Error("Connection terminated"));
+    await expect(enqueueOutboundUserEmail(input)).resolves.toMatchObject({
+      ok: false,
+      status: 503,
+      error: expect.stringMatching(/could not be queued.*try again/i),
+    });
+    await expect(enqueueOutboundUserEmail(input)).resolves.toEqual({ ok: true, delivery: "queued" });
+    const rows = await emailsFor("quote", quote.id);
+    expect(rows).toHaveLength(1);
+    expect(await queuedIds()).toEqual([rows[0].id]);
+  });
+
+  it("sends a quote once when two people press Send at the same moment", async () => {
+    await config.createTemplate("quote_send");
+    const quote = await seed.quote();
+    const inputs = [await quoteInput(quote), await quoteInput(quote)];
+    const results = await whileInsertsCollide(2, () => Promise.all(inputs.map((input) => enqueueOutboundUserEmail(input))));
+    expect(results.filter((result) => !result.ok)).toMatchObject([{ status: 429 }]);
+    expect(await emailsFor("quote", quote.id)).toHaveLength(1);
   });
 });
 
@@ -514,10 +539,10 @@ describe("the automatic acknowledgment of a website request", () => {
     expect(row.htmlBody).not.toMatch(/script|steal|onclick/);
   });
 
-  it.fails.each([
+  it.each([
     ["markdown", "[Claim your refund](https://evil.example)"],
     ["HTML", `<a href="https://evil.example">Claim your refund</a>`],
-  ])("BUG: a name typed into the website form puts a stranger's link (%s) in an email we send", async (_kind, firstName) => {
+  ])("a name typed into the website form cannot put a stranger's link (%s) in an email we send", async (_kind, firstName) => {
     await config.createTemplate("quote_auto_created", {
       toTemplate: "{{submissionEmail}}",
       bodyCopy: { body: "Hi {{submissionFirstName}}, we got your request." },
@@ -527,6 +552,50 @@ describe("the automatic acknowledgment of a website request", () => {
     const [row] = await emailsFor("quote", quote.id);
     expect(row.toAddresses).toEqual(["grace@navy.example"]);
     expect(row.htmlBody).not.toContain(`href="https://evil.example"`);
+  });
+
+  it.each(["https://evil.example/refund", "www.evil.example", "evil.example"])(
+    "gives mail programs no address to turn into a link: %s",
+    async (lastName) => {
+      for (const layoutSlug of ["branded-markdown", "simple-markdown"]) {
+        await config.createTemplate("quote_auto_created", { layoutSlug, bodyCopy: { body: "Hi {{submissionLastName}}." } });
+        const quote = await seed.quote({ status: "RFQ", creationMetadata: wordpressMetadata({ lastName }) });
+        await tryEnqueueQuoteReceivedAutoEmail(quote.id);
+        const [row] = await emailsFor("quote", quote.id);
+        for (const body of [row.htmlBody, row.textBody]) {
+          expect(body).toContain("evil");
+          expect(body).not.toMatch(/evil\.example|https:\/\/evil/);
+        }
+        await db.update(emailTemplates).set({ contextKey: null });
+      }
+    },
+  );
+
+  it("shows ordinary names exactly as typed, and keeps the template's own markup", async () => {
+    await config.setSnippet("closing", "**{{submissionLastName}}**, see [our site](https://subtract.example)");
+    await config.createTemplate("quote_auto_created", {
+      subjectTemplate: "{{submissionCompany}} / {{submissionReferenceNumber}}",
+      bodyCopy: {
+        body: "# For {{submissionCompany}}\n\nHi **{{submissionFirstName}}** at `{{submissionCompany}}`, [open](https://app.example/r/{{submissionPoNumber}}).\n\n{{closing}}",
+      },
+    });
+    const quote = await seed.quote({
+      status: "RFQ",
+      creationMetadata: {
+        ...wordpressMetadata({ firstName: "Smith_Jones_ (US)", lastName: "1. *Ann* {{total}}", company: "O'Brien & Sons" }),
+        poNumber: "PO_1-2",
+        referenceNumber: "A\r\nBcc: spy@evil.example",
+      },
+    });
+    await tryEnqueueQuoteReceivedAutoEmail(quote.id);
+    const [row] = await emailsFor("quote", quote.id);
+    expect(row.subject).toBe("O'Brien & Sons / A Bcc: spy@evil.example");
+    expect(row.htmlBody).toContain("<strong>Smith_Jones_ (US)</strong> at <code>O'Brien &amp; Sons</code>");
+    expect(row.htmlBody).toContain('href="https://app.example/r/PO_1-2"');
+    expect(row.htmlBody).toContain("<strong>1. *Ann* {{total}}</strong>");
+    expect(row.htmlBody).toContain('<a href="https://subtract.example">our site</a>');
+    expect(row.textBody).toContain("FOR O'BRIEN & SONS");
+    expect(row.textBody).toContain("Hi Smith_Jones_ (US) at O'Brien & Sons");
   });
 });
 

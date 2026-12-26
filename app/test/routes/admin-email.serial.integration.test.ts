@@ -132,7 +132,7 @@ describe("snippets", () => {
     expect((await save(form)).status).toBe(status);
   });
 
-  it.fails("BUG: a snippet name that is taken crashes the page instead of saying so", async () => {
+  it("say so when a snippet name is taken", async () => {
     await create("sign_off", "first");
     await expect(create("sign_off", "second").then(errorOf)).resolves.toEqual([400, "A snippet with this name already exists."]);
   });
@@ -165,7 +165,7 @@ describe("sender identities", () => {
     expect([(await named("first")).isDefault, (await named("second")).isDefault]).toEqual([true, false]);
   });
 
-  it.fails("BUG: making an archived sender the default leaves no default at all", async () => {
+  it("keep the current default when an archived sender is chosen", async () => {
     await create("kept", { setDefault: "on" });
     const archived = await config.createIdentity({ isArchived: true });
     await save({ intent: "setDefaultIdentity", id: String(archived.id) });
@@ -236,10 +236,18 @@ describe("templates", () => {
     expect(await db.select().from(emailTemplates).where(eq(emailTemplates.emailIdentityId, id))).toHaveLength(0);
   });
 
-  it.fails("BUG: a template name that is taken crashes the page instead of saying so", async () => {
+  it("say so when a template name is taken", async () => {
     const { id } = await config.createIdentity();
     await config.createTemplate(null, { slug: `taken-${run}`, emailIdentityId: id });
     await expect(save(form(id, { slug: `taken-${run}` })).then(errorOf)).resolves.toEqual([400, "Slug or context key already exists."]);
+  });
+
+  it("explain that an archived template still holds the purpose", async () => {
+    const { id } = await config.createIdentity();
+    await config.createTemplate("quote_send", { name: "Old quote", isArchived: true, emailIdentityId: id });
+    const [status, error] = await errorOf(await save(form(id, { slug: `heir-${run}`, contextKey: "quote_send" })));
+    expect(status).toBe(400);
+    expect(error).toContain('still held by the archived template "Old quote"');
   });
 
   it("are tried out on your own inbox, never on the address in the form or the override", async () => {

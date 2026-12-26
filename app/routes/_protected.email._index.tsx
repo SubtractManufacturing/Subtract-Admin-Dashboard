@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { json } from "@remix-run/node";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { and, eq } from "drizzle-orm";
@@ -231,21 +232,49 @@ export async function action({ request }: ActionFunctionArgs) {
 
     const now = new Date();
     if (decision === "approve") {
-      const approved = await db
-        .update(sentEmails)
-        .set({
-          status: "queued",
-          approvedByUserId: user.id,
-          approvedAt: now,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(sentEmails.id, sentEmailId),
-            eq(sentEmails.status, "pending_approval"),
+      let approved: { id: number }[];
+      try {
+        // One transaction: if the queue refuses the job, the message goes back to
+        // awaiting approval and can be approved again.
+        approved = await db.transaction(async (tx) => {
+          const rows = await tx
+            .update(sentEmails)
+            .set({
+              status: "queued",
+              approvedByUserId: user.id,
+              approvedAt: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(sentEmails.id, sentEmailId),
+                eq(sentEmails.status, "pending_approval"),
+              ),
+            )
+            .returning({ id: sentEmails.id });
+          if (rows.length > 0) {
+            const jobId = await sendEmailJob(
+              { sentEmailId },
+              settings.outboundDelayMinutes,
+              tx,
+            );
+            if (jobId === null) throw new Error("The queue returned no job");
+          }
+          return rows;
+        });
+      } catch (e) {
+        console.error("[reviewOutboundEmail:approve]", e);
+        return withAuthHeaders(
+          json(
+            {
+              error:
+                "The email could not be queued, so nothing was sent. It is still awaiting approval. Please try again in a few minutes.",
+            },
+            { status: 503 },
           ),
-        )
-        .returning({ id: sentEmails.id });
+          headers,
+        );
+      }
       if (approved.length === 0) {
         return withAuthHeaders(
           json(
@@ -257,11 +286,6 @@ export async function action({ request }: ActionFunctionArgs) {
           ),
           headers,
         );
-      }
-      try {
-        await sendEmailJob({ sentEmailId }, settings.outboundDelayMinutes);
-      } catch (e) {
-        console.error("[reviewOutboundEmail:approve] sendEmailJob", e);
       }
       return withAuthHeaders(
         json({ success: true, result: "approved" as const }),
@@ -441,7 +465,8 @@ function SummaryStrip({ counts }: { counts: SentEmailStatusCounts }) {
 
 function formatEmailDate(value: string | Date | null): string | null {
   if (!value) return null;
-  return new Date(value).toLocaleString(undefined, {
+  return new Date(value).toLocaleString("en-US", {
+    timeZone: APP_TIMEZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });

@@ -208,14 +208,14 @@ describe("bulk import", () => {
     expect((await stored("b")).contextKey).toBe("quote_send");
   });
 
-  it.fails("BUG: moving a context to a template that sorts before its old owner crashes the import", async () => {
+  it("moves a context to a template that sorts before its old owner", async () => {
     await run([await row("b", { contextKey: "quote_send" })]);
     await expect(
       run([await row("b", { contextKey: null }), await row("a", { contextKey: "quote_send" })]),
     ).resolves.toEqual({ ok: true, importedCount: 2 });
   });
 
-  it.fails("BUG: a context still held by an archived template crashes the import instead of explaining the conflict", async () => {
+  it("explains the conflict when an archived template still holds the context", async () => {
     await config.createTemplate("quote_send", { isArchived: true });
     await expect(run([await row("fresh", { contextKey: "quote_send" })])).resolves.toMatchObject({
       ok: false,

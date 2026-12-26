@@ -17,6 +17,27 @@ function isAbortOrTimeout(error: unknown): boolean {
   );
 }
 
+/** Connection failures raised before the request could have left this machine. */
+const NOT_SENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function certainlyNotSent(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: string; errors?: { code?: string }[] } } | null)?.cause;
+  const code = cause?.code ?? cause?.errors?.[0]?.code;
+  return code != null && NOT_SENT_CODES.has(code);
+}
+
+/** Postmark may or may not have accepted the message; sending it again could reach the customer twice. */
+function deliveryUnknown(error: Error): Error {
+  return Object.assign(error, { deliveryUnknown: true });
+}
+
 if (!SERVER_TOKEN) {
   console.warn(
     "POSTMARK_SERVER_TOKEN or POSTMARK_API_TOKEN must be set to send emails"
@@ -29,7 +50,11 @@ export interface PostmarkAttachment {
   ContentType: string;
 }
 
-type PermanentError = Error & { permanent?: boolean };
+/** `permanent`: refused for good. `deliveryUnknown`: may have been accepted. Neither: safe to retry. */
+export type PostmarkSendError = Error & {
+  permanent?: boolean;
+  deliveryUnknown?: boolean;
+};
 
 export type PostmarkTransactionalPayload = {
   fromEmail: string;
@@ -50,10 +75,13 @@ export type PostmarkTransactionalPayload = {
 /**
  * Sends one message via Postmark. Prefer this for ad-hoc sends; queued mail uses
  * {@link sendViaPostmark} with a `sent_emails` row.
+ *
+ * Returns the MessageID, or null when Postmark accepted the message but its answer
+ * could not be read. Failures are {@link PostmarkSendError}s.
  */
 export async function sendPostmarkTransactionalEmail(
   input: PostmarkTransactionalPayload,
-): Promise<string> {
+): Promise<string | null> {
   if (!SERVER_TOKEN) {
     throw new Error(
       "POSTMARK_SERVER_TOKEN or POSTMARK_API_TOKEN must be set to send emails",
@@ -114,28 +142,36 @@ export async function sendPostmarkTransactionalEmail(
     });
   } catch (e: unknown) {
     if (isAbortOrTimeout(e)) {
-      throw new Error(
-        `Postmark request timed out after ${POSTMARK_REQUEST_TIMEOUT_MS / 1000}s. Check network, VPN, or firewall access to api.postmarkapp.com.`,
+      throw deliveryUnknown(
+        new Error(
+          `Postmark request timed out after ${POSTMARK_REQUEST_TIMEOUT_MS / 1000}s. Check network, VPN, or firewall access to api.postmarkapp.com.`,
+        ),
       );
     }
-    throw e;
+    if (certainlyNotSent(e)) throw e;
+    throw deliveryUnknown(e instanceof Error ? e : new Error(String(e)));
   }
 
   if (response.status === 429) {
     throw new Error("Postmark rate limit (429) — will retry");
   }
   if (!response.ok) {
-    const body = await response.text();
+    const body = await response.text().catch(() => "");
     const isPermanent = response.status >= 400 && response.status < 500;
-    const err: PermanentError = new Error(
+    const err: PostmarkSendError = new Error(
       `Postmark error ${response.status}: ${body}`,
     );
     err.permanent = isPermanent;
+    // Postmark documents 500 and 503 as "not accepted". Any other 5xx comes from a
+    // gateway in front of it, which cannot tell us what Postmark did.
+    if (response.status > 500 && response.status !== 503) throw deliveryUnknown(err);
     throw err;
   }
 
-  const data = (await response.json()) as { MessageID: string };
-  return data.MessageID;
+  const data = (await response.json().catch(() => null)) as {
+    MessageID?: string;
+  } | null;
+  return data?.MessageID ?? null;
 }
 
 export async function sendViaPostmark(

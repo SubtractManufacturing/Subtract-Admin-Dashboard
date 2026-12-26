@@ -46,7 +46,7 @@ export function useQueue(...queues: QueueName[]) {
       queue: QueueName,
       handler: (jobs: Job<T>[]) => Promise<void>,
     ): Promise<{ job: Job<T>; error: Error | null } | null> {
-      const [job] = await boss.fetch<T>(queue);
+      const [job] = await boss.fetch<T>(queue, { includeMetadata: true });
       if (!job) return null;
       try {
         await handler([job]);

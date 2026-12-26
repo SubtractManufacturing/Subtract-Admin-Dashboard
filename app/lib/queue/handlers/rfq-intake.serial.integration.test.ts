@@ -250,7 +250,7 @@ describe("when part of the import fails", () => {
     expect(await intakeObjects(second)).toContain(second.receiptKey);
   });
 
-  it.fails("BUG: a request that reuses a receipt number disappears without a trace staff can see", async () => {
+  it("shows staff a request that reuses a receipt number", async () => {
     const first = await rfq.upload();
     await postWebhook(first);
     await runImport();
@@ -260,7 +260,7 @@ describe("when part of the import fails", () => {
     expect(await failureItemFor(second)).toMatchObject({ status: "active", type: "rfq_import_failure" });
   });
 
-  it.fails("BUG: \"Retry now\" on an imported request whose cleanup is pending turns it into a failed import", async () => {
+  it("keeps an imported request imported when \"Retry now\" is pressed while its cleanup is pending", async () => {
     const submission = await rfq.upload();
     // A first attempt fails on a storage hiccup, which leaves the Action Item open.
     const receipt = breakIntake("get", `/${submission.receiptKey}`);

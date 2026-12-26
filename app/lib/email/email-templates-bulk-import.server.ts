@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "~/lib/db";
 import {
   attachmentDocumentKindEnum,
@@ -6,6 +6,7 @@ import {
   emailTemplates,
   type AttachmentDocumentKind,
 } from "~/lib/db/schema";
+import { isUniqueViolation } from "~/lib/db/unique-violation";
 import {
   EMAIL_CONTEXT,
   isEmailContextKey,
@@ -312,10 +313,36 @@ export async function importEmailTemplatesFromPayload(
     contextKeyUsers.set(ck, s);
   }
 
+  // The unique index on context_key counts archived templates too.
+  for (const r of allTemplateRows) {
+    const slug = r.slug.trim().toLowerCase();
+    if (!r.isArchived || !r.contextKey || seenSlugs.has(slug)) continue;
+    const claimant = contextKeyUsers.get(r.contextKey);
+    if (claimant !== undefined) {
+      return {
+        ok: false,
+        error: `Template "${claimant}": context conflict. "${r.contextKey}" is still held by the archived template "${slug}". Add "${slug}" to the file without a contextKey to release it.`,
+      };
+    }
+  }
+
   parsed.sort((a, b) => a.slug.localeCompare(b.slug));
+
+  const releasedIds = parsed.flatMap((p) => {
+    const row = rowBySlug.get(p.slug);
+    return row?.contextKey && row.contextKey !== p.contextKey ? [row.id] : [];
+  });
 
   try {
     await db.transaction(async (tx) => {
+      // Free every context that changes hands first, so the order of the rows
+      // below cannot trip the unique index.
+      if (releasedIds.length > 0) {
+        await tx
+          .update(emailTemplates)
+          .set({ contextKey: null })
+          .where(inArray(emailTemplates.id, releasedIds));
+      }
       for (const p of parsed) {
         const row = rowBySlug.get(p.slug);
         if (row && !row.isArchived) {
@@ -377,8 +404,7 @@ export async function importEmailTemplatesFromPayload(
       }
     });
   } catch (error) {
-    const dbError = error as { code?: string };
-    if (dbError.code === "23505") {
+    if (isUniqueViolation(error)) {
       return {
         ok: false,
         error:

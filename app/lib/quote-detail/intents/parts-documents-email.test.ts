@@ -20,6 +20,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const quotePart = {
   id: "qp-1",
+  quoteId: 7,
   partName: "Bracket",
   partFileUrl: "quote-parts/x/source/a.step",
   specifications: null,
@@ -29,10 +30,13 @@ const quotePart = {
 };
 
 describe("updateQuotePartAttributes", () => {
-  it("requires a part and 404s for an unknown one", async () => {
+  it("requires a part and 404s for an unknown one or one on another quote", async () => {
     const ctx = makeQuoteCtx();
     expect((await runPart(ctx, "updateQuotePartAttributes")).status).toBe(400);
     expect((await runPart(ctx, "updateQuotePartAttributes", { quotePartId: "nope" })).status).toBe(404);
+    vi.mocked(ctx.deps.parts.find).mockResolvedValue({ ...quotePart, quoteId: 99 });
+    expect((await runPart(ctx, "updateQuotePartAttributes", { quotePartId: "qp-1" })).status).toBe(404);
+    expect(ctx.deps.parts.updateAttributes).not.toHaveBeenCalled();
   });
 
   it("saves normalised values and logs one event per changed field", async () => {
@@ -126,6 +130,7 @@ describe("regenerateMesh", () => {
 describe("drawings", () => {
   it("addDrawingToExistingPart uploads each drawing and links it to the part", async () => {
     const ctx = makeQuoteCtx();
+    vi.mocked(ctx.deps.parts.find).mockResolvedValue(quotePart);
     const res = await runPart(ctx, "addDrawingToExistingPart", {
       quotePartId: "qp-1",
       drawingCount: "2",
@@ -146,22 +151,35 @@ describe("drawings", () => {
     ).toBe(400);
   });
 
-  it("deleteDrawing unlinks, then removes the file and record", async () => {
+  it("deleteDrawing takes the drawing off the part it is on", async () => {
     const ctx = makeQuoteCtx();
     vi.mocked(ctx.deps.attachments.get).mockResolvedValue({ id: "d1", s3Key: "k/d1.pdf" });
     const res = await runPart(ctx, "deleteDrawing", { drawingId: "d1", quotePartId: "qp-1" });
-    expect(ctx.deps.parts.unlinkDrawing).toHaveBeenCalledWith("d1");
-    expect(ctx.deps.files.delete).toHaveBeenCalledWith("k/d1.pdf");
-    expect(ctx.deps.attachments.delete).toHaveBeenCalledWith("d1", ctx.actor);
+    expect(ctx.deps.parts.deleteDrawing).toHaveBeenCalledWith("d1", "qp-1", 7, {
+      ...ctx.actor,
+      canDeleteProtected: false,
+    });
     expect(locationOf(res)).toBe("/quotes/7");
+  });
+
+  it("deleteDrawing says why a file that is not on the part stays", async () => {
+    const ctx = makeQuoteCtx();
+    vi.mocked(ctx.deps.attachments.get).mockResolvedValue({ id: "d1", s3Key: "k/d1.pdf" });
+    vi.mocked(ctx.deps.parts.deleteDrawing).mockResolvedValue({
+      ok: false,
+      error: "Drawing is not linked to this part",
+      status: 404,
+    });
+    const res = await runPart(ctx, "deleteDrawing", { drawingId: "d1", quotePartId: "qp-1" });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Drawing is not linked to this part" });
   });
 
   it("deleteDrawing tolerates a missing attachment record", async () => {
     const ctx = makeQuoteCtx();
     const res = await runPart(ctx, "deleteDrawing", { drawingId: "d1", quotePartId: "qp-1" });
     expect(res.status).toBe(302);
-    expect(ctx.deps.parts.unlinkDrawing).toHaveBeenCalledWith("d1");
-    expect(ctx.deps.files.delete).not.toHaveBeenCalled();
+    expect(ctx.deps.parts.deleteDrawing).not.toHaveBeenCalled();
   });
 });
 
