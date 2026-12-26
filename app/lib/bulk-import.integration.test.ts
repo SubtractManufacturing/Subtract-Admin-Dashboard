@@ -119,7 +119,7 @@ describe("confirming an import", () => {
     expect(await getVendor(vendor.id)).toMatchObject({ phone: "222", paymentTerms: null, notes: null });
   });
 
-  it.fails("BUG: 'modify' without a country column changes a Canadian address to the US", async () => {
+  it("'modify' without a country column keeps a Canadian address in Canada", async () => {
     const name = `Maple ${fixture.tag}`;
     const customer = await fixture.customer({
       name, kind: "business", billingAddressLine1: "1 King St", billingCity: "Toronto", billingCountry: "CA",
@@ -131,13 +131,15 @@ describe("confirming an import", () => {
     expect(saved?.billingCountry).toBe("CA");
   });
 
-  it.fails("BUG: the same company twice in one file becomes two customers", async () => {
+  it("the same company twice in one file becomes one customer, and staff are told", async () => {
     const name = `Twin ${fixture.tag}`;
     const preview = await getImportPreview(
       read(`displayName,companyName,email\n${name},${name},twin-${fixture.tag}@x.example\n${name},${name},twin-${fixture.tag}@x.example`),
       "customers",
     );
-    await confirm("customers", preview);
+    expect(await confirm("customers", preview)).toMatchObject({
+      created: 1, errors: [{ row: 1, message: expect.stringContaining("earlier row") }],
+    });
     const rows = await db
       .select({ id: accounts.id })
       .from(accounts)

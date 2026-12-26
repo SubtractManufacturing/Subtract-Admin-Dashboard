@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { useState, useEffect, useRef } from "react";
 import { useFetcher, Link, useRevalidator, useNavigate } from "@remix-run/react";
 import type { EventLog } from "~/lib/events";
@@ -81,13 +82,16 @@ export function EventTimeline({
 
     const formData = new FormData();
 
+    // Order pages are found by order number, not by the row id in the event.
+    const orderNumber = (selectedEvent.metadata as Record<string, unknown> | null)?.orderNumber;
+
     if (selectedEvent.eventType === 'order_archived') {
       formData.append('intent', 'restoreOrder');
       formData.append('orderId', selectedEvent.entityId);
 
       restoreFetcher.submit(formData, {
         method: 'post',
-        action: `/orders/${selectedEvent.entityId}`
+        action: `/orders/${orderNumber ?? selectedEvent.entityId}`
       });
     } else if (selectedEvent.eventType === 'quote_archived') {
       formData.append('intent', 'restoreQuote');
@@ -103,8 +107,6 @@ export function EventTimeline({
     setSelectedEvent(null);
     setTimeout(() => {
       if (selectedEvent.eventType === 'order_archived') {
-        const metadata = selectedEvent.metadata as Record<string, unknown> | null;
-        const orderNumber = metadata?.orderNumber;
         if (orderNumber) {
           navigate(`/orders/${orderNumber}`);
         }
@@ -240,7 +242,8 @@ export function EventTimeline({
       return `${weeks} week${weeks > 1 ? 's' : ''} ago`;
     }
 
-    return dateObj.toLocaleDateString('en-US', {
+    return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       month: 'short',
       day: 'numeric',
       year: dateObj.getFullYear() !== now.getFullYear() ? 'numeric' : undefined
@@ -316,7 +319,7 @@ export function EventTimeline({
                       );
                     })()}
                     <div className="flex items-center gap-2 mt-1">
-                      <p className="text-xs text-gray-400 dark:text-gray-500">
+                      <p className="text-xs text-gray-400 dark:text-gray-500" suppressHydrationWarning>
                         {formatTimeAgo(event.createdAt)}
                       </p>
                       {event.userEmail && (
@@ -434,7 +437,8 @@ export function EventTimeline({
                 <div>
                   <h3 className="text-sm font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">Date & Time</h3>
                   <p className="mt-1 text-base text-gray-900 dark:text-gray-100">
-                    {new Date(selectedEvent.createdAt).toLocaleString('en-US', {
+                    {new Date(selectedEvent.createdAt).toLocaleString("en-US", {
+                      timeZone: APP_TIMEZONE,
                       dateStyle: 'medium',
                       timeStyle: 'short'
                     })}

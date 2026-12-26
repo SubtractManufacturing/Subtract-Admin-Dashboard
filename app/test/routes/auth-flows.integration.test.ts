@@ -37,7 +37,7 @@ describe("logout", () => {
     expect(services.calls("supabase", "logout")).toHaveLength(0);
   });
 
-  it.fails("BUG: logging out while Supabase is failing leaves the browser signed in", async () => {
+  it("signs the browser out even while Supabase is failing", async () => {
     services.use(
       http.post(`${SUPABASE_TEST_URL}/auth/v1/logout`, () =>
         HttpResponse.json({ msg: "database unavailable" }, { status: 500 }),
@@ -128,10 +128,15 @@ describe("the link in a Supabase email", () => {
       expect(response.headers.get("Set-Cookie") ?? "").not.toMatch(SIGNED_IN);
     });
 
-    it.fails("BUG: a password reset link opens the dashboard and never offers a new password", async () => {
+    it("a password reset link offers a new password", async () => {
       // The link Settings > Reset password asks Supabase to send.
       const response = await follow("code=good&type=recovery", verifier);
-      expect(response.headers.get("Location")).not.toBe("/");
+      expect(response.headers.get("Location")).toBe("/setup-password");
+    });
+
+    it("says why a password reset link did not work", async () => {
+      const response = await follow("code=used&type=recovery", verifier);
+      expect(decodeURIComponent(response.headers.get("Location")!)).toMatch(/^\/login\?error=.*different browser/);
     });
   });
 });
@@ -211,16 +216,104 @@ describe("choosing a password", () => {
 
   it("says whether an invite session exists, and nothing about whose it is", async () => {
     const signedOut = await callLoader(setupPassword.loader, "/setup-password");
-    expect(await signedOut.json()).toEqual({ hasServerSession: false });
+    expect(await signedOut.json()).toEqual({
+      hasServerSession: false, firstTime: true, needsCurrentPassword: false,
+    });
     const signedIn = await callLoader(setupPassword.loader, "/setup-password", { as: "user" });
-    expect(await signedIn.json()).toEqual({ hasServerSession: true });
+    expect(await signedIn.json()).toEqual({
+      hasServerSession: true, firstTime: false, needsCurrentPassword: true,
+    });
   });
 
-  it.fails("BUG: an open staff session can set a new password without knowing the current one", async () => {
-    // Role changes ask for the password so that a borrowed session is not enough.
-    const admin = await staff.add({ role: "Admin" });
-    await submit({}, staff.as(admin));
-    expect(services.calls("supabase", "updateUser")).toHaveLength(0);
+  describe("for someone who already has one", () => {
+    const changes = () => services.calls("supabase", "updateUser").length;
+    /** The marker the callback sets, as the browser sends it back. */
+    const markerFrom = (response: Response) =>
+      response.headers.getSetCookie().find((line) => line.startsWith("password-link="))!.split(";")[0];
+
+    it("an open staff session cannot set a new password without knowing the current one", async () => {
+      // Role changes ask for the password so that a borrowed session is not enough.
+      const admin = await staff.add({ role: "Admin" });
+      await submit({}, staff.as(admin));
+      expect(changes()).toBe(0);
+
+      const wrong = await submit({ current_password: "guess" }, staff.as(admin));
+      expect(wrong.status).toBe(400);
+      expect(await wrong.json()).toEqual({
+        error: "Your current password is not correct.", needsCurrentPassword: true,
+      });
+      expect(changes()).toBe(0);
+
+      const right = await submit({ current_password: TEST_USERS.user.password }, staff.as(TEST_USERS.user));
+      expect(right.headers.get("Location")).toBe("/");
+      expect(changes()).toBe(1);
+    });
+
+    it("the session's own tokens, sent as if from an invite, are not enough either", async () => {
+      const { access_token, refresh_token } = session(TEST_USERS.admin);
+      expect((await submit({ access_token, refresh_token })).status).toBe(400);
+      expect(changes()).toBe(0);
+    });
+
+    it("stops guessing of the current password", async () => {
+      const target = await staff.add();
+      for (let i = 0; i < 5; i += 1) await submit({ current_password: "guess" }, staff.as(target));
+      const blocked = await submit({ current_password: target.password }, staff.as(target));
+      expect((await blocked.json()).error).toMatch(/Too many wrong passwords/);
+      expect(changes()).toBe(0);
+    });
+
+    it.each(["recovery", "invite"])("a followed %s link is enough, once, and only for its own account", async (type) => {
+      const arrived = await callLoader(callback.loader, `/auth/callback?token_hash=valid-token&type=${type}`);
+      expect(arrived.headers.get("Location")).toBe("/setup-password");
+      const setCookie = arrived.headers.getSetCookie().find((line) => line.startsWith("password-link="));
+      expect(setCookie).toMatch(/Max-Age=1800; Path=\/setup-password; HttpOnly/);
+      const link = markerFrom(arrived);
+      const withLink = (user: Parameters<typeof staff.as>[0], cookie = link) => ({ Cookie: `${staff.as(user).Cookie}; ${cookie}` });
+
+      const page = await callLoader(setupPassword.loader, "/setup-password", { headers: withLink(TEST_USERS.user) });
+      expect(await page.json()).toMatchObject({ firstTime: false, needsCurrentPassword: false });
+      expect((await submit({}, withLink(TEST_USERS.admin))).status).toBe(400);
+      const forged = `password-link=${encodeURIComponent(`${Buffer.from(JSON.stringify({ userId: TEST_USERS.admin.id, expiresAt: Date.now() + 1e6 })).toString("base64")}.c2lnbmF0dXJl`)}`;
+      expect((await submit({}, withLink(TEST_USERS.admin, forged))).status).toBe(400);
+      expect(changes()).toBe(0);
+
+      const saved = await submit({ name: "" }, withLink(TEST_USERS.user));
+      expect(saved.headers.get("Location")).toBe("/");
+      expect(markerFrom(saved)).toBe("password-link=");
+      expect(changes()).toBe(1);
+    });
+
+    it("a followed link stops working after half an hour", async () => {
+      const link = markerFrom(await callLoader(callback.loader, "/auth/callback?token_hash=valid-token&type=recovery"));
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 31 * 60_000 });
+      try {
+        const late = await submit({}, { Cookie: `${staff.as(TEST_USERS.user).Cookie}; ${link}` });
+        expect((await late.json()).needsCurrentPassword).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["just now is enough", "otp", 60, true],
+      ["an hour ago is not", "otp", 3600, false],
+      ["with the password is not", "password", 60, false],
+    ])("a session begun from a link in the page address %s", async (_name, method, age, enough) => {
+      const { access_token, refresh_token } = session(TEST_USERS.dev);
+      const [head, body, signature] = access_token.split(".");
+      const claims = JSON.parse(Buffer.from(body, "base64url").toString());
+      const amr = [{ method, timestamp: Math.floor(Date.now() / 1000) - age }];
+      const token = [head, Buffer.from(JSON.stringify({ ...claims, amr })).toString("base64url"), signature].join(".");
+      await submit({ access_token: token, refresh_token });
+      expect(changes()).toBe(enough ? 1 : 0);
+    });
+  });
+
+  it("an invited person who is still pending needs no current password", async () => {
+    const invited = await staff.add({ status: "pending" });
+    const page = await callLoader(setupPassword.loader, "/setup-password", { headers: staff.as(invited) });
+    expect(await page.json()).toMatchObject({ firstTime: true, needsCurrentPassword: false });
   });
 
   describe("the strength check while typing", () => {

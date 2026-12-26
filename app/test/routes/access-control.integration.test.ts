@@ -29,20 +29,15 @@ const PUBLIC_HANDLERS: Record<string, string> = {
   "logout action": "clears the caller's own session",
   "auth.callback loader": "Supabase sends people here to get their session",
   "setup-password loader": "invited people have no staff session yet; says only whether a session exists",
-  "setup-password action": "changes the caller's own password; needs a Supabase session or invite tokens",
+  "setup-password action": "changes the caller's own password; needs the current one, an invite or a reset link",
   "health loader": "container health check; no data",
   "api.rfq-intake.webhook loader": "always 405",
   "api.rfq-intake.webhook action": "machine caller, authenticated by HMAC signature",
   "_protected+/_layout action": "sign-out form of the app shell",
 };
 
-/** Handlers that should not be public but are. Each has a BUG test elsewhere. */
-const KNOWN_OPEN: Record<string, string> = {
-  "workers.mock action": "system.serial.integration.test.ts",
-};
-
 /** Elevated-only routes outside /admin and /cutover, which are matched by name. */
-const ELEVATED_ELSEWHERE = ["_protected.customers.merge"];
+const ELEVATED_ELSEWHERE = ["_protected.customers.merge", "workers.mock"];
 
 const HANDLERS = MODULES.flatMap(([file, module]) => {
   const name = file.replace(/^.*\/routes\//, "").replace(/\.tsx?$/, "");
@@ -57,7 +52,7 @@ const HANDLERS = MODULES.flatMap(([file, module]) => {
     .map((kind) => ({ id: `${name} ${kind}`, name, kind, path, module }));
 });
 
-const GUARDED = HANDLERS.filter(({ id }) => !(id in PUBLIC_HANDLERS) && !(id in KNOWN_OPEN));
+const GUARDED = HANDLERS.filter(({ id }) => !(id in PUBLIC_HANDLERS));
 const ELEVATED = GUARDED.filter(
   ({ name }) => /^_protected\.(admin|cutover)\b/.test(name) || ELEVATED_ELSEWHERE.includes(name),
 );
@@ -103,7 +98,7 @@ describe("the route inventory", () => {
 
   it("lists only handlers that exist as public", () => {
     const ids = HANDLERS.map(({ id }) => id);
-    expect([...Object.keys(PUBLIC_HANDLERS), ...Object.keys(KNOWN_OPEN)].filter((id) => !ids.includes(id))).toEqual([]);
+    expect(Object.keys(PUBLIC_HANDLERS).filter((id) => !ids.includes(id))).toEqual([]);
     expect(ELEVATED_ELSEWHERE.filter((name) => !HANDLERS.some((handler) => handler.name === name))).toEqual([]);
   });
 });

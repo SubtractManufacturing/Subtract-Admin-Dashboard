@@ -169,11 +169,14 @@ describe("RFQ intake", () => {
     expect((await response.json()).message).toBe("Enter or save a webhook URL first");
   });
 
-  it.fails("BUG: testing a saved webhook with a password in its URL shows the password", async () => {
+  it("tests a saved webhook with a password in its URL without showing the password", async () => {
     await save(rfqIntake.action, admin, {
       intent: "saveWebhook", webhookUrl: "https://intake:receiver-key-never-in-a-browser@hooks.example.com/rfq",
     });
+    const received = receive(204);
     const response = await save(rfqIntake.action, admin, { intent: "testWebhook" });
+    expect(received).toHaveBeenCalledOnce();
+    expect(response.status).toBe(200);
     expect(await response.text()).not.toContain("receiver-key-never-in-a-browser");
   });
 

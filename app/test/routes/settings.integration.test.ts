@@ -71,10 +71,39 @@ describe("your profile", () => {
     expect(await response.json()).toEqual({ error: "Failed to update profile: name too long" });
   });
 
-  it.fails("BUG: a changed email is never sent to Supabase, yet a confirmation email is promised", async () => {
-    const response = await save(user, { intent: "updateProfile", name: user.name, email: "moved@staff.example" });
+  it("sends a changed email to Supabase, which mails the promised confirmation", async () => {
+    const response = await save(user, {
+      intent: "updateProfile", name: user.name, email: "moved@staff.example", currentPassword: user.password,
+    });
     expect((await response.json()).message).toMatch(/confirmation email has been sent/);
     expect(updates).toEqual([expect.objectContaining({ email: "moved@staff.example" })]);
+  });
+});
+
+describe("your email", () => {
+  const change = (form: Record<string, string>) =>
+    save(user, { intent: "updateProfile", name: user.name, email: "moved@staff.example", ...form });
+
+  it.each([
+    ["no password", {}, /Enter your current password/],
+    ["a wrong password", { currentPassword: "guess" }, /current password is not correct/],
+    ["an unusable address", { currentPassword: "guess", email: "moved" }, /valid email/],
+  ])("does not change with %s, so a borrowed session cannot take the account over", async (_name, form, error) => {
+    const response = await change(form);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(error);
+    expect(services.calls("supabase", "updateUser")).toHaveLength(0);
+  });
+
+  it("does not promise a confirmation email when Supabase refused the address", async () => {
+    services.use(
+      http.put(`${SUPABASE_TEST_URL}/auth/v1/user`, () =>
+        HttpResponse.json({ msg: "A user with this email address has already been registered" }, { status: 422 }),
+      ),
+    );
+    const response = await change({ currentPassword: user.password });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/already been registered/);
   });
 });
 
@@ -183,7 +212,7 @@ describe("importing customers and vendors", () => {
       expect(customer).toMatchObject({ paymentTerms: "Net 60", phone: null });
     });
 
-    it.fails("BUG: modifying from a file without a country moves the customer to the US", async () => {
+    it("keeps the country when modified from a file without one", async () => {
       const { customer } = await reimport("modify", { paymentTerms: "Net 60" });
       expect(customer).toMatchObject({ billingCity: "Toronto", billingCountry: "CA" });
     });

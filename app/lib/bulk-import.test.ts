@@ -22,6 +22,17 @@ describe("reading a CSV someone made in a spreadsheet", () => {
     ]);
   });
 
+  it("takes a quotation mark inside an unquoted cell as an inch sign", () => {
+    expect(parse('displayName,notes\nAcme,5" pipe\nBolt,x').rows).toEqual([
+      { displayName: "Acme", notes: '5" pipe' },
+      { displayName: "Bolt", notes: "x" },
+    ]);
+  });
+
+  it("refuses a file that ends inside a quoted cell instead of swallowing the rest of it", () => {
+    expect(() => parse('displayName,notes\nAcme,"open\nBolt,x')).toThrow(/quotation marks after row 1/);
+  });
+
   it("reads missing trailing cells as empty and ignores extra ones", () => {
     expect(parse("displayName,email,phone\nAcme\nBolt,b@x.example,555,extra").rows).toEqual([
       { displayName: "Acme", email: null, phone: null },

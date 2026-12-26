@@ -1,5 +1,5 @@
 /** Endpoints for machines: health check, RFQ intake webhook, and the queue smoke test. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
   process.env.RFQ_INTAKE_ENABLED = "true";
@@ -17,9 +17,10 @@ import * as health from "~/routes/health";
 import * as mockJobs from "~/routes/workers.mock";
 import { mockServices } from "~/test/mocks/server";
 import { useQueue as testQueue } from "~/test/queue-harness";
-import { callAction, callLoader } from "~/test/route-harness";
+import { callAction, callLoader, seedStaff } from "~/test/route-harness";
 
 mockServices();
+beforeAll(seedStaff);
 const queue = testQueue(QUEUES.RFQ_IMPORT, QUEUES.MOCK_JOB);
 beforeEach(async () => {
   await queue.clear();
@@ -94,8 +95,12 @@ describe("POST /workers/mock", () => {
     expect(await queue.jobs(QUEUES.MOCK_JOB)).toHaveLength(0);
   });
 
-  it.fails("BUG: anyone on the internet can fill the job queue", async () => {
+  it("queues nothing for anyone but Dev", async () => {
     await callAction(mockJobs.action, "/workers/mock", { json: { message: "spam" } });
+    expect(await queue.jobs(QUEUES.MOCK_JOB)).toHaveLength(0);
+    for (const as of ["user", "admin"] as const) {
+      expect((await callAction(mockJobs.action, "/workers/mock", { as, json: {} })).status).toBe(403);
+    }
     expect(await queue.jobs(QUEUES.MOCK_JOB)).toHaveLength(0);
   });
 });

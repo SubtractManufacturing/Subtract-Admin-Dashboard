@@ -98,7 +98,7 @@ describe("EventTimeline", () => {
     expect(await screen.findByText("Navigated to /quotes/7")).toBeVisible();
   });
 
-  it.fails("BUG: restoring an archived order posts to its internal id, where no order is found", async () => {
+  it("restores an archived order through its order number", async () => {
     // Order pages are found by order number (order-detail/action.server.ts); the event's entityId is the row id.
     const { path } = await restore(
       event("a", { eventType: "order_archived", entityType: "order", entityId: "5", metadata: { orderNumber: "O-105" } }),

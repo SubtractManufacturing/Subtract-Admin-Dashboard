@@ -134,7 +134,7 @@ describe("dismissing and restoring", () => {
     expect((await act(user, { intent: "restoreOrder", orderId: "2147483000" })).status).toBe(500);
   });
 
-  it.fails("BUG: restoring a quote that does not exist is reported as done", async () => {
+  it("reports a failure when the quote does not exist", async () => {
     const response = await act(user, { intent: "restoreQuote", quoteId: "2147483000" });
     expect(await response.json()).not.toMatchObject({ success: true });
   });
@@ -151,7 +151,7 @@ describe("events written by hand", () => {
     expect((await list(user, "&category=quality")).events.map(({ id }) => id)).toContain(event.id);
   });
 
-  it.fails("BUG: any staff member can write an audit event in a colleague's name", async () => {
+  it("are signed by whoever is signed in, whatever the form says", async () => {
     const response = await act(user, { ...manual, eventType: "user.role_changed", userEmail: admin.email });
     const { event } = await response.json();
     if (event) eventIds.push(event.id);
@@ -159,7 +159,7 @@ describe("events written by hand", () => {
   });
 });
 
-it.fails("BUG: a session renewed while saving on the Events page is not sent back to the browser", async () => {
+it("sends a session renewed while saving back to the browser", async () => {
   // The renewed refresh token replaces the old one, so the browser is left with a used one.
   const session = { ...supabaseSession(user), expires_at: Math.floor(Date.now() / 1000) - 60, expires_in: 0 };
   const cookie = `${SESSION_COOKIE}=base64-${Buffer.from(JSON.stringify(session)).toString("base64url")}`;

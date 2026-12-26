@@ -8,15 +8,17 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./organizations/gate.server", () => ({ requireTraffic: mocks.requireTraffic }));
-vi.mock("./supabase.server", () => ({
+vi.mock(import("./supabase.server"), async (importOriginal) => ({
+  ...(await importOriginal()),
   createServerClient: () => ({
     supabase: { auth: { getUser: mocks.getUser, signOut: mocks.signOut } },
     headers: new Headers({ "x-test": "1" }),
-  }),
+  }) as unknown as ReturnType<typeof createServerClient>,
 }));
 vi.mock("./users", () => ({ syncStaffUser: mocks.syncStaffUser }));
 
 import { getOptionalAuth, requireStaff } from "./auth.server";
+import type { createServerClient } from "./supabase.server";
 
 const request = new Request("http://localhost/quotes?tab=open");
 const supabaseUser = {

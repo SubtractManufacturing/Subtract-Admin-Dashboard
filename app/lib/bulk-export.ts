@@ -64,13 +64,26 @@ const CUSTOMER_KEYS: (keyof ExportCustomer)[] = [
 const VENDOR_EXTRA_KEYS = ["address", "notes", "discordId"] as const;
 const VENDOR_KEYS = [...CUSTOMER_KEYS, ...VENDOR_EXTRA_KEYS] as (keyof ExportVendor)[];
 
-function escapeCsvValue(value: unknown): string {
+/** Text a spreadsheet would run as a formula, with any apostrophes we or it put in front. */
+const FORMULA_TEXT = /^'*[=+\-@\t\r]/;
+
+/**
+ * One CSV cell. Text that starts like a formula gets a leading apostrophe,
+ * which makes a spreadsheet show it as text; {@link fromCsvCell} takes it off.
+ */
+export function toCsvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const s = String(value);
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+  let s = String(value);
+  if (typeof value === "string" && FORMULA_TEXT.test(s)) s = `'${s}`;
+  if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
+}
+
+/** Undoes the apostrophe {@link toCsvCell} adds, so an export imports unchanged. */
+export function fromCsvCell(text: string): string {
+  return text.startsWith("'") && FORMULA_TEXT.test(text) ? text.slice(1) : text;
 }
 
 export function toExportCustomer(row: {
@@ -148,7 +161,7 @@ export function toExportVendor(
 export function toCSV<T extends Record<string, unknown>>(rows: T[], columns: (keyof T)[]): string {
   const header = columns.map((c) => String(c)).join(",");
   const lines = rows.map((row) =>
-    columns.map((col) => escapeCsvValue(row[col as keyof T])).join(",")
+    columns.map((col) => toCsvCell(row[col as keyof T])).join(",")
   );
   return [header, ...lines].join("\n");
 }

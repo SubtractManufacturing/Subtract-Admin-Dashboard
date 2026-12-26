@@ -170,7 +170,7 @@ describe("writing events", () => {
     expect(await createBatchEvents([])).toEqual([]);
   });
 
-  it.fails("BUG: the old-event cleanup always reports 0 deleted", async () => {
+  it("the old-event cleanup reports how many events it deleted", async () => {
     // A 30-year cutoff, so no other test file's events are old enough to go.
     const event = await log({ entityType: fixture.next() }, "1990-01-01T00:00:00Z");
     const deleted = await deleteOldEvents(365 * 30);

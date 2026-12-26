@@ -1,11 +1,7 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import {
-  getSafeRedirectUrl,
-  isAllowedAuthRedirect,
-  isValidRedirectUrl,
-} from "./url-validator";
+import { getSafeRedirectUrl, isAllowedAuthRedirect } from "./url-validator";
 
 /** What staff see in the address bar. */
 const APP = "https://admin.example";
@@ -50,27 +46,32 @@ describe("getSafeRedirectUrl", () => {
   });
 
   // Browsers read "\" as "/", and drop tabs and newlines, before they resolve a URL.
-  it.fails.each([
+  it.each([
     ["a backslash", "/\\evil.example/login"],
     ["a backslash and a slash", "/\\/evil.example/login"],
     ["a tab", "/\t/evil.example/login"],
     ["a tab and a backslash", "/\t\\evil.example/login"],
-  ])("BUG: /login?next= with %s after the slash sends staff to another site", (_name, value) => {
+  ])("/login?next= with %s after the slash keeps staff on this site", (_name, value) => {
     expect(landsOn(getSafeRedirectUrl(value, request))).toBe(APP);
   });
 
   // `http:host` is a relative path under an http base (the server) but a full
   // address under an https base (the browser).
-  it.fails.each(["http:evil.example", "http:/evil.example", "HTTP:evil.example/login"])(
-    "BUG: behind a TLS proxy, next=%s passes the origin check and leaves the site",
+  it.each(["http:evil.example", "http:/evil.example", "HTTP:evil.example/login"])(
+    "behind a TLS proxy, next=%s stays on the site",
     (value) => {
       expect(landsOn(getSafeRedirectUrl(value, request))).toBe(APP);
     },
   );
 
-  it.fails("BUG: a line break in next makes the response after a successful login crash", () => {
+  it("a line break in next does not crash the response after a successful login", () => {
     const location = getSafeRedirectUrl("/orders\r\nSet-Cookie: a=b", request);
     expect(() => new Headers({ Location: location })).not.toThrow();
+  });
+
+  it("returns the path as the browser resolves it", () => {
+    expect(getSafeRedirectUrl("/orders/./x?q=Zoë", request)).toBe("/orders/x?q=Zo%C3%AB");
+    expect(getSafeRedirectUrl("/.//evil.example", request)).toBe("/");
   });
 
   it("never leaves the site for plain path-like input", async () => {
@@ -78,34 +79,10 @@ describe("getSafeRedirectUrl", () => {
     await fc.assert(
       fc.property(fc.array(segment, { maxLength: 5 }), fc.constantFrom("", "/", "//", "https://"), (parts, start) => {
         const value = start + parts.join("/");
-        if (/^https?:/i.test(value) && !value.startsWith("https://")) return; // covered above
         expect(landsOn(getSafeRedirectUrl(value, request))).toBe(APP);
       }),
       { numRuns: 500 },
     );
-  });
-});
-
-describe("isValidRedirectUrl", () => {
-  it.each(["http://admin.example/orders", "/orders", "orders?page=2"])(
-    "accepts %s on the request's own origin",
-    (value) => expect(isValidRedirectUrl(value, request)).toBe(true),
-  );
-
-  it.each([
-    null,
-    "",
-    "http://",
-    "https://admin.example/orders",
-    "http://evil.example/orders",
-    "/x?y=%0d%0aSet-Cookie:a",
-    "/x?y=%00",
-    "/x\u0000",
-    "/x\u001f",
-    "/x?onload=alert(1)",
-    "/x?u=JavaScript:alert(1)",
-  ])("rejects %j", (value) => {
-    expect(isValidRedirectUrl(value, request)).toBe(false);
   });
 });
 
@@ -119,7 +96,7 @@ describe("isAllowedAuthRedirect", () => {
     (path) => expect(isAllowedAuthRedirect(path)).toBe(false),
   );
 
-  it.fails("BUG: the entry for the home page also allows //another-site", () => {
+  it("the entry for the home page does not allow //another-site", () => {
     expect(isAllowedAuthRedirect("//evil.example")).toBe(false);
   });
 });

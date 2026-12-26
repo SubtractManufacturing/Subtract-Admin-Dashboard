@@ -44,6 +44,10 @@ describe("order changes", () => {
     expect(updated(fields, changes)).toBe(expected);
   });
 
+  it("a vendor pay change shows both amounts", () => {
+    expect(updated(["vendorPay"], { previousVendorPay: null, newVendorPay: "1250.00" })).toBe("Vendor Pay Updated | Not set → $1,250.00");
+  });
+
   it("shows delivery dates as calendar days in the shop's zone", () => {
     process.env.TZ = "America/New_York";
     const change = { old: null, new: "2026-06-15T04:00:00.000Z" };
@@ -56,7 +60,7 @@ describe("order changes", () => {
     );
   });
 
-  it.fails("BUG: staff west of New York see the delivery date one day early in the timeline", () => {
+  it("shows staff west of New York the same delivery date", () => {
     process.env.TZ = "America/Los_Angeles";
     expect(updated(["deliveryDate"], { deliveryDate: { old: null, new: "2026-06-15T04:00:00.000Z" } })).toBe(
       "Delivery Date Updated | Not set → 6/15/2026",

@@ -98,7 +98,7 @@ describe("inactivity expiry", () => {
     expect(headers.getSetCookie()).toEqual([]);
   });
 
-  it.fails("BUG: signing in again on /login after an inactivity expiry does not stick; the next page asks for a login again", async () => {
+  it("signing in again on /login after an inactivity expiry sticks", async () => {
     const createServerClient = await load("3600");
     // The browser dropped the activity cookie (Max-Age) but still has the session cookies.
     const login = createServerClient(requestWith(signedIn));
@@ -110,6 +110,14 @@ describe("inactivity expiry", () => {
 
     const next = createServerClient(requestWith(browserAfter(signedIn, login.headers)));
     expect((await next.supabase.auth.getUser()).data.user?.id).toBe(user.id);
+  });
+
+  it("keeps the secret an emailed link needs, so the link still works after an expiry", async () => {
+    const createServerClient = await load("3600");
+    const verifier = `${SESSION_COOKIE}-code-verifier`;
+    const cookies = { ...signedIn, [verifier]: "secret" };
+    const { headers } = createServerClient(requestWith(cookies));
+    expect(browserAfter(cookies, headers)).toEqual({ [verifier]: "secret" });
   });
 
   it("a first sign-in, with no old cookies, does stick", async () => {

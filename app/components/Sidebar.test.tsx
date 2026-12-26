@@ -117,7 +117,7 @@ describe("theme", () => {
     expect(isDark()).toBe(false);
   });
 
-  it.fails("BUG: the dark mode switch has no accessible name", async () => {
+  it("the dark mode switch has an accessible name", async () => {
     systemPrefers(false);
     const page = setup();
     await page.user.click(screen.getByRole("button", { name: /Ann/ }));
