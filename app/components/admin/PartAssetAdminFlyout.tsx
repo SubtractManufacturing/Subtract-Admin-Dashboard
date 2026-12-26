@@ -4,7 +4,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useFetcher, useMatches, useRevalidator } from "@remix-run/react";
+import { useFetcher, useMatches } from "@remix-run/react";
 import { PART_ASSET_ADMIN_INTENT } from "~/lib/part-asset-admin.shared";
 
 const CONVERSION_SUPPORTED_EXTENSIONS = ["step", "stp", "iges", "igs", "brep"];
@@ -80,7 +80,6 @@ function PartAssetAdminPanel({
   context: PartAssetAdminContext;
 }) {
   const fetcher = useFetcher<{ success?: boolean; error?: string }>();
-  const revalidator = useRevalidator();
   const [versions, setVersions] = useState<CadVersionRow[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionsError, setVersionsError] = useState<string | null>(null);
@@ -97,12 +96,6 @@ function PartAssetAdminPanel({
     },
     [action, fetcher]
   );
-
-  useEffect(() => {
-    if (fetcher.state === "idle" && fetcher.data?.success) {
-      revalidator.revalidate();
-    }
-  }, [fetcher.state, fetcher.data, revalidator]);
 
   const cadEntityForVersions =
     context.surface === "cad3d" ? context.entity : null;

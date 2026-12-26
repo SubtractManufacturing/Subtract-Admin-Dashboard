@@ -41,10 +41,11 @@ describe("useDownload", () => {
   });
 
   // The download route sends names as `filename="..."` with `"` escaped as `\"`.
-  it.fails.each([
-    ["an inch mark cuts off the name and its extension", String.raw`attachment; filename="Plate 2\" thick.step"`, 'Plate 2" thick.step'],
-    ["an apostrophe is lost", `attachment; filename="Bob's part.step"`, "Bob's part.step"],
-  ])("BUG: %s", async (_case, disposition, name) => {
+  it.each([
+    ["an inch mark", String.raw`attachment; filename="Plate 2\" thick.step"`, 'Plate 2" thick.step'],
+    ["a name outside ASCII", `attachment; filename="__.pdf"; filename*=UTF-8''%E5%9B%B3%E9%9D%A2.pdf`, "図面.pdf"],
+    ["an apostrophe", `attachment; filename="Bob's part.step"`, "Bob's part.step"],
+  ])("keeps %s in the name", async (_case, disposition, name) => {
     const { hook } = setup(() => file(disposition));
     await act(() => hook.current.download("/f"));
     expect(saved).toEqual([name]);

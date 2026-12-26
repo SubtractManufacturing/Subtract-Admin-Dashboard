@@ -138,6 +138,8 @@ describe("regenerate and clear", () => {
 
   it("clears the mesh from storage and keeps the CAD", async () => {
     const before = await cadState("part", mine.partId);
+    // The seeded quote part has the same files, and files in use are kept.
+    await db.update(quoteParts).set({ partMeshUrl: null, partFileUrl: null }).where(eq(quoteParts.id, mine.quotePartId));
     await submit(orderRoute(), { operation: "clearMeshAndThumbnail", partId: mine.partId });
     expect(await cadState("part", mine.partId)).toMatchObject({ mesh: null, cad: before.cad, status: "pending" });
     expect(await objectExists(before.mesh!)).toBe(false);
@@ -297,7 +299,7 @@ describe("deleting a technical drawing", () => {
     expect(await attachmentExists(drawing.id)).toBe(false);
   });
 
-  it.fails("BUG: deleting a protected drawing reports an error but has already destroyed the file", async () => {
+  it("refuses to delete a protected drawing and keeps its file", async () => {
     const drawing = await addDrawing("quote", mine, { isProtected: true });
     looseAttachments.push(drawing.id);
     const answer = await submit(quoteRoute(), {

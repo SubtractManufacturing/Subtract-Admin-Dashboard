@@ -8,6 +8,9 @@ import {
   createAttachment,
   deleteAttachment,
   deleteAttachmentByS3Key,
+  deleteAttachmentIfUnlinked,
+  deleteUnreferencedFile,
+  discardStoredFile,
   getAttachment,
   getAttachmentByS3Key,
   getOrderAttachments,
@@ -25,6 +28,7 @@ import {
   customerAttachments,
   customers,
   partModels,
+  parts,
   quoteAttachments,
   quotes,
   vendorAttachments,
@@ -33,6 +37,7 @@ import {
 import { getOrderByNumberWithAttachments, getOrderWithAttachments } from "./orders";
 import { getVendorWithAttachments } from "./vendors";
 import { createOrdersFixture } from "~/test/orders-fixture";
+import { ensureTestBucket, objectExists, putObject } from "~/test/services-s3";
 
 const fixture = createOrdersFixture("att");
 afterAll(() => fixture.cleanup());
@@ -177,6 +182,58 @@ describe("creating files", () => {
       { attachmentId: file.id, version: 1 },
     ]);
     await expect(linkAttachmentToPart(randomUUID(), file.id)).rejects.toThrow(/Failed to link attachment to part/);
+  });
+});
+
+describe("files that several records use", () => {
+  const stored = async (name = "a.step") => {
+    await ensureTestBucket();
+    return putObject(`${fixture.tag}/${randomUUID()}/${name}`);
+  };
+
+  it.each([
+    ["the key", (key: string) => key],
+    ["a customer page path", (key: string) => `/attachments/s3/${key}`],
+    ["a full URL", (key: string) => `https://s3.example/${process.env.S3_BUCKET}/${key}`],
+    ["an encoded URL", (key: string) => `https://s3.example/${process.env.S3_BUCKET}/${encodeURI(key)}`],
+  ])("are kept while a part has them as %s, and go with the last one", async (_form, storedAs) => {
+    const key = await stored("rev 2.step");
+    const part = await fixture.part({ partFileUrl: storedAs(key) });
+    await deleteUnreferencedFile(key);
+    expect(await objectExists(key)).toBe(true);
+    await db.update(parts).set({ partFileUrl: null }).where(eq(parts.id, part.id));
+    await deleteUnreferencedFile(storedAs(key));
+    expect(await objectExists(key)).toBe(false);
+  });
+
+  it("an attachment goes with its files when the last record lets go of it", async () => {
+    const [first, second] = [await fixture.order(), await fixture.order()];
+    const file = await fixture.attachment({ s3Key: await stored(), thumbnailS3Key: await stored("t.png") });
+    for (const order of [first, second]) await linkAttachmentToOrder(order.id, file.id);
+
+    await unlinkAttachmentFromOrder(first.id, file.id);
+    expect(await deleteAttachmentIfUnlinked(file.id)).toBe(false);
+    expect(await objectExists(file.s3Key)).toBe(true);
+
+    await unlinkAttachmentFromOrder(second.id, file.id);
+    expect(await deleteAttachmentIfUnlinked(file.id)).toBe(true);
+    expect(await getAttachment(file.id)).toBeNull();
+    expect([await objectExists(file.s3Key), await objectExists(file.thumbnailS3Key!)]).toEqual([false, false]);
+  });
+
+  it("a replaced thumbnail takes its attachment record along, but not a drawing still on file", async () => {
+    const order = await fixture.order();
+    const [thumbnail, drawing] = [
+      await fixture.attachment({ s3Key: await stored("t.png") }),
+      await fixture.attachment({ s3Key: await stored("d.png") }),
+    ];
+    await linkAttachmentToOrder(order.id, drawing.id);
+    await discardStoredFile(thumbnail.s3Key);
+    await discardStoredFile(drawing.s3Key);
+    expect(await getAttachment(thumbnail.id)).toBeNull();
+    expect(await objectExists(thumbnail.s3Key)).toBe(false);
+    expect(await getAttachment(drawing.id)).not.toBeNull();
+    expect(await objectExists(drawing.s3Key)).toBe(true);
   });
 });
 

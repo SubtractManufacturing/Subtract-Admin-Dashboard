@@ -101,6 +101,23 @@ function using(kind: Kind) {
   };
 }
 
+it("an accepted quote's CAD can be neither revised nor rolled back", async () => {
+  const kind = kinds["quote part"];
+  const routes = using(kind);
+  const { id } = await routes.withCad();
+  await routes.revise(id, file("rev B", "bracket.step"));
+  const before = await kind.read(id);
+  const [original] = (await routes.versions(id)).filter((version) => version.version === 1);
+  await db.update(quotes).set({ status: "Accepted" }).where(eq(quotes.id, Number(before.page.id)));
+
+  for (const response of [await routes.revise(id, file("rev C", "bracket.step")), await routes.restore(id, original.id)]) {
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/accepted/);
+  }
+  expect(await kind.read(id)).toEqual(before);
+  expect(await routes.versions(id)).toHaveLength(2);
+});
+
 describe.each(Object.entries(kinds))("CAD revisions of an %s", (_name, kind) => {
   const routes = using(kind);
 
@@ -130,6 +147,17 @@ describe.each(Object.entries(kinds))("CAD revisions of an %s", (_name, kind) => 
     await routes.revise(id, file("rev C", "bracket.step"));
     const versions = (await routes.versions(id)).sort((a, b) => a.version - b.version);
     expect(await Promise.all(versions.map((version) => fetchSigned(version.downloadUrl)))).toEqual(["rev A", "rev B", "rev C"]);
+  });
+
+  it("keeps every upload when several people revise at once under one name", async () => {
+    const { id } = await routes.withCad();
+    const texts = ["rev B", "rev C", "rev D"];
+    await Promise.all(texts.map((text) => routes.revise(id, file(text, "bracket.step"))));
+    const versions = await routes.versions(id);
+    const contents = await Promise.all(versions.map((version) => fetchSigned(version.downloadUrl)));
+    expect([...contents].sort()).toEqual(["rev A", ...texts]);
+    const current = versions.findIndex((version) => version.isCurrentVersion);
+    expect(await storedText((await kind.read(id)).cad)).toBe(contents[current]);
   });
 
   it("restores an older revision and can go forward again", async () => {
@@ -209,7 +237,7 @@ describe.each(Object.entries(kinds))("CAD revisions of an %s", (_name, kind) => 
 });
 
 describe("revisions and the order", () => {
-  it.fails("BUG: a revision uploaded under the same file name is lost on acceptance; the order gets the old CAD", async () => {
+  it("a revision uploaded under the same file name is the CAD the order gets", async () => {
     const customer = await records.customer();
     const quote = await records.quote(customer.id);
     const onQuote = (form: Record<string, string | Blob>) =>
@@ -227,7 +255,7 @@ describe("revisions and the order", () => {
     expect(await storedText((await kinds["order part"].read(ordered.partId!)).cad)).toBe("rev B");
   });
 
-  it.fails("BUG: revising a part uploaded on the customer page makes its original CAD unreachable", async () => {
+  it("revising a part uploaded on the customer page keeps its original CAD downloadable", async () => {
     const routes = using(kinds["order part"]);
     const key = await storeText(`orders/${randomUUID()}/part.step`, "original");
     const id = await kinds["order part"].create({ partFileUrl: `/attachments/s3/${key}` });
@@ -236,7 +264,7 @@ describe("revisions and the order", () => {
     expect(await fetchSigned(original.downloadUrl)).toBe("original");
   });
 
-  it.fails("BUG: opening the version list of a drawing-only part records the placeholder model as its first CAD", async () => {
+  it("the version list of a drawing-only part does not count the placeholder model as its CAD", async () => {
     const placeholder = await storeText(`placeholder/${randomUUID()}.step`, "placeholder");
     const id = await kinds["quote part"].create({ partFileUrl: placeholder });
     await db.update(quoteParts).set({ specifications: { usesPlaceholderCad: true, primarySource: "drawing_only" } }).where(eq(quoteParts.id, id));

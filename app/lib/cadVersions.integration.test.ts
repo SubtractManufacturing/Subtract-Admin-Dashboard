@@ -19,7 +19,7 @@ const fixture = createOrdersFixture("cad");
 afterAll(() => fixture.cleanup());
 
 const file = (name: string) => ({
-  s3Key: `parts/${fixture.tag}/${name}`,
+  s3Key: `parts/${fixture.tag}/${randomUUID()}/${name}`,
   fileName: name,
   fileSize: 10,
   contentType: "application/step",
@@ -107,7 +107,7 @@ describe("CAD versions", () => {
     expect(await currents(part.id)).toEqual([2]);
   });
 
-  it.fails("BUG: two people revising a part at once get the same version number, both current", async () => {
+  it("numbers the uploads of people who revise a part at once, and keeps one current", async () => {
     const { part, user } = await seed(1);
     await Promise.all(
       ["a.step", "b.step", "c.step"].map((name) => createCadVersion("part", part.id, file(name), user.id, user.email)),

@@ -48,7 +48,7 @@ it("queues pending parts ten at a time until none are left", async () => {
   expect(new Set(sendCadConversionJob.mock.calls.map(([job]) => job.entityId)).size).toBe(12);
 });
 
-it.fails("BUG: ten pending parts without a CAD file block 'convert pending' for every other part", async () => {
+it("pending parts without a CAD file do not hold up the others", async () => {
   await addParts(10, null);
   await addParts(1, "parts/x/source/a.step");
   for (let i = 0; i < 3; i++) await handleBatchConversion("convert-pending");

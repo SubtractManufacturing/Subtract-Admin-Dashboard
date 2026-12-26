@@ -41,7 +41,13 @@ function sizeFromMinMax(min: Vector3, max: Vector3): MeshSizeMm | null {
 
 export function boundingBoxFromStlBuffer(buffer: Buffer): MeshSizeMm | null {
   const header = buffer.subarray(0, 80).toString("utf8");
-  const isAscii = header.trim().toLowerCase().startsWith("solid");
+  // Binary files may start with "solid" too, but only they have exactly the
+  // length their triangle count gives.
+  const isBinary =
+    buffer.length >= 84 &&
+    buffer.length === 84 + buffer.readUInt32LE(80) * 50;
+  const isAscii =
+    !isBinary && header.trim().toLowerCase().startsWith("solid");
 
   const { min, max } = emptyMinMax();
 

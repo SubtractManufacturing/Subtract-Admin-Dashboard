@@ -185,6 +185,11 @@ export async function deleteFile(key: string): Promise<void> {
   await getS3Client().send(command)
 }
 
+/** Escapes a key for use in a URL path; the slashes between folders stay. */
+export function encodeS3KeyForUrl(key: string): string {
+  return key.split('/').map(encodeURIComponent).join('/')
+}
+
 /**
  * Copy a file within S3 from source key to destination key
  */
@@ -195,17 +200,19 @@ export async function copyFile(sourceKey: string, destinationKey: string): Promi
 
   const command = new CopyObjectCommand({
     Bucket: S3_BUCKET,
-    CopySource: `${S3_BUCKET}/${sourceKey}`,
+    // S3 decodes CopySource like a URL path.
+    CopySource: `${S3_BUCKET}/${encodeS3KeyForUrl(sourceKey)}`,
     Key: destinationKey,
   })
 
   await getS3Client().send(command)
 }
 
-export async function getDownloadUrl(key: string, expiresIn = 3600): Promise<string> {
+/** Accepts an S3 key or any stored form of it (see extractS3Key). */
+export async function getDownloadUrl(keyOrUrl: string, expiresIn = 3600): Promise<string> {
   const command = new GetObjectCommand({
     Bucket: S3_BUCKET,
-    Key: key,
+    Key: extractS3Key(keyOrUrl),
   })
 
   return getSignedUrl(getS3Client(), command, { expiresIn })
@@ -268,7 +275,7 @@ export async function uploadToS3(
 
     // Return the S3 URL
     const baseUrl = S3_ENDPOINT || `https://s3.${S3_REGION}.amazonaws.com`;
-    return `${baseUrl}/${S3_BUCKET}/${key}`;
+    return `${baseUrl}/${S3_BUCKET}/${encodeS3KeyForUrl(key)}`;
   } catch (error) {
     console.error('Error uploading to S3:', error);
     return null;
@@ -297,42 +304,42 @@ function stripLeadingBucketIfPresent(key: string): string {
   return key;
 }
 
+/** The customer page stores uploads as `/attachments/s3/{objectKey}`. */
+const PROXY_PATH_PREFIX = 'attachments/s3/';
+
+/**
+ * The object key in the path of a stored URL. Signed URLs and URLs written by
+ * uploadToS3 are percent-encoded; older rows hold the key unescaped, which shows
+ * in characters an encoded URL cannot contain.
+ */
+function decodeStoredPath(path: string): string {
+  if (/[^\x21-\x7e]|#/.test(path)) return path;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 /**
  * Extract S3 key from a URL or return as-is if already a key.
- * Handles presigned URLs, full S3 URLs, Supabase storage URLs, and plain keys.
+ * Handles presigned URLs, full S3 URLs, Supabase storage URLs, `/attachments/s3/` paths, and plain keys.
  */
 export function extractS3Key(urlOrKey: string): string {
-  if (!urlOrKey.startsWith('http')) {
-    let k = stripSupabaseStoragePrefix(urlOrKey);
-    k = stripLeadingBucketIfPresent(k);
-    return k;
+  const url = urlOrKey.match(/^https?:\/\/[^/?]+([^?]*)/s);
+  let key = stripSupabaseStoragePrefix(url ? decodeStoredPath(url[1]) : urlOrKey);
+  if ((url || urlOrKey.startsWith('/')) && key.startsWith(PROXY_PATH_PREFIX)) {
+    key = key.slice(PROXY_PATH_PREFIX.length);
   }
+  key = stripLeadingBucketIfPresent(key);
+  // Part files stored as a URL of another bucket name, or with the folder repeated.
+  return (url && key.match(/^.*\/((?:quote-)?parts\/.+)$/s)?.[1]) || key;
+}
 
-  try {
-    const url = new URL(urlOrKey);
-    const pathname = url.pathname;
-
-    if (pathname.includes('/storage/v1/s3/')) {
-      let k = stripSupabaseStoragePrefix(pathname);
-      k = stripLeadingBucketIfPresent(k);
-      return k;
-    }
-
-    const pathParts = pathname.split('/');
-    const cleanParts = pathParts.filter(Boolean);
-
-    if (cleanParts[0] === S3_BUCKET) {
-      return cleanParts.slice(1).join('/');
-    }
-
-    return cleanParts.join('/');
-  } catch {
-    if (urlOrKey.includes(`${S3_BUCKET}/`)) {
-      const parts = urlOrKey.split(`${S3_BUCKET}/`);
-      return parts[1] || urlOrKey;
-    }
-    return urlOrKey;
-  }
+/** Whether S3 answered that the object does not exist, rather than failing to answer. */
+export function isMissingObjectError(error: unknown): boolean {
+  const { name, $metadata } = (error ?? {}) as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return name === 'NoSuchKey' || name === 'NotFound' || (name !== 'NoSuchBucket' && $metadata?.httpStatusCode === 404);
 }
 
 /**

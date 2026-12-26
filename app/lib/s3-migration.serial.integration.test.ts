@@ -24,7 +24,7 @@ vi.hoisted(() => {
 
 let seeds: SeededParts[] = [];
 const partAt = async (partFileUrl: string) => {
-  const seeded = await seedParts({ partFileUrl });
+  const seeded = await seedParts({ partFileUrl }, "quote_part");
   seeds.push(seeded);
   return seeded.quotePartId;
 };
@@ -73,7 +73,7 @@ describe("moving quote files out of the old folder", () => {
     expect((await cadState("quote_part", id)).cad).toBe(old);
   });
 
-  it.fails("BUG: when two quote parts share an old file, the second one loses it", async () => {
+  it("gives each of two quote parts that share an old file its own copy", async () => {
     const old = await putObject(`quotes/${randomUUID()}.step`, "cad");
     const ids = [await partAt(old), await partAt(old)];
     await consolidateQuoteFiles();
@@ -98,7 +98,7 @@ describe("emptying the old folder", () => {
     expect(await objectExists(similar)).toBe(true);
   });
 
-  it.fails("BUG: it deletes files that order parts, or full-URL quote parts, still use", async () => {
+  it("keeps files that order parts, or full-URL quote parts, still use", async () => {
     const orderCad = await putObject(`quotes/${randomUUID()}.step`);
     const quoteCad = await putObject(`quotes/${randomUUID()}.step`);
     const seeded = await seedParts({ partFileUrl: orderCad });

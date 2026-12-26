@@ -55,8 +55,8 @@ const services = mockServices();
 const seeds: SeededParts[] = [];
 const NO_PLACEHOLDER = { cadUrl: null, meshUrl: null, conversionStatus: null };
 
-async function seed(files?: Parameters<typeof seedParts>[0]) {
-  const seeded = await seedParts(files);
+async function seed(...args: Parameters<typeof seedParts>) {
+  const seeded = await seedParts(...args);
   seeds.push(seeded);
   return seeded;
 }
@@ -140,24 +140,15 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
         }),
       ),
     );
-  if (run === convertPartInProcess) {
-    it.fails("BUG: a mesh name with spaces or slashes from the service is stored as is and cannot be opened", async () => {
-      const { id, cadKey } = await withCad();
-      oddName();
-      const { meshUrl } = await run(id, cadKey);
-      await expect(downloadFromS3(meshUrl!).then(String)).resolves.toBe("mesh");
-    });
-  } else {
-    it("keeps a mesh with an odd name in the part's own folder, and it opens", async () => {
-      const { id, cadKey } = await withCad();
-      oddName();
-      const { meshUrl } = await run(id, cadKey);
-      expect(extractS3Key(meshUrl!)).toBe(`${folder}/${id}/mesh/....rev-2final.glb`);
-      expect((await downloadFromS3(meshUrl!)).toString()).toBe("mesh");
-    });
-  }
+  it("keeps a mesh with an odd name in the part's own folder, and it opens", async () => {
+    const { id, cadKey } = await withCad();
+    oddName();
+    const { meshUrl } = await run(id, cadKey);
+    expect(extractS3Key(meshUrl!)).toBe(`${folder}/${id}/mesh/....rev-2final.glb`);
+    expect((await downloadFromS3(meshUrl!)).toString()).toBe("mesh");
+  });
 
-  it.fails("BUG: a conversion that finishes after a new revision was uploaded shows the old shape on the new CAD", async () => {
+  it("drops the result of a conversion that finishes after a new revision was uploaded", async () => {
     const { id, cadKey } = await withCad();
     const revision = await putObject(`${folder}/${id}/source/v2/bracket.step`, "rev 2");
     services.use(
@@ -203,7 +194,7 @@ describe.each(queueing)("queueing a conversion: %s", (kind, folder, trigger) => 
     expect(await cadState(kind, id)).toMatchObject({ status: "failed", error: "Failed to enqueue conversion job" });
   });
 
-  it.fails("BUG: when the queue is down the part stays 'queued' although no job exists", async () => {
+  it("marks the part failed when the queue is down", async () => {
     sendCadConversionJob.mockRejectedValue(new Error("queue database is down"));
     const id = idOf(await seed());
     await trigger(id, `${folder}/${id}/source/a.step`).catch(() => undefined);
@@ -226,7 +217,7 @@ describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, rem
       partMeshUrl: await putObject(`${base}/mesh/a.glb`),
       thumbnailUrl: await putObject(`${base}/thumbnails/a.png`),
     };
-    const seeded = await seed(files);
+    const seeded = await seed(files, kind);
     return { files, base, id: kind === "part" ? seeded.partId : seeded.quotePartId };
   }
 
@@ -266,7 +257,7 @@ describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, rem
 
   it("removes a thumbnail uploaded on the customer page, which lives under orders/", async () => {
     const thumbnailUrl = await putObject(`orders/${randomUUID()}/1700-part-thumbnail-a.png`);
-    const seeded = await seed({ thumbnailUrl });
+    const seeded = await seed({ thumbnailUrl }, kind);
     const id = kind === "part" ? seeded.partId : seeded.quotePartId;
     await removeMesh(id, ...user, "admin");
     expect(await objectExists(thumbnailUrl)).toBe(false);
@@ -295,7 +286,7 @@ describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, rem
 
 describe("files shared between a quote and its order", () => {
   // convertQuoteToOrder keeps the quote's own key on the part when the S3 copy fails.
-  it.fails("BUG: revising an order part deletes the mesh its quote still shows", async () => {
+  it("revising an order part keeps the mesh its quote still shows", async () => {
     const shared = await putObject(`quote-parts/${randomUUID()}/mesh/a.glb`);
     const { partId, quotePartId } = await seed({ partMeshUrl: shared });
     await deletePartMesh(partId, null as unknown as string, "staff@staff.example", "revision");
@@ -355,13 +346,13 @@ describe("links to view and download", () => {
     expect(await getQuotePartConversionStatus(nobody)).toBeNull();
   });
 
-  it.fails("BUG: the CAD of a part uploaded on the customer page cannot be downloaded", async () => {
+  it("opens the CAD of a part uploaded on the customer page", async () => {
     const key = await putObject(`orders/${randomUUID()}/1700-part-bracket.step`, "customer cad");
     const { partId } = await seed({ partFileUrl: `/attachments/s3/${key}` });
     expect(await body(await getPartCadUrl(partId))).toBe("customer cad");
   });
 
-  it.fails("BUG: the CAD of a part uploaded on the customer page is never converted", async () => {
+  it("converts the CAD of a part uploaded on the customer page", async () => {
     const key = await putObject(`orders/${randomUUID()}/1700-part-bracket.step`, "customer cad");
     const { partId } = await seed({ partFileUrl: `/attachments/s3/${key}` });
     expect(await convertPartInProcess(partId, `/attachments/s3/${key}`)).toMatchObject({ success: true });
@@ -433,7 +424,7 @@ describe("converting again by hand", () => {
     expect(await handleBatchConversion(action, ids)).toMatchObject({ success: false });
   });
 
-  it.fails("BUG: a part the queue refused in a batch stays 'queued' for good", async () => {
+  it("marks a part the queue refused in a batch failed", async () => {
     sendCadConversionJob.mockResolvedValue(null);
     const { partId } = await seed({ partFileUrl: "parts/x/source/a.step" });
     await handleBatchConversion("convert-selected", [partId]);

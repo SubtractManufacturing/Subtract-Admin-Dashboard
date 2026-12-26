@@ -1,7 +1,8 @@
 import "~/test/route-stage";
 import { randomUUID } from "node:crypto";
+import { S3Client } from "@aws-sdk/client-s3";
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/lib/db";
 import { eventLogs, quoteParts } from "~/lib/db/schema";
@@ -82,34 +83,68 @@ describe("attachment download", () => {
     }
   });
 
-  it.fails("BUG: a malformed attachment id crashes with a 500 instead of a 404", async () => {
+  it("answers 404 for a malformed attachment id", async () => {
     expect(await statusOf("attachment/not-a-uuid")).toBe(404);
   });
 
-  it.fails("BUG: an attachment whose stored file is gone crashes with a 500 instead of a 404", async () => {
+  it("answers 404 for an attachment whose stored file is gone", async () => {
     const file = await records.attachment();
     expect(await statusOf(`attachment/${file.id}`)).toBe(404);
   });
 
   // U+202F is what macOS puts before "PM" in every screenshot name.
-  it.fails.each(["Screenshot 2026-01-05 at 3.45.12\u202fPM.png", "図面.pdf", "Bracket – Rev B.pdf"])(
-    "BUG: a file named %j cannot be downloaded",
+  it.each(["Screenshot 2026-01-05 at 3.45.12\u202fPM.png", "図面.pdf", "Bracket – Rev B.pdf"])(
+    "downloads a file named %j under that name",
     async (fileName) => {
       const file = await records.attachment({ text: "content", fileName });
       expect(await statusOf(`attachment/${file.id}`)).toBe(200);
+      const disposition = (await get(`attachment/${file.id}`)).headers.get("Content-Disposition")!;
+      expect(decodeURIComponent(disposition.split("filename*=UTF-8''")[1])).toBe(fileName);
     },
   );
 
-  it.fails.each([
+  it.each([
     ["quote.html", "text/html"],
     ["logo.svg", "image/svg+xml"],
-  ])("BUG: an uploaded %s runs as a page on the app's own origin when opened inline", async (fileName, contentType) => {
+  ])("never runs an uploaded %s as a page on the app's own origin", async (fileName, contentType) => {
     const file = await records.attachment({ text: "<script>1</script>", fileName, contentType });
     const response = await get(`attachment/${file.id}?inline`);
     const sandboxed = /sandbox/.test(response.headers.get("Content-Security-Policy") ?? "");
     const inert = !/html|svg|xml/.test(response.headers.get("Content-Type") ?? "");
     const forced = /^attachment/.test(response.headers.get("Content-Disposition") ?? "");
     expect(sandboxed || inert || forced).toBe(true);
+  });
+});
+
+describe("opening an attachment inline", () => {
+  const open = async (fileName: string, contentType: string) => {
+    const file = await records.attachment({ text: "x", fileName, contentType });
+    const { headers } = await get(`attachment/${file.id}?inline`);
+    expect(headers.get("X-Content-Type-Options")).toBe("nosniff");
+    return [headers.get("Content-Type"), headers.get("Content-Disposition")!.split(";")[0]];
+  };
+
+  it.each([
+    ["photo.JPG", "image/jpeg", "image/jpeg"],
+    ["po.pdf", "application/octet-stream", "application/pdf"],
+    ["notes.txt", "text/plain; charset=utf-8", "text/plain"],
+    ["really-a-page.pdf", "text/html", "application/pdf"],
+  ])("shows %s, stored as %s, as %s", async (fileName, stored, type) => {
+    expect(await open(fileName, stored)).toEqual([type, "inline"]);
+  });
+
+  it.each([
+    ["page.html", "text/html"],
+    ["page.xhtml", "application/xhtml+xml"],
+    ["data.xml", "text/xml"],
+    ["script.js", "text/javascript"],
+    ["unknown", "constructor"],
+  ])("only downloads %s, stored as %s", async (fileName, stored) => {
+    expect(await open(fileName, stored)).toEqual(["application/octet-stream", "attachment"]);
+  });
+
+  it("keeps the type of an SVG, which the image viewer needs, but never as a page", async () => {
+    expect(await open("logo.svg", "image/svg+xml")).toEqual(["image/svg+xml", "attachment"]);
   });
 });
 
@@ -221,22 +256,22 @@ describe("quote file bundle", () => {
     expect((await get("quote/abc")).status).toBe(400);
   });
 
-  it.fails("BUG: a quote that does not exist crashes with a 500 instead of a 404", async () => {
+  it("answers 404 for a quote that does not exist", async () => {
     expect(await statusOf("quote/2000000000")).toBe(404);
   });
 
-  it.fails("BUG: a quote with no parts crashes with a 500 instead of saying there is nothing to download", async () => {
+  it("says there is nothing to download for a quote with no parts", async () => {
     const { quote } = await quoteWithParts();
     expect(await statusOf(`quote/${quote.id}`)).toBeLessThan(500);
   });
 
-  it.fails("BUG: two parts with the same name overwrite each other when the bundle is extracted", async () => {
+  it("keeps two parts with the same name apart", async () => {
     const { quote } = await quoteWithParts("Bracket", "Bracket");
     const names = (await zipOf(quote.id)).entries.map((entry) => entry.name);
     expect(new Set(names).size).toBe(2);
   });
 
-  it.fails("BUG: a drawing's file name can place a file outside the folder the bundle is extracted to", async () => {
+  it("keeps every file inside the folder the bundle is extracted to, whatever a drawing is called", async () => {
     const { quote, parts } = await quoteWithParts("Bracket");
     await records.attachment({ text: "x", fileName: "../../../.bashrc", quotePartId: parts[0].id });
     const { entries } = await zipOf(quote.id);
@@ -244,13 +279,42 @@ describe("quote file bundle", () => {
     expect(entries.filter((entry) => entry.name.split("/").includes(".."))).toEqual([]);
   });
 
-  it.fails("BUG: a bundle silently omits a CAD file that could not be fetched", async () => {
+  it("names a CAD file that is gone from storage in the bundle", async () => {
     const { id } = await records.customer();
     const quote = await records.quote(id);
     await records.quotePart(quote.id, { partName: "Lost", partFileUrl: `quote-parts/${randomUUID()}/source/lost.step` });
     const response = await get(`quote/${quote.id}`);
     const mentioned = response.status === 200 && readZip(await bytes(response)).length > 0;
     expect(response.status >= 400 || mentioned).toBe(true);
+  });
+});
+
+describe("quote file bundle with files gone", () => {
+  it("lists what is missing next to the files that are there", async () => {
+    const quote = await records.quote((await records.customer()).id);
+    await records.quotePart(quote.id, { partName: "Kept", partFileUrl: await storeText(`quote-parts/${randomUUID()}/source/a.step`, "cad") });
+    await records.quotePart(quote.id, { partName: "Lost", partFileUrl: `quote-parts/${randomUUID()}/source/lost.step` });
+    const entries = readZip(await bytes(await get(`quote/${quote.id}`)));
+    expect(entries.map((entry) => entry.name).sort()).toEqual(["Kept/Kept.step", "MISSING FILES.txt"]);
+    expect(entries.find((entry) => entry.name === "MISSING FILES.txt")!.text).toContain("Lost/Lost.step");
+  });
+
+  it("gives no bundle at all when storage does not answer", async () => {
+    const quote = await records.quote((await records.customer()).id);
+    await records.quotePart(quote.id, { partFileUrl: await storeText(`quote-parts/${randomUUID()}/source/a.step`, "cad") });
+    const send = vi.spyOn(S3Client.prototype, "send").mockRejectedValue(new Error("ECONNREFUSED") as never);
+    const response = await get(`quote/${quote.id}`);
+    send.mockRestore();
+    expect(response.status).toBe(502);
+    expect(await response.text()).toMatch(/Try again/);
+  });
+
+  it("keeps two drawings with the same name apart", async () => {
+    const quote = await records.quote((await records.customer()).id);
+    const part = await records.quotePart(quote.id, { partName: "Plate" });
+    for (const fileName of ["Front.pdf", "front.pdf"]) await records.attachment({ text: fileName, fileName, quotePartId: part.id });
+    const names = readZip(await bytes(await get(`quote/${quote.id}`))).map((entry) => entry.name.toLowerCase()).sort();
+    expect(names).toEqual(["plate/drawings/front (2).pdf", "plate/drawings/front.pdf"]);
   });
 });
 

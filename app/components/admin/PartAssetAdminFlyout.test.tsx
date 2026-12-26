@@ -104,10 +104,10 @@ describe("PartAssetAdminTrigger", () => {
     expect(await screen.findByText("No CAD file")).toBeVisible();
   });
 
-  it.fails("BUG: after one successful action the page reloads its data without end", async () => {
+  it("reloads the page data once after a successful action, not without end", async () => {
     const page = setup(drawing);
     await page.click("Delete drawing");
-    await waitFor(() => expect(page.revalidations()).toBeGreaterThan(1));
+    await waitFor(() => expect(page.revalidations()).toBe(1));
     expect(await page.keepsReloading()).toBe(false);
   });
 });

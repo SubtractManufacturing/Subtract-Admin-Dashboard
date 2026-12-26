@@ -105,7 +105,7 @@ endsolid test`;
     expect(boundingBoxFromStlBuffer(buffer)).toBeNull();
   });
 
-  it.fails("BUG: a binary STL whose header starts with 'solid' (SolidWorks writes these) gets no size", () => {
+  it("measures a binary STL whose header starts with 'solid', as SolidWorks writes them", () => {
     expect(boundingBoxFromStlBuffer(binaryStl(BLOCK, "solid bracket"))).toEqual({ x: 10, y: 20, z: 40 });
   });
 });

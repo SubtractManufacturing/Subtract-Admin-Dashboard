@@ -67,7 +67,7 @@ describe("submitting a file", () => {
     expect(await service.submitConversion(Buffer.from("x"), "a.step")).toBeNull();
   });
 
-  it.fails("BUG: a service that accepts the file but never answers holds the job forever; CONVERSION_API_TIMEOUT is ignored", async () => {
+  it("gives up on a service that accepts the file but never answers", async () => {
     services.use(http.post(`${CONVERSION_TEST_URL}/convert`, async () => {
       await delay("infinite");
       return HttpResponse.json({});
@@ -79,7 +79,7 @@ describe("submitting a file", () => {
     expect(result).toBeNull();
   });
 
-  it.fails("BUG: an answer without a job id counts as an accepted job", async () => {
+  it("does not count an answer without a job id as an accepted job", async () => {
     services.use(http.post(`${CONVERSION_TEST_URL}/convert`, () => HttpResponse.json({ detail: "queue full" })));
     expect(await service.submitConversion(Buffer.from("x"), "a.step")).toBeNull();
   });

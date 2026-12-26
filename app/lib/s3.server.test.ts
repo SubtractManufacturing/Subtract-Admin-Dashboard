@@ -181,9 +181,8 @@ describe("extractS3Key", () => {
     );
   });
 
-  // uploadToS3 stores the key unescaped in the URL; reading it back escapes it.
-  it.fails.each(["my part.glb", "bracket#2.glb", "pi\u00e8ce.glb"])(
-    "BUG: a stored mesh URL for %j points at a different object when read back",
+  it.each(["my part.glb", "bracket#2.glb", "pi\u00e8ce.glb", "50%25 off?.glb"])(
+    "reads back the key of a stored mesh URL for %j",
     async (name) => {
       vi.spyOn(S3Client.prototype, "send").mockResolvedValue({} as never);
       const key = `parts/1/mesh/${name}`;
@@ -192,7 +191,14 @@ describe("extractS3Key", () => {
     },
   );
 
-  it.fails("BUG: CAD uploaded on the customer page (/attachments/s3/<key>) is looked up under the wrong key", () => {
+  it.each(["my part.glb", "bracket#2.glb", "pi\u00e8ce.glb", "50% off.glb"])(
+    "finds the key in an older URL that holds %j unescaped",
+    (name) => {
+      expect(s3.extractS3Key(`https://s3.us-east-1.amazonaws.com/test-bucket/parts/1/mesh/${name}`)).toBe(`parts/1/mesh/${name}`);
+    },
+  );
+
+  it("finds the key of CAD uploaded on the customer page (/attachments/s3/<key>)", () => {
     expect(s3.extractS3Key("/attachments/s3/orders/c1/1700-part-9-bracket.step")).toBe(
       "orders/c1/1700-part-9-bracket.step",
     );
