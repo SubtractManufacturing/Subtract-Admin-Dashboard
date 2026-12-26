@@ -129,6 +129,9 @@
     "vitest": "^4.1.5"
   },
   "overrides": {
+    "html-to-text": {
+      "htmlparser2": "^12.0.0"
+    },
     "rollup": "npm:@rollup/wasm-node",
     "glob": "^10.5.0",
     "@remix-run/router": "1.23.4",
