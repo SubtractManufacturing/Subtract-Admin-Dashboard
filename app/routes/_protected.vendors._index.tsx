@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { Archive } from "lucide-react"
 import { listVendorCandidates } from "~/lib/organizations/accounts.server"
 import { isUnlocked } from "~/lib/organizations/gate.server";
@@ -6,7 +7,7 @@ import { useLoaderData, useFetcher, Link } from "@remix-run/react"
 import { useState } from "react"
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node"
 
-import { getVendors, createVendor, updateVendor, archiveVendor } from "~/lib/vendors"
+import { getVendor, getVendors, createVendor, updateVendor, archiveVendor } from "~/lib/vendors"
 import type { Vendor, VendorInput, VendorEventContext } from "~/lib/vendors"
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server"
 
@@ -39,7 +40,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { user, userDetails } = await requireAuth(request)
+  const { user, userDetails, headers } = await requireAuth(request)
   const formData = await request.formData()
   const intent = formData.get("intent")
 
@@ -51,15 +52,15 @@ export async function action({ request }: ActionFunctionArgs) {
   try {
     switch (intent) {
       case "createFromCustomer": {
-        if (!await isUnlocked()) return json({ error: "Locked until Unlock" }, { status: 409 })
+        if (!await isUnlocked()) return withAuthHeaders(json({ error: "Locked until Unlock" }, { status: 409 }), headers)
         const fromCustomerId = String(formData.get("customerId") ?? "")
-        if (!fromCustomerId) return json({ error: "Choose a customer." }, { status: 400 })
+        if (!fromCustomerId) return withAuthHeaders(json({ error: "Choose a customer." }, { status: 400 }), headers)
         try {
           const vendor = await createVendor({}, eventContext, { fromCustomerId })
-          return redirect(`/vendors/${vendor.id}`)
+          return withAuthHeaders(redirect(`/vendors/${vendor.id}`), headers)
         } catch (error) {
           console.error("Could not add vendor from customer", error)
-          return json({ error: "Could not add this vendor. Check that the customer is still active and has no vendor account." }, { status: 409 })
+          return withAuthHeaders(json({ error: "Could not add this vendor. Check that the customer is still active and has no vendor account." }, { status: 409 }), headers)
         }
       }
       case "create": {
@@ -80,13 +81,18 @@ export async function action({ request }: ActionFunctionArgs) {
           discordId: formData.get("discordId") as string || null,
         }
         const newVendor = await createVendor(vendorData, eventContext)
-        return redirect(`/vendors/${newVendor.id}`)
+        return withAuthHeaders(redirect(`/vendors/${newVendor.id}`), headers)
       }
       case "update": {
         const id = String(formData.get("id") ?? "")
+        const displayName = formData.get("displayName") as string
+        const companyName = formData.get("companyName") as string || null
+        // A business has one name, shown in both fields: the one that was edited wins.
+        const onlyDisplayNameChanged =
+          !!displayName && !!companyName && companyName === (await getVendor(id))?.companyName
         const vendorData: Partial<VendorInput> = {
-          displayName: formData.get("displayName") as string,
-          companyName: formData.get("companyName") as string || null,
+          displayName,
+          companyName: onlyDisplayNameChanged ? displayName : companyName,
           contactName: formData.get("contactName") as string || null,
           email: formData.get("email") as string || null,
           phone: formData.get("phone") as string || null,
@@ -95,17 +101,17 @@ export async function action({ request }: ActionFunctionArgs) {
           discordId: formData.get("discordId") as string || null,
         }
         await updateVendor(id, vendorData, eventContext)
-        return redirect("/vendors")
+        return withAuthHeaders(redirect("/vendors"), headers)
       }
       case "delete": {
         const id = String(formData.get("id") ?? "")
         await archiveVendor(id, eventContext)
-        return redirect("/vendors")
+        return withAuthHeaders(redirect("/vendors"), headers)
       }
     }
-    return redirect("/vendors")
+    return withAuthHeaders(redirect("/vendors"), headers)
   } catch (error) {
-    return json({ error: (error as Error).message }, { status: 400 })
+    return withAuthHeaders(json({ error: (error as Error).message }, { status: 400 }), headers)
   }
 }
 
@@ -203,7 +209,8 @@ export default function Vendors() {
 
   const formatDate = (date: Date | string) => {
     const dateObj = typeof date === 'string' ? new Date(date) : date
-    return dateObj.toLocaleDateString('en-US', {
+    return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit'

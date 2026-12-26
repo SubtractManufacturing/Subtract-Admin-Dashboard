@@ -70,7 +70,7 @@ describe("DataTable by keyboard", () => {
     expect(onRowClick).toHaveBeenCalledExactlyOnceWith({ id: 1, name: "First" });
   });
 
-  it.fails("BUG: Enter on a card's Delete button opens the card instead", async () => {
+  it("runs a card's Delete with Enter without opening the card", async () => {
     const page = setup({ viewMode: "card" });
     screen.getAllByRole("button", { name: "Delete" })[0].focus();
     await page.user.keyboard("{Enter}");
@@ -78,7 +78,7 @@ describe("DataTable by keyboard", () => {
     expect(page.onDelete).toHaveBeenCalledOnce();
   });
 
-  it.fails("BUG: rows of the list cannot be reached with the keyboard", async () => {
+  it("reaches and opens rows of the list with the keyboard", async () => {
     const page = setup({ rowActions: [] });
     await page.user.tab();
     await page.user.keyboard("{Enter}");

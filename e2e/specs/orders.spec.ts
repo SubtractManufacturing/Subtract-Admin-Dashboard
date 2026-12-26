@@ -2,7 +2,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 
 import { TEST_USERS } from "../../app/test/mocks/users";
 import { letEmailLimitsPass, seedCustomer, seedOrder, seedVendor } from "../support/data";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 import {
   attachment,
   card,
@@ -13,7 +13,6 @@ import {
   uploadAttachment,
 } from "../support/ui";
 
-test.use({ allowedErrors: [HYDRATION_BUG] });
 
 test("an order goes from a shop through inspection and shipping to completed", async ({ page, sql, unique }) => {
   test.slow();
@@ -152,8 +151,7 @@ test("staff generate an invoice PDF and download it from the order", async ({ pa
   expect(invoice).toMatch(/AMOUNT DUE \$484\.50/i);
 });
 
-test("BUG: an invoice without an address or notes prints the editor's hints", async ({ page, sql, unique }) => {
-  test.fail();
+test("an invoice without an address or notes leaves the editor's hints out", async ({ page, sql, unique }) => {
   const customer = await seedCustomer(sql, { name: unique("Hint Free") });
   const order = await seedOrder(sql, { customer });
 
@@ -186,7 +184,7 @@ test("a note is written, corrected and removed", async ({ page, sql, unique }) =
   const customer = await seedCustomer(sql, { name: unique("Notes") });
   const order = await seedOrder(sql, { customer });
   const notes = card(page, "Order Notes").locator("xpath=..");
-  // The list on screen can be out of date (see the BUG test below), so look at a fresh page.
+  // Look at a fresh page, to see what was stored.
   const change = async (intent: string, action: () => Promise<unknown>, after: Locator) => {
     const sent = page.waitForRequest(sends(intent));
     await action();
@@ -222,12 +220,7 @@ test("a note is written, corrected and removed", async ({ page, sql, unique }) =
   );
 });
 
-test("BUG: a deleted note stays on screen when the list is read before the delete lands", async ({
-  page,
-  sql,
-  unique,
-}) => {
-  test.fail();
+test("a deleted note disappears from the screen however long the delete takes", async ({ page, sql, unique }) => {
   const customer = await seedCustomer(sql, { name: unique("Ghost Note") });
   const order = await seedOrder(sql, { customer });
   await sql`insert into notes ${sql({
@@ -240,7 +233,7 @@ test("BUG: a deleted note stays on screen when the list is read before the delet
   const remove = page.getByRole("button", { name: "Delete note" });
   await expect(remove).toBeVisible();
 
-  // Both requests leave together. Let the list answer first, as a busy server may.
+  // Hold the delete back: if the list is read at the same time, let it answer first, as a busy server may.
   await page.route(/\/orders\//, async (route) => {
     if (sends("deleteNote")(route.request())) {
       await page.waitForResponse((reply) => sends("getNotes")(reply.request()), { timeout: 3_000 }).catch(() => {});
@@ -273,8 +266,7 @@ test.describe("on a tall screen", () => {
   });
 });
 
-test("BUG: Save is out of reach in the Edit Order window on a laptop screen", async ({ page, sql, unique }) => {
-  test.fail();
+test("Save can be reached in the Edit Order window on a laptop screen", async ({ page, sql, unique }) => {
   const customer = await seedCustomer(sql, { name: unique("Small Screen") });
   const order = await seedOrder(sql, { customer });
 

@@ -20,12 +20,12 @@ describe("form fields", () => {
     expect(screen.getByText("Unknown city")).toBeVisible();
   });
 
-  it.fails.each(fields)("BUG: the caption of %s is not its accessible name", (_name, field) => {
+  it.each(fields)("names %s by its caption", (_name, field) => {
     render(field({}));
     expect(screen.getByLabelText("City")).toBeInTheDocument();
   });
 
-  it.fails.each(fields)("BUG: a required %s does not tell the browser or a screen reader", (_name, field) => {
+  it.each(fields)("tells the browser and screen readers that a %s is required", (_name, field) => {
     render(field({ required: true }));
     expect(screen.getByText("City").parentElement!.querySelector("input, textarea, select")).toBeRequired();
   });

@@ -115,6 +115,14 @@ describe("invoice", () => {
     expect(block("Notes")).toHaveTextContent("Handle with care");
   });
 
+  it("never prints a line's internal notes, which the accepted quote passes on", () => {
+    const text = visibleText(
+      <InvoicePdfTemplate entity={order()} lineItems={[line({ name: "Bracket", notes: "Vendor charges us $40" })]} parts={parts} />,
+    );
+    expect(text).toContain("Bracket");
+    expect(text).not.toContain("Vendor charges us");
+  });
+
   it("shows nothing due once paid, and drops the order's own notes", () => {
     show(<InvoicePdfTemplate entity={order()} lineItems={lines} presetId="paid" />);
     expect(beside("Subtotal")).toBe("$1,234.50");
@@ -145,6 +153,12 @@ describe("invoice", () => {
     expect(beside("Invoice Number")).toBe("Q-9");
     expect(beside("PO Number")).toBe("N/A");
     expect(beside("Amount Due")).toBe("$88.00");
+  });
+
+  it("prints a quote line's own total when it does not divide evenly", () => {
+    const quote = { id: 3, quoteNumber: "Q-9", customer, total: "100.00" } as unknown as QuoteWithRelations;
+    show(<InvoicePdfTemplate entity={quote} lineItems={[line({ name: "Plate", quantity: 3, unitPrice: "33.33", totalPrice: "100.00" })]} />);
+    expect(rows()).toEqual([["Plate", "3", "$33.33", "$100.00"]]);
   });
 
   it("confirms an order as still unpaid, with its own wording instead of the order's notes", () => {
@@ -300,7 +314,7 @@ describe("purchase order for the vendor", () => {
     expect(block("Deliver To: Customer")).toHaveTextContent(/9 Dock Rd.*Bay 4.*Toronto, ON M5V 1A1.*CA$/);
   });
 
-  it.fails("BUG: the vendor is told to ship to the customer's default address, not the one chosen for the order", () => {
+  it("delivers to the address chosen for the order, not the customer's default", () => {
     show(
       <PurchaseOrderPdfTemplate
         order={order({
@@ -326,10 +340,10 @@ describe("dates for a user outside Eastern Time", () => {
     expect(beside("Delivery Date")).toBe(expected);
   });
 
-  it.fails.each([
+  it.each([
     ["purchase order", <PurchaseOrderPdfTemplate key="po" order={midnightEastern} />],
     ["invoice", <InvoicePdfTemplate key="invoice" entity={midnightEastern} />],
-  ])("BUG: the %s shows the day before the delivery date in Chicago", (_document, ui) => {
+  ])("prints the same delivery date on the %s in Chicago", (_document, ui) => {
     browserIn("America/Chicago");
     show(ui);
     expect(beside("Delivery Date")).toBe("April 10, 2026");

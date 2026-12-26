@@ -147,7 +147,7 @@ describe("ContactsSection", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Add contact" })).not.toBeInTheDocument());
   });
 
-  it.fails("BUG: opening and saving a contact rewrites a phone number from abroad", async () => {
+  it("opening and saving a contact keeps a phone number from abroad", async () => {
     const page = contacts({ contacts: [contact("eva", "Eva", { phone: "+49 30 1234567" })] });
     await page.click("Edit Eva");
     await page.click("Save");

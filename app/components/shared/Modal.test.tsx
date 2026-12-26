@@ -58,13 +58,13 @@ describe("Modal", () => {
     expect(titles()).toEqual(["Edit order"]);
   });
 
-  it.fails("BUG: a dialog on top of another is announced with the lower one's title", async () => {
+  it("announces a dialog on top of another by its own title", async () => {
     const user = setup();
     await user.click(screen.getByRole("button", { name: "More" }));
     expect(screen.getByRole("dialog", { name: "Really ship?" })).toBeInTheDocument();
   });
 
-  it.fails("BUG: the page behind can be scrolled again once the upper of two dialogs closes", async () => {
+  it("keeps the page behind from scrolling while the lower of two dialogs is open", async () => {
     const user = setup();
     await user.click(screen.getByRole("button", { name: "More" }));
     await user.keyboard("{Escape}");

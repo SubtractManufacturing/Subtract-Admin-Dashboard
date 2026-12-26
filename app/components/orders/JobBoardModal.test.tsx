@@ -127,7 +127,7 @@ describe("JobBoardModal", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: Escape throws away the retry progress without asking, so the next send posts everything twice", async () => {
+  it("asks before Escape throws away the retry progress", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     const page = setup(() => partialFailure);
@@ -137,7 +137,7 @@ describe("JobBoardModal", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it.fails("BUG: a refused retry forgets what was already posted and starts again from the first message", async () => {
+  it("remembers what was already posted when a retry is refused", async () => {
     // The action answers a refusal (webhook removed, order no longer eligible) with index 0 and no messages.
     const refusal = { ...partialFailure, error: "Job Board webhook is not configured", failedGroup: "text", failedMessageIndex: 0, sentMessages: [] };
     const answers = [partialFailure, refusal, { intent: "postJobBoard", ok: true, sentMessages: [] }];
@@ -149,6 +149,7 @@ describe("JobBoardModal", () => {
     await page.click("Retry from failed group");
     await screen.findByText("Posted to Job Board");
     expect(page.submissions[2].fields.startAtMessageIndex).toBe("1");
+    expect(JSON.parse(page.submissions[2].fields.priorSentMessages)).toEqual([textSent]);
   });
 
   it("marks the order as sent without posting and closes", async () => {
@@ -159,7 +160,7 @@ describe("JobBoardModal", () => {
     expect(page.submissions.map((s) => s.fields.intent)).toEqual(["markJobBoardAsSent"]);
   });
 
-  it.fails("BUG: a failed Mark as sent shows nothing", async () => {
+  it("says why Mark as sent failed", async () => {
     const page = setup(() => ({ intent: "markJobBoardAsSent", ok: false, error: "Order is not waiting for a shop" }));
     await page.click("Mark as sent");
     expect(await screen.findByText("Order is not waiting for a shop")).toBeVisible();

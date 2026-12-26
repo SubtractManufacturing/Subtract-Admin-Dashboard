@@ -96,7 +96,7 @@ describe("PartsModal", () => {
     expect(page.saved).not.toHaveBeenCalled();
   });
 
-  it.fails("BUG: a file chosen for one part and cancelled is uploaded to the next part that is edited", async () => {
+  it("does not upload a file chosen for a cancelled part to the next part", async () => {
     const page = setup(bracket);
     page.model("bracket-v2.step");
     await page.click("Cancel");
@@ -105,14 +105,14 @@ describe("PartsModal", () => {
     expect(page.saved).toHaveBeenCalledWith(expect.objectContaining({ partName: "Pin", modelFile: undefined }));
   });
 
-  it.fails("BUG: a part without a picture is shown with the picture of the part edited before", async () => {
+  it("does not show the picture of the part edited before", async () => {
     const page = setup(bracket);
     await page.click("Cancel");
     await page.click("Edit pin");
     expect(screen.queryByRole("img", { name: "Part thumbnail" })).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: a second new part starts with the first one's values and file", async () => {
+  it("starts a second new part empty", async () => {
     const page = setup();
     page.model("first.step");
     await page.click("Add Part");
@@ -121,14 +121,14 @@ describe("PartsModal", () => {
     expect(screen.queryByText("first.step")).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: Enter on the Cancel button saves the part", async () => {
+  it("does not save on Enter on the Cancel button", async () => {
     const page = setup(bracket);
     screen.getByRole("button", { name: "Cancel" }).focus();
     await page.user.keyboard("{Enter}");
     expect(page.saved).not.toHaveBeenCalled();
   });
 
-  it.fails("BUG: passing through the tolerance field with Tab saves a bare ± as tolerance", async () => {
+  it("saves no tolerance when the field was only passed through", async () => {
     const page = setup();
     await page.user.type(fieldUnder("Part Name"), "Pin");
     await page.user.tab();
@@ -138,7 +138,7 @@ describe("PartsModal", () => {
     expect(page.saved).toHaveBeenCalledWith(expect.objectContaining({ tolerance: "" }));
   });
 
-  it.fails("BUG: a part can be created without a name although the field is marked as required", async () => {
+  it("refuses a part without a name", async () => {
     const page = setup();
     await page.click("Add Part");
     expect(page.saved).not.toHaveBeenCalled();

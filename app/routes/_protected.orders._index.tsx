@@ -1,3 +1,4 @@
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import { uuidField } from "~/lib/organizations/types";
 import { json } from "@remix-run/node";
 import { useLoaderData, useFetcher, useRevalidator, Link } from "@remix-run/react";
@@ -12,6 +13,7 @@ import {
   archiveOrder,
   checkOrderNumberExists,
   reassignOrderNumber,
+  OrderNumberTakenError,
 } from "~/lib/orders";
 import { getCustomers } from "~/lib/customers";
 import type { Customer } from "~/lib/customers";
@@ -30,6 +32,7 @@ import { SelectField } from "~/components/shared/FormField";
 import { listCardStyles, statusStyles } from "~/utils/tw-styles";
 import BusinessDayCalendar from "~/components/shared/BusinessDayCalendar";
 import {
+  APP_TIMEZONE,
   addBusinessDays,
   businessDaysFrom,
   parseAppInstant,
@@ -198,6 +201,9 @@ export async function action({ request }: ActionFunctionArgs) {
         return json({ error: "Invalid intent" }, { status: 400 });
     }
   } catch (error) {
+    if (error instanceof OrderNumberTakenError) {
+      return json({ error: error.message }, { status: 400 });
+    }
     console.error("Order action error:", error);
     return json({ error: "Failed to process order action" }, { status: 500 });
   }
@@ -224,41 +230,40 @@ export default function Orders() {
   const [view, setView] = useViewToggle("orders-view");
 
   // Handle fetcher response
-  useEffect(() => {
-    if (fetcher.data && typeof fetcher.data === "object") {
-      if ("orderNumber" in fetcher.data && !("success" in fetcher.data)) {
-        // This is a response from generateOrderNumber, not reassign
-        setOrderNumber(fetcher.data.orderNumber as string);
-        setOrderNumberError("");
-      }
-      if ("exists" in fetcher.data && fetcher.data.exists === true) {
-        setOrderNumberError("This order number already exists");
-      }
-      if ("error" in fetcher.data) {
-        // Set error in appropriate field based on context
-        if (isReassigningOrderNumber) {
-          setReassignError(fetcher.data.error as string);
-        } else {
-          setOrderNumberError(fetcher.data.error as string);
-        }
-      }
-      // Close modal on successful create/update/reassign
-      if ("success" in fetcher.data && fetcher.data.success === true) {
-        setModalOpen(false);
-        // Reset form state
-        setEditingOrder(null);
-        setOrderNumber("");
-        setOrderNumberError("");
-        setVendorPayPercentage(70);
-        setNewOrderNumber("");
-        setIsReassigningOrderNumber(false);
-        setReassignError("");
-        setDeliveryForm({ deliveryDate: "", leadTime: "" });
-        // Reload the page data
-        revalidator.revalidate();
+  useFetcherResult(fetcher, (result) => {
+    if (!result || typeof result !== "object") return;
+    if ("orderNumber" in result && !("success" in result)) {
+      // This is a response from generateOrderNumber, not reassign
+      setOrderNumber(result.orderNumber as string);
+      setOrderNumberError("");
+    }
+    if ("exists" in result && result.exists === true) {
+      setOrderNumberError("This order number already exists");
+    }
+    if ("error" in result) {
+      // Set error in appropriate field based on context
+      if (isReassigningOrderNumber) {
+        setReassignError(result.error as string);
+      } else {
+        setOrderNumberError(result.error as string);
       }
     }
-  }, [fetcher.data, revalidator, isReassigningOrderNumber]);
+    // Close modal on successful create/update/reassign
+    if ("success" in result && result.success === true) {
+      setModalOpen(false);
+      // Reset form state
+      setEditingOrder(null);
+      setOrderNumber("");
+      setOrderNumberError("");
+      setVendorPayPercentage(70);
+      setNewOrderNumber("");
+      setIsReassigningOrderNumber(false);
+      setReassignError("");
+      setDeliveryForm({ deliveryDate: "", leadTime: "" });
+      // Reload the page data
+      revalidator.revalidate();
+    }
+  });
 
   const filteredOrders = orders.filter((order: OrderWithRelations) => {
     const query = searchQuery.toLowerCase();
@@ -375,6 +380,7 @@ export default function Orders() {
     if (!date) return "--";
     const dateObj = typeof date === "string" ? new Date(date) : date;
     return formatDateForDisplay(dateObj) ?? dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -498,15 +504,7 @@ export default function Orders() {
               key: "total",
               header: "Total Price",
               render: (order) =>
-                formatCurrency(
-                  order.lineItems
-                    ?.reduce(
-                      (sum, item) =>
-                        sum + item.quantity * parseFloat(item.unitPrice || "0"),
-                      0
-                    )
-                    .toString() || "0"
-                ),
+                formatCurrency(order.totalPrice || "0"),
             },
             {
               key: "vendorPay",
@@ -567,15 +565,7 @@ export default function Orders() {
                 <div>
                   <div className={listCardStyles.label}>Total</div>
                   <div className={listCardStyles.value}>
-                    {formatCurrency(
-                      order.lineItems
-                        ?.reduce(
-                          (sum, item) =>
-                            sum + item.quantity * parseFloat(item.unitPrice || "0"),
-                          0
-                        )
-                        .toString() || "0"
-                    )}
+                    {formatCurrency(order.totalPrice || "0")}
                   </div>
                 </div>
                 <div>

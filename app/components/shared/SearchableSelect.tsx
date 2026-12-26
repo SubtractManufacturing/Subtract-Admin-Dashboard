@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useId } from "react";
 
 interface Option {
   value: string;
@@ -30,6 +30,7 @@ export default function SearchableSelect({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
 
   const selectedOption = options.find(opt => opt.value === value);
 
@@ -94,6 +95,8 @@ export default function SearchableSelect({
         break;
       case "Escape":
         e.preventDefault();
+        // Only the list closes, not the dialog around it.
+        e.stopPropagation();
         setIsOpen(false);
         setSearchQuery("");
         inputRef.current?.blur();
@@ -109,14 +112,16 @@ export default function SearchableSelect({
 
   return (
     <div ref={containerRef} className="relative">
-      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+      <label htmlFor={inputId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
         {label}
         {required && <span className="text-red-500 ml-1">*</span>}
       </label>
       <div className="relative">
         <input
           ref={inputRef}
+          id={inputId}
           type="text"
+          aria-required={required}
           value={displayValue}
           onChange={(e) => {
             setSearchQuery(e.target.value);

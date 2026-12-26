@@ -77,7 +77,14 @@ export default function PdfGenerationModal({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const revalidator = useRevalidator();
-  const { download } = useDownload();
+  const downloadError = useRef<Error | null>(null);
+  const { download } = useDownload({
+    onError: (error) => {
+      downloadError.current = error;
+    },
+  });
+  const onCloseRef = useRef(onClose);
+  const sawReload = useRef(false);
 
   useEffect(() => {
     if (!isOpen) {
@@ -86,6 +93,23 @@ export default function PdfGenerationModal({
       setError(null);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  // Close once the page has the new file, or after 3 seconds if that takes long.
+  useEffect(() => {
+    if (!isRefreshing) return;
+    sawReload.current = false;
+    const timeout = setTimeout(() => onCloseRef.current(), 3000);
+    return () => clearTimeout(timeout);
+  }, [isRefreshing]);
+  useEffect(() => {
+    if (!isRefreshing) return;
+    if (revalidator.state !== "idle") sawReload.current = true;
+    else if (sawReload.current) onCloseRef.current();
+  }, [isRefreshing, revalidator.state]);
 
   const handleGenerate = async () => {
     if (!templateRef.current) return;
@@ -109,6 +133,8 @@ export default function PdfGenerationModal({
           'Shipping City, State ZIP',
           'Phone Number',
           'Mailing Address',
+          'Billing Address',
+          'Shipping Address',
           'Email',
           'Phone',
           'Part notes',
@@ -208,7 +234,15 @@ export default function PdfGenerationModal({
       if (autoDownload) {
         // Use the filename the server already knows — avoids any URL parsing
         const filename = (data.filename as string | undefined) || "document.pdf";
+        downloadError.current = null;
         await download(data.downloadUrl, filename);
+        const failure = downloadError.current as Error | null;
+        if (failure) {
+          revalidator.revalidate();
+          throw new Error(
+            `The PDF was saved to the attachments, but could not be downloaded: ${failure.message}`,
+          );
+        }
       }
 
       // Show refreshing state
@@ -217,22 +251,6 @@ export default function PdfGenerationModal({
 
       // Revalidate to refresh page data (attachments, etc.)
       revalidator.revalidate();
-
-      // Wait for revalidation to complete, then close modal
-      const checkRevalidation = setInterval(() => {
-        if (revalidator.state === "idle") {
-          clearInterval(checkRevalidation);
-          setIsRefreshing(false);
-          onClose();
-        }
-      }, 100);
-
-      // Fallback: close after 3 seconds even if revalidation is slow
-      setTimeout(() => {
-        clearInterval(checkRevalidation);
-        setIsRefreshing(false);
-        onClose();
-      }, 3000);
     } catch (err) {
       console.error("PDF generation error:", err);
       setError(err instanceof Error ? err.message : "Failed to generate PDF");
@@ -243,7 +261,7 @@ export default function PdfGenerationModal({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={isGenerating ? () => undefined : onClose}
       title={title}
       size="full"
       zIndex={60}

@@ -145,7 +145,7 @@ describe("SendQuoteEmailModal: what the customer gets", () => {
     expect(sends(page.submissions)[0].form.getAll("attachmentId")).toEqual(["quote-v1b"]);
   });
 
-  it.fails("BUG: a page refresh silently swaps the chosen PDF version back to the newest", async () => {
+  it("keeps the chosen PDF version when the page refreshes", async () => {
     const older = attachment("quote-v1b", { documentKind: "quote", createdAt: "2026-03-08T00:00:00Z" });
     const page = setup({ attachments: [newQuotePdf, older] });
     await page.user.click(screen.getByRole("radio", { name: /quote-v1b\.pdf/ }));
@@ -155,6 +155,15 @@ describe("SendQuoteEmailModal: what the customer gets", () => {
     await waitFor(() => expect(sends(page.submissions)).toHaveLength(1));
     expect(sends(page.submissions)[0].form.getAll("attachmentId")).toEqual(["quote-v1b"]);
   });
+});
+
+it("switches to a PDF that was generated while the dialog was open", async () => {
+  const page = setup({ attachments: [oldQuotePdf] });
+  await page.user.click(screen.getByRole("checkbox", { name: /Send anyway/ }));
+  page.update({ attachments: [newQuotePdf, oldQuotePdf] });
+  await page.user.click(page.sendButton());
+  await waitFor(() => expect(sends(page.submissions)).toHaveLength(1));
+  expect(sends(page.submissions)[0].form.getAll("attachmentId")).toEqual(["quote-v2"]);
 });
 
 describe("SendQuoteEmailModal: guards", () => {
@@ -260,7 +269,7 @@ describe("SendQuoteEmailModal: double submit, failure and reopening", () => {
     });
   });
 
-  it.fails("BUG: one uploaded file makes the page reload its data over and over", async () => {
+  it("reloads the page once for an uploaded file", async () => {
     const page = setup({}, { respond: () => ({ success: true, attachmentId: "a1" }) });
     await page.user.upload(
       within(screen.getByRole("dialog")).getByLabelText("Add attachment"),

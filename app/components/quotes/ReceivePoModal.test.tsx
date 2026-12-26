@@ -78,7 +78,7 @@ describe("ReceivePoModal", () => {
     expect(screen.queryByText("Selected: po.pdf")).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: the error of the last attempt is still shown when opened again", async () => {
+  it("forgets the error of the last attempt when opened again", async () => {
     const page = setup(() => ({ error: "Quote expired" }));
     await page.fill();
     await page.submit();

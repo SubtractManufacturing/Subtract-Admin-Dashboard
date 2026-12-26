@@ -105,17 +105,17 @@ describe("generating an invoice", () => {
     expect(html.body.textContent).not.toMatch(/Email|Phone/);
   });
 
-  it.fails("BUG: a customer without addresses gets the words 'Billing Address' and 'Shipping Address' in the PDF", async () => {
+  it("leaves unfilled address hints out of the PDF", async () => {
     const { html } = await invoice(order()).generate();
     expect(html.body.textContent).not.toMatch(/Billing Address|Shipping Address/);
   });
 
-  it.fails("BUG: an order without notes prints the hint 'Additional notes or payment instructions...'", async () => {
+  it("leaves the notes hint out of the PDF of an order without notes", async () => {
     const { html } = await invoice(order({ notes: null })).generate();
     expect(html.body).not.toHaveTextContent("Additional notes or payment instructions...");
   });
 
-  it.fails("BUG: clicking into Amount Paid without changing it removes the row from the PDF", async () => {
+  it("prints Amount Paid after someone clicked into it without changing it", async () => {
     const page = invoice(order());
     visit(screen.getByText("Amount Paid").nextElementSibling as HTMLElement);
     const { html } = await page.generate();
@@ -139,7 +139,7 @@ describe("generating a purchase order", () => {
     expect(screen.queryByText(/No delivery date is set/)).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: clicking into 'Print?' without changing it removes the cell from the table", async () => {
+  it("prints 'Print?' after someone clicked into it without changing it", async () => {
     const page = purchaseOrder();
     visit(screen.getByText("Yes"));
     const { html } = await page.generate();

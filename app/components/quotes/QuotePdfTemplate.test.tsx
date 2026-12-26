@@ -138,7 +138,7 @@ describe("part specifications", () => {
 });
 
 // The "Add line item" form asks for "Any internal notes".
-it.fails("BUG: a part line's internal notes are printed on the customer's quote", () => {
+it("never prints a line's internal notes", () => {
   const { container } = show({ lineItems: [line({ quotePartId: "part-1", notes: "Vendor charges us $40, do not go below $90" })] });
   expect(container.textContent).not.toContain("Vendor charges us $40");
 });
@@ -174,18 +174,24 @@ describe("customer and address", () => {
 });
 
 describe("dates and terms", () => {
-  it("prints today as the issue date and the quote's own valid-until date", () => {
-    show();
+  it("prints today as the issue date and a sent quote's own valid-until date", () => {
+    show({ status: "Sent" });
     expect(beside("Issue Date")).toBe("March 2, 2026");
     expect(beside("Valid Until")).toBe("March 31, 2026");
   });
 
   it("falls back to the validity window, then to 14 days from issue", () => {
     show({ validUntil: null, expirationDays: 30 });
-    expect(beside("Valid Until")).toBe("March 31, 2026");
+    expect(beside("Valid Until")).toBe("April 1, 2026");
     cleanup();
     show({ validUntil: null });
     expect(beside("Valid Until")).toBe("14 days from Issue");
+  });
+
+  it("keeps the original dates on a copy of a quote that has run out", () => {
+    show({ status: "Expired", sentAt: new Date("2026-02-01T12:00:00Z"), validUntil: new Date("2026-02-15T12:00:00Z") });
+    expect(beside("Issue Date")).toBe("February 1, 2026");
+    expect(beside("Valid Until")).toBe("February 15, 2026");
   });
 
   it("promises delivery in business days after the order, skipping weekends", () => {
@@ -218,11 +224,11 @@ describe("dates and terms", () => {
     expect(screen.queryByText(/NDA/, { ignore: "style" })).toBeNull();
   });
 
-  it.fails.each([
+  it.each([
     { name: "a quote that took longer to price than its validity window", over: { validUntil: null, expirationDays: 14, createdAt: new Date("2026-01-20T12:00:00Z") } },
     // Revising keeps the date of the first send; sending sets a new one, but the PDF is made before that.
     { name: "a revised quote", over: { validUntil: new Date("2026-02-10T12:00:00Z"), expirationDays: 14 } },
-  ])("BUG: the document says it expired before it was issued, for $name", ({ over }) => {
+  ])("is valid from the issue date on, for $name", ({ over }) => {
     show(over);
     const validUntil = new Date(beside("Valid Until")!);
     expect(validUntil.getTime()).toBeGreaterThanOrEqual(new Date(beside("Issue Date")!).getTime());

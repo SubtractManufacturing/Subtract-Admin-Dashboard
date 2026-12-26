@@ -1,9 +1,8 @@
 import { letEmailLimitsPass, seedCustomer, seedQuote } from "../support/data";
 import { pdf } from "../support/files";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 import { addLineItem, card, confirming, dialog, editCell, field, lineItem, searchList, sendQuote } from "../support/ui";
 
-test.use({ allowedErrors: [HYDRATION_BUG] });
 
 type Email = { To: string; Subject: string; TextBody: string; Attachments: { Name: string; Content: string }[] };
 

@@ -120,6 +120,16 @@ describe("LineItemsSection", () => {
     expect(page.onSaveAttribute).toHaveBeenCalledExactlyOnceWith("p1", "tolerance", "±0.002");
   });
 
+  it("saves an emptied tolerance as empty, not as a bare ±", async () => {
+    const page = setup();
+    await page.click("Specs");
+    await page.click("±0.01");
+    const tolerance = screen.getByPlaceholderText("e.g., ±0.005");
+    await page.user.clear(tolerance);
+    await page.user.type(tolerance, "{Enter}");
+    expect(page.onSaveAttribute).toHaveBeenCalledExactlyOnceWith("p1", "tolerance", "");
+  });
+
   it("uploads drawings to the part that has none yet", () => {
     const page = setup({ items: [{ ...items[0], part: { ...items[0].part!, drawings: [] } }] });
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;

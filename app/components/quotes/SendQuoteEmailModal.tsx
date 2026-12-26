@@ -13,6 +13,7 @@ import { RequiredAttachmentKindEmptyDashedBox } from "~/components/shared/Requir
 import FileViewerModal from "~/components/shared/FileViewerModal";
 import { EMAIL_CONTEXT } from "~/lib/email/email-context-registry";
 import { ATTACHMENT_DOCUMENT_KIND_LABELS } from "~/lib/email/attachment-document-kind-labels";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import type { AttachmentDocumentKind } from "~/lib/db/schema";
 import type { QuoteWithRelations } from "~/lib/quotes";
 import { emailPreviewInlineEditCss } from "~/lib/pdf-utils";
@@ -257,9 +258,16 @@ export default function SendQuoteEmailModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // ── Re-evaluate required primary selections when attachments or template config change ──
+  // ── Required primary selections ──
+  // Pick the newest file of each required kind, at first and whenever a newer one
+  // appears (e.g. a regenerated PDF). A page refresh keeps what the user chose.
+  const newestIdByKindRef = useRef<
+    Partial<Record<AttachmentDocumentKind, string | null>>
+  >({});
   useEffect(() => {
-    const next: Partial<Record<AttachmentDocumentKind, string | null>> = {};
+    const previousNewest = newestIdByKindRef.current;
+    const newest: typeof previousNewest = {};
+    const idsByKind: Partial<Record<AttachmentDocumentKind, string[]>> = {};
     for (const kind of requiredAttachmentDocumentKinds) {
       const list = attachments
         .filter((a) => a.documentKind === kind)
@@ -267,28 +275,33 @@ export default function SendQuoteEmailModal({
           (a, b) =>
             new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
         );
-      const latest = list[0] ?? null;
-      next[kind] = latest?.id ?? null;
+      newest[kind] = list[0]?.id ?? null;
+      idsByKind[kind] = list.map((a) => a.id);
     }
-    setSelectedPrimaryByKind(next);
-    const qid = next.quote;
-    if (qid) {
-      const att = attachments.find((a) => a.id === qid);
-      if (att) {
-        const stale = new Date(att.createdAt) < quoteUpdatedAt;
-        if (!stale) setStaleQuotePdfAcknowledged(false);
-      }
-    } else {
-      setStaleQuotePdfAcknowledged(false);
-    }
-  }, [attachments, requiredAttachmentDocumentKinds, quoteUpdatedAt]);
+    newestIdByKindRef.current = newest;
+    setSelectedPrimaryByKind((selected) =>
+      Object.fromEntries(
+        requiredAttachmentDocumentKinds.map((kind) => {
+          const chosen = selected[kind];
+          const keep =
+            newest[kind] === previousNewest[kind] &&
+            (chosen === null ||
+              (chosen !== undefined && idsByKind[kind]?.includes(chosen)));
+          return [kind, keep ? chosen : newest[kind]];
+        }),
+      ),
+    );
+  }, [attachments, requiredAttachmentDocumentKinds]);
+
+  // "Send anyway" was said about one PDF, not about the next one selected.
+  useEffect(() => {
+    setStaleQuotePdfAcknowledged(false);
+  }, [selectedPrimaryByKind.quote]);
 
   // ── Upload success → revalidate ──
-  useEffect(() => {
-    if (uploadFetcher.data?.success) {
-      revalidator.revalidate();
-    }
-  }, [uploadFetcher.data, revalidator]);
+  useFetcherResult(uploadFetcher, (result) => {
+    if (result.success) revalidator.revalidate();
+  });
 
   // ── Preview fetching (debounced) ──
   const refreshPreview = useCallback(() => {
@@ -340,16 +353,15 @@ export default function SendQuoteEmailModal({
   }, []);
 
   // ── Submit handling ──
-  useEffect(() => {
-    if (submitFetcher.data?.success) {
-      const delivery = submitFetcher.data.delivery ?? "queued";
-      onSendSuccess?.({ delivery });
+  useFetcherResult(submitFetcher, (result) => {
+    if (result.success) {
+      onSendSuccess?.({ delivery: result.delivery ?? "queued" });
       onClose();
       revalidator.revalidate();
-    } else if (submitFetcher.data?.error) {
-      setSubmitError(submitFetcher.data.error);
+    } else if (result.error) {
+      setSubmitError(result.error);
     }
-  }, [submitFetcher.data, onClose, onSendSuccess, revalidator]);
+  });
 
   // ── Size calculations ──
   const primaryAttachmentIds = useMemo(
@@ -445,14 +457,10 @@ export default function SendQuoteEmailModal({
   // ─── Primary document chip (required template kinds) ─────────────────────
   const setPrimaryIdForKind = (kind: AttachmentDocumentKind, id: string) => {
     setSelectedPrimaryByKind((p) => ({ ...p, [kind]: id }));
-    if (kind === "quote") {
-      setStaleQuotePdfAcknowledged(false);
-    }
   };
 
   const clearPrimaryForKind = (kind: AttachmentDocumentKind) => {
     setSelectedPrimaryByKind((p) => ({ ...p, [kind]: null }));
-    if (kind === "quote") setStaleQuotePdfAcknowledged(false);
   };
 
   const renderPrimaryChip = (

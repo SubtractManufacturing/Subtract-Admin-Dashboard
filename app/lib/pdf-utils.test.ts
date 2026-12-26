@@ -20,7 +20,7 @@ describe("amounts and dates on customer documents", () => {
   });
 
   it("prints dates long, short, or as to be decided", () => {
-    const date = new Date(2026, 2, 7, 12);
+    const date = new Date("2026-03-07T17:00:00Z");
     expect(formatDate(date)).toBe("March 7, 2026");
     expect(formatDate(date, "short")).toBe("03/07/2026");
     expect(formatDate(null)).toBe("TBD");

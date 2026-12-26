@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId, useRef } from "react";
+import { useBodyScrollLock } from "~/hooks/useBodyScrollLock";
 import type { CheckoutAddressConflictPreview } from "~/lib/stripe/checkout-address-conflict.types";
 
 type Choice = "checkout" | "on_file";
@@ -175,6 +176,63 @@ function StatusIcon({ kind }: { kind: "success" | "noop" | "error" }) {
   );
 }
 
+function ChoiceRow({
+  label,
+  checkoutLabel,
+  onFileLabel,
+  value,
+  onChange,
+  show,
+  radioName,
+  disabled,
+}: {
+  label: string;
+  checkoutLabel: string;
+  onFileLabel: string;
+  value: Choice | null;
+  onChange: (c: Choice) => void;
+  show: boolean;
+  radioName: string;
+  disabled: boolean;
+}) {
+  if (!show) return null;
+  return (
+    <div className="border border-gray-200 dark:border-gray-600 rounded-lg p-4 space-y-3">
+      <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+        {label}
+      </p>
+      <div className="grid gap-2 sm:grid-cols-2 text-sm">
+        <label className="flex cursor-pointer gap-2 rounded-md border border-gray-200 dark:border-gray-600 p-3 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/50 dark:has-[:checked]:bg-blue-950/30">
+          <input
+            type="radio"
+            name={radioName}
+            checked={value === "checkout"}
+            onChange={() => onChange("checkout")}
+            className="mt-0.5"
+            disabled={disabled}
+          />
+          <span className="text-gray-800 dark:text-gray-200 whitespace-pre-wrap">
+            {checkoutLabel}
+          </span>
+        </label>
+        <label className="flex cursor-pointer gap-2 rounded-md border border-gray-200 dark:border-gray-600 p-3 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/50 dark:has-[:checked]:bg-blue-950/30">
+          <input
+            type="radio"
+            name={radioName}
+            checked={value === "on_file"}
+            onChange={() => onChange("on_file")}
+            className="mt-0.5"
+            disabled={disabled}
+          />
+          <span className="text-gray-800 dark:text-gray-200 whitespace-pre-wrap">
+            {onFileLabel}
+          </span>
+        </label>
+      </div>
+    </div>
+  );
+}
+
 export default function CheckoutAddressConflictModal({
   open,
   orderScoped,
@@ -190,6 +248,13 @@ export default function CheckoutAddressConflictModal({
   const [billing, setBilling] = useState<Choice | null>(null);
   const [shipping, setShipping] = useState<Choice | null>(null);
   const [phone, setPhone] = useState<Choice | null>(null);
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useBodyScrollLock(open);
+  useEffect(() => {
+    if (open) dialogRef.current?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (open && preview) {
@@ -227,65 +292,20 @@ export default function CheckoutAddressConflictModal({
     });
   };
 
-  const ChoiceRow = ({
-    label,
-    checkoutLabel,
-    onFileLabel,
-    value,
-    onChange,
-    show,
-    radioName,
-  }: {
-    label: string;
-    checkoutLabel: string;
-    onFileLabel: string;
-    value: Choice | null;
-    onChange: (c: Choice) => void;
-    show: boolean;
-    radioName: string;
-  }) => {
-    if (!show) return null;
-    return (
-      <div className="border border-gray-200 dark:border-gray-600 rounded-lg p-4 space-y-3">
-        <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-          {label}
-        </p>
-        <div className="grid gap-2 sm:grid-cols-2 text-sm">
-          <label className="flex cursor-pointer gap-2 rounded-md border border-gray-200 dark:border-gray-600 p-3 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/50 dark:has-[:checked]:bg-blue-950/30">
-            <input
-              type="radio"
-              name={radioName}
-              checked={value === "checkout"}
-              onChange={() => onChange("checkout")}
-              className="mt-0.5"
-              disabled={submittingChoices}
-            />
-            <span className="text-gray-800 dark:text-gray-200 whitespace-pre-wrap">
-              {checkoutLabel}
-            </span>
-          </label>
-          <label className="flex cursor-pointer gap-2 rounded-md border border-gray-200 dark:border-gray-600 p-3 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/50 dark:has-[:checked]:bg-blue-950/30">
-            <input
-              type="radio"
-              name={radioName}
-              checked={value === "on_file"}
-              onChange={() => onChange("on_file")}
-              className="mt-0.5"
-              disabled={submittingChoices}
-            />
-            <span className="text-gray-800 dark:text-gray-200 whitespace-pre-wrap">
-              {onFileLabel}
-            </span>
-          </label>
-        </div>
-      </div>
-    );
-  };
-
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50">
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
-        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+    <div
+      className="modal-overlay fixed inset-0 flex items-center justify-center p-4 bg-black/50"
+      style={{ zIndex: 100 }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 focus:outline-none"
+      >
+        <h2 id={titleId} className="text-lg font-semibold text-gray-900 dark:text-gray-100">
           Import addresses from quote payment
         </h2>
 
@@ -323,6 +343,7 @@ export default function CheckoutAddressConflictModal({
               onChange={setBilling}
               show={needBilling}
               radioName="billing-import-src"
+              disabled={submittingChoices}
             />
 
             <ChoiceRow
@@ -333,6 +354,7 @@ export default function CheckoutAddressConflictModal({
               onChange={setShipping}
               show={needShipping}
               radioName="shipping-import-src"
+              disabled={submittingChoices}
             />
 
             <ChoiceRow
@@ -343,6 +365,7 @@ export default function CheckoutAddressConflictModal({
               onChange={setPhone}
               show={needPhone}
               radioName="phone-import-src"
+              disabled={submittingChoices}
             />
 
             <div className="flex justify-end gap-2 pt-2">

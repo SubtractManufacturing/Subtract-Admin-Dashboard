@@ -1,6 +1,6 @@
 /** Every top-level page opens for the roles that may see it, with nothing broken in the browser. */
 import { seedCustomer, seedOrder, seedQuote, seedVendor } from "../support/data";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 
 const STAFF_PAGES = [
   "/",
@@ -46,7 +46,7 @@ const smoke = test.extend<{ records: Records }>({
 
 for (const role of ["user", "admin", "dev"] as const) {
   smoke.describe(`as ${role}`, () => {
-    smoke.use({ role, allowedErrors: [HYDRATION_BUG] });
+    smoke.use({ role });
 
     for (const path of role === "user" ? STAFF_PAGES : [...STAFF_PAGES, ...ADMIN_PAGES]) {
       smoke(`${path} opens`, async ({ page, records }) => {
@@ -73,15 +73,13 @@ for (const role of ["user", "admin", "dev"] as const) {
 const EVENING = "2026-03-10 01:00:00";
 
 smoke.describe("times and dates", () => {
-  smoke.use({ allowedErrors: [HYDRATION_BUG] });
 
   for (const { page: name, path } of [
     { page: "a quote", path: (records: Records) => records.quote },
     { page: "a vendor added in the evening", path: (records: Records) => records.vendor },
     { page: "the event list", path: () => "/events" },
   ]) {
-    smoke(`BUG: ${name} is drawn twice because the server uses its own time zone`, async ({ page, sql, records }) => {
-      smoke.fail();
+    smoke(`${name} shows the same time on the server and in the browser`, async ({ page, sql, records }) => {
       await sql`update accounts set created_at = ${EVENING} where id = ${records.vendor.split("/").pop()!}`;
       await sql`insert into event_logs ${sql({
         entity_type: "order",
@@ -100,7 +98,6 @@ smoke.describe("times and dates", () => {
 });
 
 test.describe("moving around", () => {
-  test.use({ allowedErrors: [HYDRATION_BUG] });
 
   test("the sidebar leads to every section @mobile", async ({ page }) => {
     await open(page, "/");

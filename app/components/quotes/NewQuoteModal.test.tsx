@@ -323,7 +323,21 @@ describe("NewQuoteModal: failure, double submit and reopening", () => {
     expect(page.submissions).toHaveLength(1);
   });
 
-  it.fails("BUG: Create RFQ is clickable again while the page refreshes, which creates a second quote", async () => {
+  it("creates one quote for a double click and stays open until the server has answered", async () => {
+    const answer = deferred<unknown>();
+    const page = setup({}, { respond: () => answer.promise });
+    await page.skipParts();
+    await page.pickCustomer("Acme Widgets");
+    await page.toReview();
+    await page.user.dblClick(screen.getByRole("button", { name: "Create RFQ" }));
+    await page.user.click(screen.getByRole("button", { name: "Close modal" }));
+    expect(screen.getByText("Acme Widgets")).toBeVisible();
+    await act(async () => answer.resolve({ success: true }));
+    await waitFor(() => expect(page.onSuccess).toHaveBeenCalledTimes(1));
+    expect(page.submissions).toHaveLength(1);
+  });
+
+  it("cannot be submitted again while the page refreshes", async () => {
     const refresh = deferred();
     const page = setup({}, { revalidate: () => refresh.promise });
     await page.skipParts();
@@ -351,7 +365,7 @@ describe("NewQuoteModal: failure, double submit and reopening", () => {
     expect(screen.getByPlaceholderText("Search for a customer...")).toHaveValue("");
   });
 
-  it.fails("BUG: after creating one quote, New Quote closes again right after it opens", async () => {
+  it("stays open when opened again after creating a quote", async () => {
     const page = setup();
     await page.skipParts();
     await page.pickCustomer("Acme Widgets");
@@ -365,7 +379,7 @@ describe("NewQuoteModal: failure, double submit and reopening", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
-  it.fails("BUG: Escape in the customer list closes the whole modal and discards the uploaded parts", async () => {
+  it("Escape in the customer list closes only the list and keeps the uploaded parts", async () => {
     const page = setup();
     await page.upload("a.step");
     await page.toCustomer();
@@ -374,7 +388,7 @@ describe("NewQuoteModal: failure, double submit and reopening", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
-  it.fails("BUG: the file pickers on the assignment step have no accessible name", async () => {
+  it("names the file pickers on the assignment step", async () => {
     const page = setup();
     await page.upload("a.step", "b.step", "a.pdf");
     await screen.findByRole("heading", { name: /Assign files to line items/ });

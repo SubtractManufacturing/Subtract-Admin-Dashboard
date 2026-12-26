@@ -140,7 +140,7 @@ describe("PdfGenerationModal", () => {
     expect(screen.queryByText("No template")).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: opened again within 3 seconds it closes by itself and loses the edits", async () => {
+  it("stays open when opened again within 3 seconds", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     stubPdfServer();
     const page = setup();
@@ -151,10 +151,12 @@ describe("PdfGenerationModal", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it.fails("BUG: when the finished PDF cannot be downloaded the user is not told", async () => {
+  it("says when the finished PDF could not be downloaded, and stays open", async () => {
     stubPdfServer(undefined, () => new Response("File not found", { status: 404 }));
     const page = setup();
     await page.generate();
     expect(await screen.findByText(/File not found/)).toBeVisible();
+    await waitFor(() => expect(page.revalidations()).toBe(1));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });

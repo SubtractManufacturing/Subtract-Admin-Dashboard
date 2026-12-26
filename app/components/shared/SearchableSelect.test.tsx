@@ -87,7 +87,7 @@ describe("SearchableSelect", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it.fails("BUG: the field has no accessible name", () => {
+  it("is named by its caption", () => {
     setup();
     expect(screen.getByRole("textbox")).toHaveAccessibleName("Customer");
   });

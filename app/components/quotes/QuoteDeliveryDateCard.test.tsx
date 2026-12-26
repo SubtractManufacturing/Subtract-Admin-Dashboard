@@ -96,14 +96,14 @@ describe("QuoteDeliveryDateCard", () => {
     expect(screen.getByText("March 9–12, 2026")).toBeVisible();
   });
 
-  it.fails("BUG: the second click moves the start again, so a window cannot be picked start first", async () => {
+  it("picks the start with the first click and the end with the second", async () => {
     const page = setup({ quote: quote(null, null) });
     await page.day(/March 9th, 2026/);
     await page.day(/March 13th, 2026/);
     expect(screen.getByText("March 9–13, 2026")).toBeVisible();
   });
 
-  it.fails("BUG: a date picked in the calendar is saved as a lead time one business day too long", async () => {
+  it("saves a date picked in the calendar as the business days until that date", async () => {
     const page = setup({ quote: quote(null, null) });
     await page.day(/March 9th, 2026/); // Friday the 6th is the first business day after today, Monday the 9th the second.
     await page.user.click(screen.getByRole("button", { name: "Save Lead Time" }));
@@ -111,13 +111,14 @@ describe("QuoteDeliveryDateCard", () => {
     expect(page.submissions[0].fields).toMatchObject({ leadTimeBusinessDaysMin: "2", leadTimeBusinessDaysMax: "2" });
   });
 
-  it.fails("BUG: a refused save shows no error", async () => {
+  it("shows why a save was refused and keeps the entry", async () => {
     const page = setup({}, () => ({ error: "Quote is locked" }));
     await page.user.click(screen.getByRole("button", { name: "Save Lead Time" }));
     expect(await screen.findByText("Quote is locked")).toBeVisible();
+    expect(max()).toHaveValue(5);
   });
 
-  it.fails("BUG: the lead time fields have no accessible name", () => {
+  it("names the lead time fields", () => {
     setup();
     expect(min()).toHaveAccessibleName("Minimum Lead Time");
   });

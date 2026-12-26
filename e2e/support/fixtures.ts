@@ -35,14 +35,6 @@ type Fixtures = {
   unique: (label: string) => string;
 };
 
-/**
- * Known bug: pages that print a time or date render it in the server's time
- * zone (UTC), so React finds different text in the browser and throws the
- * server's page away. `smoke.spec.ts` keeps a failing test for it; specs that
- * open those pages allow it with `test.use({ allowedErrors: [HYDRATION_BUG] })`.
- */
-export const HYDRATION_BUG = /Minified React error #(418|423|425)/;
-
 const outbox: Outbox = {
   all: (service, operation) =>
     readFileSync(OUTBOX, "utf8")

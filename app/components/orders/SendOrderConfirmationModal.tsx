@@ -10,6 +10,7 @@ import Modal from "~/components/shared/Modal";
 import Button from "~/components/shared/Button";
 import { RequiredAttachmentKindEmptyDashedBox } from "~/components/shared/RequiredAttachmentKindEmptyDashedBox";
 import FileViewerModal from "~/components/shared/FileViewerModal";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import { EMAIL_CONTEXT } from "~/lib/email/email-context-registry";
 import { ATTACHMENT_DOCUMENT_KIND_LABELS } from "~/lib/email/attachment-document-kind-labels";
 import type { AttachmentDocumentKind } from "~/lib/db/schema";
@@ -257,6 +258,7 @@ export default function SendOrderConfirmationModal({
     Partial<Record<AttachmentDocumentKind, string | null>>
   >({});
   const [selectedOptionalIds, setSelectedOptionalIds] = useState<string[]>([]);
+  const seenAttachmentIds = useRef<ReadonlySet<string>>(new Set());
 
   // ── Attachment viewer ──
   const [viewingAttachment, setViewingAttachment] = useState<AttachmentData | null>(null);
@@ -281,6 +283,8 @@ export default function SendOrderConfirmationModal({
       setShowCc(false);
       setSlotOverrides(Object.fromEntries(editableSlots.map((s) => [s.id, s.templateValue])));
       setSelectedOptionalIds([]);
+      setSelectedPrimaryByKind({});
+      seenAttachmentIds.current = new Set();
       setSubmitError(null);
       setShowRequiredAttachmentError(false);
       setEditableHtml(null);
@@ -289,8 +293,13 @@ export default function SendOrderConfirmationModal({
   }, [isOpen]);
 
   // ── Re-evaluate required primary selections when attachments or template config change ──
+  // Starts with the newest file of each kind. A page refresh keeps what was
+  // chosen or removed; only a file that was not there before fills an empty place.
   useEffect(() => {
-    const next: Partial<Record<AttachmentDocumentKind, string | null>> = {};
+    if (!isOpen) return;
+    const seen = seenAttachmentIds.current;
+    seenAttachmentIds.current = new Set(attachments.map((a) => a.id));
+    const newest: Partial<Record<AttachmentDocumentKind, string | null>> = {};
     for (const kind of requiredAttachmentDocumentKinds) {
       const list = attachments
         .filter((a) => a.documentKind === kind)
@@ -299,17 +308,29 @@ export default function SendOrderConfirmationModal({
             new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
         );
       const latest = list[0] ?? null;
-      next[kind] = latest?.id ?? null;
+      newest[kind] = latest?.id ?? null;
     }
-    setSelectedPrimaryByKind(next);
-  }, [attachments, requiredAttachmentDocumentKinds]);
+    setSelectedPrimaryByKind((current) => {
+      const next: typeof current = {};
+      for (const kind of requiredAttachmentDocumentKinds) {
+        const chosen = current[kind];
+        const latest = newest[kind] ?? null;
+        if (chosen && attachments.some((a) => a.id === chosen)) {
+          next[kind] = chosen;
+        } else if (chosen === null && latest && seen.has(latest)) {
+          next[kind] = null;
+        } else {
+          next[kind] = latest;
+        }
+      }
+      return next;
+    });
+  }, [isOpen, attachments, requiredAttachmentDocumentKinds]);
 
   // ── Upload success → revalidate ──
-  useEffect(() => {
-    if (uploadFetcher.data?.success) {
-      revalidator.revalidate();
-    }
-  }, [uploadFetcher.data, revalidator]);
+  useFetcherResult(uploadFetcher, (data) => {
+    if (data.success) revalidator.revalidate();
+  });
 
   // ── Preview fetching (debounced) ──
   const refreshPreview = useCallback(() => {
@@ -361,16 +382,15 @@ export default function SendOrderConfirmationModal({
   }, []);
 
   // ── Submit handling ──
-  useEffect(() => {
-    if (submitFetcher.data?.success) {
-      const delivery = submitFetcher.data.delivery ?? "queued";
-      onSendSuccess?.({ delivery });
+  useFetcherResult(submitFetcher, (data) => {
+    if (data.success) {
+      onSendSuccess?.({ delivery: data.delivery ?? "queued" });
       onClose();
       revalidator.revalidate();
-    } else if (submitFetcher.data?.error) {
-      setSubmitError(submitFetcher.data.error);
+    } else if (data.error) {
+      setSubmitError(data.error);
     }
-  }, [submitFetcher.data, onClose, onSendSuccess, revalidator]);
+  });
 
   // ── Size calculations ──
   const primaryAttachmentIds = useMemo(

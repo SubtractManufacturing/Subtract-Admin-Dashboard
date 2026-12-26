@@ -9,7 +9,7 @@ import {
   isRouteErrorResponse,
   Link,
 } from "@remix-run/react";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 
 import {
@@ -28,12 +28,14 @@ import type {
   QuoteEventContext,
 } from "~/lib/quotes";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { getNextQuoteNumber } from "~/lib/number-generator";
 import { sortQuotesForList } from "~/lib/quote-sort";
 import { isRfqIntakeEnabled } from "~/lib/rfq-intake/storage.server";
 import { syncRfqIntake } from "~/lib/rfq-intake/sync.server";
 import { loadManualQuoteReceivedEmailUiState } from "~/lib/email/quote-received-email-readiness.server";
 
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import SearchHeader from "~/components/SearchHeader";
 import Button from "~/components/shared/Button";
 import ViewToggle, { useViewToggle } from "~/components/shared/ViewToggle";
@@ -121,12 +123,27 @@ export async function action({ request }: ActionFunctionArgs) {
           expirationDays,
           createdById: user?.id,
         };
-        await createQuote(quoteData, eventContext);
+        const quote = await createQuote(quoteData, eventContext);
+        if (!quote) {
+          return json(
+            {
+              error: quoteNumber
+                ? `The quote was not created. Quote number ${quoteNumber} may already be in use.`
+                : "The quote was not created. Please try again.",
+            },
+            { status: 400 },
+          );
+        }
         return json({ success: true });
       }
       case "archive": {
         const quoteId = parseInt(formData.get("quoteId") as string);
-        await archiveQuote(quoteId, eventContext);
+        if (!(await archiveQuote(quoteId, eventContext))) {
+          return json(
+            { error: "The quote was not deleted. Reload the page and try again." },
+            { status: 400 },
+          );
+        }
         return json({ success: true });
       }
       case "convertToOrder": {
@@ -174,7 +191,7 @@ export default function QuotesIndex() {
     outboundEmailEnabled,
     quoteManualReceivedTemplateConfigured,
   } = useLoaderData<typeof loader>();
-  const archiveFetcher = useFetcher();
+  const archiveFetcher = useFetcher<{ success?: boolean; error?: string }>();
   const revalidator = useRevalidator();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
@@ -183,15 +200,10 @@ export default function QuotesIndex() {
   const [showAllQuotes, setShowAllQuotes] = useState(false);
   const [view, setView] = useViewToggle("quotes-view");
 
-  // Handle archive success
-  useEffect(() => {
-    if (
-      archiveFetcher.state === "idle" &&
-      (archiveFetcher.data as { success?: boolean })?.success
-    ) {
-      revalidator.revalidate();
-    }
-  }, [archiveFetcher.data, archiveFetcher.state, revalidator]);
+  useFetcherResult(archiveFetcher, (result) => {
+    if (result.success) revalidator.revalidate();
+    if (result.error) alert(result.error);
+  });
 
   const handleArchiveQuote = (quoteId: number) => {
     if (confirm("Are you sure you want to delete this quote?")) {
@@ -265,6 +277,7 @@ export default function QuotesIndex() {
     if (!date) return "--";
     const dateObj = typeof date === "string" ? new Date(date) : date;
     return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",

@@ -11,6 +11,7 @@ import type { Customer, CustomerInput, CustomerEventContext } from "~/lib/custom
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server"
 import { parseCustomerSortBy } from "~/lib/customer-sort"
 
+import { APP_TIMEZONE } from "~/lib/business-days"
 import SearchHeader from "~/components/SearchHeader"
 import Button from "~/components/shared/Button"
 import Modal from "~/components/shared/Modal"
@@ -42,7 +43,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { user, userDetails } = await requireAuth(request)
+  const { user, userDetails, headers } = await requireAuth(request)
   const formData = await request.formData()
   const intent = formData.get("intent")
 
@@ -68,7 +69,7 @@ export async function action({ request }: ActionFunctionArgs) {
           phone: formData.get("phone") as string || null,
         }
         const newCustomer = await createCustomer(customerData, eventContext)
-        return redirect(`/customers/${newCustomer.id}`)
+        return withAuthHeaders(redirect(`/customers/${newCustomer.id}`), headers)
       }
       case "update": {
         const id = String(formData.get("id") ?? "")
@@ -78,17 +79,17 @@ export async function action({ request }: ActionFunctionArgs) {
           phone: formData.get("phone") as string || null,
         }
         await updateCustomer(id, customerData, eventContext)
-        return redirect("/customers")
+        return withAuthHeaders(redirect("/customers"), headers)
       }
       case "delete": {
         const id = String(formData.get("id") ?? "")
         await archiveCustomer(id, eventContext)
-        return redirect("/customers")
+        return withAuthHeaders(redirect("/customers"), headers)
       }
     }
-    return redirect("/customers")
+    return withAuthHeaders(redirect("/customers"), headers)
   } catch (error) {
-    return json({ error: (error as Error).message }, { status: 400 })
+    return withAuthHeaders(json({ error: (error as Error).message }, { status: 400 }), headers)
   }
 }
 
@@ -138,7 +139,8 @@ export default function Customers() {
 
   const formatDate = (date: Date | string) => {
     const dateObj = typeof date === 'string' ? new Date(date) : date
-    return dateObj.toLocaleDateString('en-US', {
+    return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit'

@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import Modal from "~/components/shared/Modal";
 import Button from "~/components/shared/Button";
 import {
@@ -67,7 +68,7 @@ export function ArchivedLineItemsModal({
                       {item.quantity}
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                      {archivedAt.toLocaleDateString()}
+                      {archivedAt.toLocaleDateString("en-US", { timeZone: APP_TIMEZONE })}
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
                       {formatArchiveExpiry(hardDeleteAt)}

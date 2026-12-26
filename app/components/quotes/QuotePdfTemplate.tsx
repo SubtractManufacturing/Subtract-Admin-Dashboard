@@ -43,15 +43,12 @@ function getQuotePresetFields(
   }
 }
 
+/** Line item notes are internal ("Any internal notes") and never go on the document. */
 function formatPartsLineItemDescription(
-  item: { description?: string | null; notes?: string | null },
+  item: { description?: string | null },
   quotePart?: { description?: string | null },
 ): string {
-  const segments = [item.description, item.notes]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value));
-  if (segments.length > 0) return segments.join("\n");
-  return quotePart?.description?.trim() || "";
+  return item.description?.trim() || quotePart?.description?.trim() || "";
 }
 
 /** Render typed-out plus/minus ("+/-", "+-", "-/+") as the ± symbol. */
@@ -213,19 +210,25 @@ export function QuotePdfTemplate({
     };
   }, [quote, editable, presetId]);
 
-  // Calculate valid until date
+  // Sending a quote starts its validity window anew (see updateQuote), so on an
+  // unsent quote a stored date is left over from before it was revised.
+  const isUnsent = quote.status === "RFQ" || quote.status === "Draft";
+  const validUntil =
+    !isUnsent && quote.validUntil ? new Date(quote.validUntil) : null;
+
+  // The offer is not extended by printing it again after it ran out: such a copy
+  // keeps the date it was issued on.
+  const issueDate =
+    validUntil && validUntil < new Date()
+      ? new Date(quote.sentAt ?? quote.createdAt)
+      : new Date();
+
   const calculateValidUntil = () => {
-    if (quote.validUntil) {
-      return formatDate(quote.validUntil);
-    }
+    if (validUntil) return formatDate(validUntil);
 
-    const expirationDays = quote.expirationDays;
-
-    if (expirationDays) {
-      // Calculate the actual date by adding expiration days to created date
-      const createdDate = new Date(quote.createdAt);
-      const validUntilDate = new Date(createdDate);
-      validUntilDate.setDate(validUntilDate.getDate() + expirationDays);
+    if (quote.expirationDays) {
+      const validUntilDate = new Date(issueDate);
+      validUntilDate.setDate(validUntilDate.getDate() + quote.expirationDays);
       return formatDate(validUntilDate);
     }
 
@@ -683,7 +686,7 @@ export function QuotePdfTemplate({
               </div>
               <div className="info-item">
                 <span className="label">Issue Date</span>
-                <span className="value">{formatDate(new Date())}</span>
+                <span className="value">{formatDate(issueDate)}</span>
               </div>
               <div className="info-item">
                 <span className="label">Valid Until</span>

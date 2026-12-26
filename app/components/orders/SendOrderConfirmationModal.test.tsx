@@ -30,12 +30,12 @@ const sends = (submissions: Submission[]) => submissions.filter((s) => s.fields.
 
 function setup({ attachments: initialFiles = files, ...props }: Partial<Props> = {}, respond: (s: Submission) => unknown = () => ({ success: true })) {
   const onSendSuccess = vi.fn();
-  let refresh = () => {};
+  let refresh: (added?: typeof files) => void = () => {};
   function Page() {
     const [open, setOpen] = useState(true);
     const [attachments, setAttachments] = useState(initialFiles);
     // A page refresh brings the same files in a new array.
-    refresh = () => setAttachments((current) => [...current]);
+    refresh = (added = []) => setAttachments((current) => [...current, ...added]);
     return open ? (
       <SendOrderConfirmationModal
         order={order}
@@ -54,7 +54,7 @@ function setup({ attachments: initialFiles = files, ...props }: Partial<Props> =
   const app = renderInApp(<Page />, {
     respond: (s) => (s.fields.intent === "emailPreview" ? { html: "<p>hi</p>" } : respond(s)),
   });
-  return { ...app, onSendSuccess, refreshPage: () => act(() => refresh()), send: () => app.user.click(screen.getByRole("button", { name: "Send confirmation email" })) };
+  return { ...app, onSendSuccess, refreshPage: (added?: typeof files) => act(() => refresh(added)), send: () => app.user.click(screen.getByRole("button", { name: "Send confirmation email" })) };
 }
 
 describe("SendOrderConfirmationModal", () => {
@@ -125,7 +125,7 @@ describe("SendOrderConfirmationModal", () => {
     expect(page.onSendSuccess).not.toHaveBeenCalled();
   });
 
-  it.fails("BUG: a page refresh replaces the chosen version, so another PDF is emailed", async () => {
+  it("keeps the chosen version through a page refresh", async () => {
     const page = setup();
     await page.user.click(screen.getByRole("radio", { name: /confirmation-1\.pdf/ }));
     page.refreshPage();
@@ -134,7 +134,18 @@ describe("SendOrderConfirmationModal", () => {
     expect(sends(page.submissions)[0].form.getAll("attachmentId")).toEqual(["confirmation-1"]);
   });
 
-  it.fails("BUG: one uploaded file makes the page reload its data over and over", async () => {
+  it("leaves a removed document out after a page refresh, and picks up one made since", async () => {
+    const page = setup();
+    await page.user.click(screen.getByTitle("Remove from email"));
+    page.refreshPage();
+    expect(screen.getByText("No Order confirmation selected")).toBeVisible();
+    page.refreshPage([pdf("confirmation-3", "order_confirmation", "2026-03-11T00:00:00Z")]);
+    await page.send();
+    await waitFor(() => expect(sends(page.submissions)).toHaveLength(1));
+    expect(sends(page.submissions)[0].form.getAll("attachmentId")).toEqual(["confirmation-3"]);
+  });
+
+  it("reloads the page once after an upload", async () => {
     const page = setup({}, () => ({ success: true, attachmentId: "a1" }));
     await page.user.upload(screen.getByLabelText("Add attachment"), new File(["x"], "extra.pdf"));
     await waitFor(() => expect(page.revalidations()).toBeGreaterThan(0));

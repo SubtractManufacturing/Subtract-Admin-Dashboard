@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { useState } from "react";
 
 import Button from "~/components/shared/Button";
@@ -19,7 +20,7 @@ const plural = (count: number, singular: string) =>
   `${count} ${singular}${count === 1 ? "" : "s"}`;
 
 function formatDate(value: string | Date | null) {
-  return value ? new Date(value).toLocaleDateString("en-US") : "No activity";
+  return value ? new Date(value).toLocaleDateString("en-US", { timeZone: APP_TIMEZONE }) : "No activity";
 }
 
 function CustomerPanel({

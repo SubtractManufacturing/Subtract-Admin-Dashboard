@@ -4,8 +4,8 @@ import Button from "~/components/shared/Button";
 import { InputField, TextareaField } from "~/components/shared/FormField";
 import PartSelectionModal from "~/components/PartSelectionModal";
 import type { Part } from "~/lib/db/schema";
-import { formatToleranceValue, initToleranceOnFocus } from "~/utils/tolerance";
-import { parseUnitPriceInput } from "~/lib/lineItemPricing";
+import { formatToleranceValue, initToleranceOnFocus, toleranceToSave } from "~/utils/tolerance";
+import { priceLine } from "~/lib/lineItemPricing";
 
 interface AddLineItemModalProps {
   isOpen: boolean;
@@ -49,9 +49,11 @@ export function AddLineItemModal({
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
-  const [errors, setErrors] = useState<{ name?: string; unitPrice?: string }>(
-    {},
-  );
+  const [errors, setErrors] = useState<{
+    name?: string;
+    unitPrice?: string;
+    totalPrice?: string;
+  }>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [name, setName] = useState("");
@@ -60,6 +62,13 @@ export function AddLineItemModal({
   const [quantity, setQuantity] = useState("1");
   const [unitPrice, setUnitPrice] = useState("");
   const [totalPrice, setTotalPrice] = useState("");
+  /**
+   * Which price was typed last; the other one follows from it. "stored" is a
+   * promoted line nobody has changed yet: both prices stay as they are.
+   */
+  const [priceBasis, setPriceBasis] = useState<"unit" | "total" | "stored">(
+    "unit",
+  );
 
   const [material, setMaterial] = useState("");
   const [tolerance, setTolerance] = useState("");
@@ -73,6 +82,25 @@ export function AddLineItemModal({
   );
 
   const hasPartAttached = cadFile !== null || selectedPartId !== null;
+
+  const priceFor = (qty: number, unit: string) => {
+    const fromTotal = priceBasis !== "unit" && totalPrice.trim() !== "";
+    return {
+      fromTotal,
+      result: priceLine(fromTotal ? { totalPrice } : { unitPrice: unit }, {
+        quantity: qty,
+        positiveSubtotal: positiveSubtotalForDiscount,
+        isPartLinked: hasPartAttached,
+      }),
+    };
+  };
+  const { result: preview } = priceFor(parseInt(quantity, 10) || 0, unitPrice);
+  const shownUnitPrice =
+    priceBasis === "total" && totalPrice.trim() !== "" && preview.ok
+      ? preview.unitPrice
+      : unitPrice;
+  const shownTotalPrice =
+    priceBasis !== "unit" ? totalPrice : preview.ok ? preview.totalPrice : "";
 
   useEffect(() => {
     if (!isOpen) return;
@@ -89,42 +117,45 @@ export function AddLineItemModal({
       setQuantity(String(prefillFromLineItem.quantity));
       setUnitPrice(prefillFromLineItem.unitPrice);
       setTotalPrice(prefillFromLineItem.totalPrice ?? "");
+      setPriceBasis(prefillFromLineItem.totalPrice ? "stored" : "unit");
     } else {
       setDescription("");
       setNotes("");
       setQuantity("1");
       setUnitPrice("");
       setTotalPrice("");
+      setPriceBasis("unit");
     }
     setMaterial("");
     setTolerance("");
     setFinish("");
     setDrawings([]);
-  }, [isOpen, initialLineItemName, prefillFromLineItem]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the prefill is a new object on every page refresh
+  }, [isOpen, promoteLineItemId]);
 
-  useEffect(() => {
-    if (context !== "quote") return;
-    const qty = parseFloat(quantity || "0");
-    const unit = parseFloat(unitPrice || "0");
-    if (
-      !Number.isNaN(qty) &&
-      qty > 0 &&
-      unitPrice !== "" &&
-      !Number.isNaN(unit)
-    ) {
-      setTotalPrice((qty * unit).toFixed(2));
-    } else if (!unitPrice) {
-      setTotalPrice("");
-    }
-  }, [context, quantity, unitPrice]);
+  const handleQuantityChange = (value: string) => {
+    setQuantity(value);
+    if (priceBasis === "stored") setPriceBasis("unit");
+  };
+
+  const handleUnitPriceChange = (value: string) => {
+    setUnitPrice(value);
+    setPriceBasis("unit");
+    setErrors((prev) => ({
+      ...prev,
+      unitPrice: undefined,
+      totalPrice: undefined,
+    }));
+  };
 
   const handleTotalPriceChange = (value: string) => {
     setTotalPrice(value);
-    const qty = parseFloat(quantity || "0");
-    const total = parseFloat(value || "0");
-    if (!Number.isNaN(qty) && qty > 0 && value !== "" && !Number.isNaN(total)) {
-      setUnitPrice((total / qty).toFixed(2));
-    }
+    setPriceBasis("total");
+    setErrors((prev) => ({
+      ...prev,
+      unitPrice: undefined,
+      totalPrice: undefined,
+    }));
   };
 
   const handleDrag = (e: React.DragEvent) => {
@@ -204,13 +235,12 @@ export function AddLineItemModal({
       return;
     }
 
-    const unitParsed = parseUnitPriceInput(unitPrice || "0", {
-      quantity: qty,
-      positiveSubtotal: positiveSubtotalForDiscount,
-      isPartLinked: hasPartAttached,
-    });
-    if (!unitParsed.ok) {
-      setErrors({ unitPrice: unitParsed.error });
+    const { fromTotal, result: price } = priceFor(
+      qty,
+      unitPrice.trim() || "0",
+    );
+    if (!price.ok) {
+      setErrors({ [fromTotal ? "totalPrice" : "unitPrice"]: price.error });
       return;
     }
 
@@ -221,10 +251,10 @@ export function AddLineItemModal({
     formData.append("description", description);
     formData.append("notes", notes);
     formData.append("quantity", String(qty));
-    formData.append("unitPrice", unitParsed.unitPrice.toFixed(2));
+    formData.append("unitPrice", price.unitPrice);
 
     if (context === "quote") {
-      formData.append("totalPrice", (qty * unitParsed.unitPrice).toFixed(2));
+      formData.append("totalPrice", price.totalPrice);
     }
 
     if (promoteLineItemId != null) {
@@ -236,7 +266,7 @@ export function AddLineItemModal({
     } else if (cadFile) {
       formData.append("file", cadFile);
       formData.append("material", material);
-      formData.append("tolerance", tolerance);
+      formData.append("tolerance", toleranceToSave(tolerance));
       formData.append("finish", finish);
       drawings.forEach((drawing, i) => {
         formData.append(`drawing_${i}`, drawing);
@@ -411,7 +441,7 @@ export function AddLineItemModal({
               type="number"
               min="1"
               value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
+              onChange={(e) => handleQuantityChange(e.target.value)}
             />
             <InputField
               label={hasPartAttached ? "Unit Price ($)" : "Unit Price ($)"}
@@ -419,13 +449,8 @@ export function AddLineItemModal({
               {...(hasPartAttached
                 ? { min: "0", step: "0.01" }
                 : { inputMode: "decimal" as const })}
-              value={unitPrice}
-              onChange={(e) => {
-                setUnitPrice(e.target.value);
-                if (errors.unitPrice) {
-                  setErrors((prev) => ({ ...prev, unitPrice: undefined }));
-                }
-              }}
+              value={shownUnitPrice}
+              onChange={(e) => handleUnitPriceChange(e.target.value)}
               placeholder={hasPartAttached ? "0.00" : "100"}
               error={errors.unitPrice}
             />
@@ -434,9 +459,10 @@ export function AddLineItemModal({
                 label="Total Price ($)"
                 type="text"
                 inputMode="decimal"
-                value={totalPrice}
+                value={shownTotalPrice}
                 onChange={(e) => handleTotalPriceChange(e.target.value)}
                 placeholder="0.00"
+                error={errors.totalPrice}
               />
             )}
           </div>

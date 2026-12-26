@@ -1,6 +1,7 @@
 import React, { useEffect, useState, Suspense } from "react";
 import { getFileType, formatFileSize } from "~/lib/file-utils";
 import type { FileType } from "~/lib/file-utils";
+import { useBodyScrollLock } from "~/hooks/useBodyScrollLock";
 import {
   PartAssetAdminTrigger,
   type DrawingAdminContext,
@@ -48,14 +49,13 @@ export default function FileViewerModal({
   const [fileType, setFileType] = useState<FileType>("unknown");
   const [canView, setCanView] = useState(false);
 
+  useBodyScrollLock(isOpen);
+
   useEffect(() => {
     if (isOpen) {
       const fileInfo = getFileType(fileName, contentType);
       setFileType(fileInfo.type);
       setCanView(fileInfo.canView);
-
-      // Prevent body scroll when modal is open
-      document.body.style.overflow = "hidden";
 
       // Add escape key listener — only close if this overlay is the topmost one
       const handleEscape = (e: KeyboardEvent) => {
@@ -74,11 +74,7 @@ export default function FileViewerModal({
 
       return () => {
         document.removeEventListener("keydown", handleEscape);
-        document.body.style.overflow = "unset";
       };
-    } else {
-      // Re-enable body scroll when modal is closed
-      document.body.style.overflow = "unset";
     }
   }, [isOpen, onClose, fileName, contentType, zIndex]);
 

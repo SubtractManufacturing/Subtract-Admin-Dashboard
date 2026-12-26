@@ -1,6 +1,6 @@
 /** WCAG 2.1 A/AA rules checked by axe on the pages and forms staff live in. */
 import { seedCustomer, seedOrder, seedQuote } from "../support/data";
-import { HYDRATION_BUG, a11yViolations, expect, open, test } from "../support/fixtures";
+import { a11yViolations, expect, open, test } from "../support/fixtures";
 import { dialog } from "../support/ui";
 
 /**
@@ -70,7 +70,7 @@ const PAGES: Array<{
 
 for (const { name, path, role = "user", prepare } of PAGES) {
   test.describe(name, () => {
-    test.use({ role, allowedErrors: [HYDRATION_BUG] });
+    test.use({ role });
 
     test(`${name}: no accessibility violations beyond the known ones`, async ({ page, sql, unique }) => {
       const customer = await seedCustomer(sql, { name: unique("Axe Works") });

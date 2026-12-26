@@ -3,6 +3,7 @@ import Button from "~/components/shared/Button";
 import { ArchivedLineItemsModal } from "~/components/shared/ArchivedLineItemsModal";
 import { LineItemRow, type LineItemEditableField } from "~/components/shared/LineItemRow";
 import { SectionCard } from "~/components/shared/SectionCard";
+import { toleranceToSave } from "~/utils/tolerance";
 import type { SerializedArchivedLineItem } from "~/lib/line-item-archive";
 import type {
   NormalizedDrawing,
@@ -91,7 +92,9 @@ export function LineItemsSection({
     onSaveAttribute(
       editingAttribute.partId,
       editingAttribute.field,
-      editingAttributeValue
+      editingAttribute.field === "tolerance"
+        ? toleranceToSave(editingAttributeValue)
+        : editingAttributeValue
     );
     setEditingAttribute(null);
     setEditingAttributeValue("");

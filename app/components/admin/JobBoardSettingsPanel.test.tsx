@@ -68,7 +68,7 @@ describe("JobBoardSettingsPanel", () => {
     await waitFor(() => expect(page.submissions.map((s) => s.fields)).toEqual([{ intent }]));
   });
 
-  it.fails("BUG: the webhook, which nobody can read back, is removed with one click and no question", async () => {
+  it("asks before removing the webhook, which nobody can read back", async () => {
     vi.stubGlobal("confirm", () => false);
     const page = setup(configured);
     await page.click("Remove webhook");

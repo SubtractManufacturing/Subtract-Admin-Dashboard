@@ -2,10 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { TEST_USERS } from "../../app/test/mocks/users";
 import { withLock } from "../support/data";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 import { dialog, field, saved } from "../support/ui";
 
-test.use({ allowedErrors: [HYDRATION_BUG] });
 
 test.describe("as an admin", () => {
   test.use({ role: "admin" });
@@ -29,7 +28,7 @@ test.describe("as an admin", () => {
   });
 
   test.describe("with a wrong password", () => {
-    test.use({ allowedErrors: [new RegExp(`${HYDRATION_BUG.source}|status of 40\\d`)] });
+    test.use({ allowedErrors: [/status of 40\d/] });
 
     test("the invite is not sent", async ({ page, outbox, unique }) => {
       const email = `${unique("intruder").replace(" ", "-")}@staff.example`;

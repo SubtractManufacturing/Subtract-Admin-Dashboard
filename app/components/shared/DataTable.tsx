@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { useNavigate } from "@remix-run/react";
 import { listCardStyles, tableStyles } from "~/utils/tw-styles";
 import { IconButton } from "./IconButton";
@@ -82,6 +82,18 @@ export function DataTable<T>({
     }
   };
 
+  const handleRowKeyDown = (e: KeyboardEvent<HTMLElement>, row: T) => {
+    // Keys pressed on a button or link inside the row belong to that control.
+    if (e.target !== e.currentTarget) return;
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (rowLinkHref) {
+      navigate(rowLinkHref(row));
+    } else if (onRowClick) {
+      onRowClick(row);
+    }
+  };
+
   if (data.length === 0) {
     return (
       <div className={tableStyles.emptyState}>
@@ -117,6 +129,8 @@ export function DataTable<T>({
                 onMouseDown={rowLinkHref ? (e) => { if (e.button === 1) e.preventDefault(); } : undefined}
                 onClick={isClickable ? (e) => handleRowClick(e, row) : undefined}
                 onAuxClick={rowLinkHref ? (e) => handleRowAuxClick(e, row) : undefined}
+                onKeyDown={isClickable ? (e) => handleRowKeyDown(e, row) : undefined}
+                tabIndex={isClickable ? 0 : undefined}
               >
                 {columns.map((column) => (
                   <td
@@ -162,20 +176,7 @@ export function DataTable<T>({
           onMouseDown={rowLinkHref ? (e) => { if (e.button === 1) e.preventDefault(); } : undefined}
           onClick={isClickable ? (e) => handleRowClick(e, row) : undefined}
           onAuxClick={rowLinkHref ? (e) => handleRowAuxClick(e, row) : undefined}
-          onKeyDown={
-            isClickable
-              ? (e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    if (rowLinkHref) {
-                      navigate(rowLinkHref(row));
-                    } else if (onRowClick) {
-                      onRowClick(row);
-                    }
-                  }
-                }
-              : undefined
-          }
+          onKeyDown={isClickable ? (e) => handleRowKeyDown(e, row) : undefined}
           role={isClickable ? "button" : undefined}
           tabIndex={isClickable ? 0 : undefined}
         >

@@ -102,6 +102,8 @@ export function getInvoicePresetFields(
   }
 }
 
+const NOTES_HINT = "Additional notes or payment instructions...";
+
 interface InvoicePdfTemplateProps {
   entity: OrderWithRelations | QuoteWithRelations;
   lineItems?: (OrderLineItem | QuoteLineItem)[];
@@ -149,14 +151,12 @@ export function InvoicePdfTemplate({
       const currentText = target.textContent?.trim() || "";
 
       if (defaultText) {
-        if (currentText === "") {
-          target.textContent = defaultText;
-          target.classList.add("placeholder-text");
-        } else if (currentText !== defaultText) {
-          target.classList.remove("placeholder-text");
-        } else {
-          target.classList.add("placeholder-text");
-        }
+        if (currentText === "") target.textContent = defaultText;
+        // The PDF dialog removes "placeholder-text"; a default value has to be printed.
+        const isHint =
+          target.textContent?.trim() === defaultText &&
+          !target.hasAttribute("data-default-is-value");
+        target.classList.toggle("placeholder-text", isHint);
       }
     };
 
@@ -195,6 +195,10 @@ export function InvoicePdfTemplate({
     deliveryDate,
     customerPaymentTerms: entity.customer?.paymentTerms ?? undefined,
   });
+
+  const notes =
+    invoicePresetFields.notesOverride ??
+    (isOrder ? (entity as OrderWithRelations).notes : null);
 
   return (
     <div className="invoice-pdf-container">
@@ -908,13 +912,16 @@ export function InvoicePdfTemplate({
                       ? item.quotePartId
                       : null;
                   const part = parts.find((p) => p?.id === itemPartId);
-                  const notesContent =
-                    item.description || item.notes || part?.notes || "";
+                  // The line's own notes are internal, as on the quote.
+                  const notesContent = item.description || part?.notes || "";
                   const unitPrice = parseFloat(
                     item.unitPrice?.toString() || "0"
                   );
                   const quantity = item.quantity || 0;
-                  const itemTotal = unitPrice * quantity;
+                  const itemTotal =
+                    "totalPrice" in item && item.totalPrice != null
+                      ? parseFloat(item.totalPrice)
+                      : unitPrice * quantity;
 
                   return (
                     <React.Fragment key={`line-item-${item.id || index}`}>
@@ -1008,6 +1015,7 @@ export function InvoicePdfTemplate({
                 data-default-text={
                   invoicePresetFields.amountPaidDefaultText ?? undefined
                 }
+                data-default-is-value
               >
                 {invoicePresetFields.amountPaidDisplay}
               </span>
@@ -1033,15 +1041,14 @@ export function InvoicePdfTemplate({
         <div className="notes-section">
           <h3>Notes</h3>
           <div
-            className={editable ? "notes-content editable" : "notes-content"}
+            className={`notes-content${editable ? " editable" : ""}${
+              editable && !notes ? " invoice-placeholder placeholder-text" : ""
+            }`}
             contentEditable={editable}
             suppressContentEditableWarning
+            data-default-text={notes ? undefined : NOTES_HINT}
           >
-            {invoicePresetFields.notesOverride ??
-              ((isOrder ? (entity as OrderWithRelations).notes : null) ||
-                (editable
-                  ? "Additional notes or payment instructions..."
-                  : ""))}
+            {notes || (editable ? NOTES_HINT : "")}
           </div>
         </div>
 

@@ -1,8 +1,7 @@
 import { seedCustomer, seedOrder, seedQuote } from "../support/data";
-import { HYDRATION_BUG, expect, open, test } from "../support/fixtures";
+import { expect, open, test } from "../support/fixtures";
 import { confirming, dialog, field, searchList } from "../support/ui";
 
-test.use({ allowedErrors: [HYDRATION_BUG] });
 
 for (const kind of [
   { type: "Customer", path: "/customers" },
@@ -42,8 +41,7 @@ for (const kind of [
   });
 }
 
-test("BUG: a customer is saved without the required company name", async ({ page }) => {
-  test.fail();
+test("a customer cannot be saved without the required company name", async ({ page }) => {
   await open(page, "/customers");
   await page.getByRole("button", { name: "Add Customer" }).click();
   const form = dialog(page, "Add Customer");
@@ -95,7 +93,7 @@ test.describe("merging duplicates", () => {
 });
 
 test.describe("staff without the Admin role", () => {
-  test.use({ allowedErrors: [new RegExp(`${HYDRATION_BUG.source}|status of 403`)] });
+  test.use({ allowedErrors: [/status of 403/] });
 
   test("cannot open the merge page and are not offered it", async ({ page }) => {
     await open(page, "/customers");

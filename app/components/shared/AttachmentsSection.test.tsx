@@ -111,7 +111,7 @@ describe("AttachmentsSection", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it.fails("BUG: Enter on a file's Download button opens the viewer instead", async () => {
+  it("downloads with Enter on a file's Download button without opening the viewer", async () => {
     const page = setup();
     page.file("drawing.pdf").getByRole("button", { name: "Download" }).focus();
     await page.user.keyboard("{Enter}");
@@ -119,7 +119,7 @@ describe("AttachmentsSection", () => {
     expect(fetched).toEqual(["/download/attachment/a1"]);
   });
 
-  it.fails("BUG: a failed upload shows no error", async () => {
+  it("shows why an upload failed", async () => {
     const page = setup({}, () => ({ error: "File is larger than 10MB" }));
     page.choose("huge.step");
     expect(await screen.findByText("File is larger than 10MB")).toBeVisible();

@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { Link } from "@remix-run/react";
 import Button from "~/components/shared/Button";
 import {
@@ -16,6 +17,7 @@ type Props = {
 function formatDateTime(date: Date | string) {
   const dateObj = typeof date === "string" ? new Date(date) : date;
   return dateObj.toLocaleString("en-US", {
+    timeZone: APP_TIMEZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

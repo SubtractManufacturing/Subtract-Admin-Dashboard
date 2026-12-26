@@ -111,7 +111,7 @@ describe("AddLineItemModal pricing", () => {
     expect(unit()).toHaveValue("7");
   });
 
-  it.fails("BUG: typing a total of 250 submits a line of 2 dollars", async () => {
+  it("submits a typed total of 250 as 250", async () => {
     const page = setup();
     await page.user.type(fieldUnder("Item Name"), "Fee");
     await page.user.type(total(), "250");
@@ -119,7 +119,7 @@ describe("AddLineItemModal pricing", () => {
     expect(page.submitted[0]).toMatchObject({ unitPrice: "250.00", totalPrice: "250.00" });
   });
 
-  it.fails("BUG: a total that does not divide evenly is changed (3 for 100.00 becomes 99.99)", async () => {
+  it("keeps a total that does not divide evenly (3 for 100.00)", async () => {
     const page = setup();
     await page.user.type(fieldUnder("Item Name"), "Fee");
     await page.user.clear(quantity());
@@ -138,10 +138,29 @@ describe("AddLineItemModal pricing", () => {
     expect(page.submitted[0]).toMatchObject({ unitPrice: "-50.00", totalPrice: "-50.00" });
   });
 
-  it.fails("BUG: a 10% discount on 500 is previewed as a charge of 10.00", async () => {
+  it("previews a 10% discount on 500 as -50.00", async () => {
     const page = setup({ positiveSubtotalForDiscount: 500 });
     await page.user.type(unit(), "10%");
-    expect(total().value).not.toBe("10.00");
+    expect(total()).toHaveValue("-50.00");
+  });
+
+  it("keeps a typed total when the quantity changes, and forgets the unit price when it is cleared", async () => {
+    const page = setup();
+    await page.user.type(total(), "100");
+    fireEvent.change(quantity(), { target: { value: "8" } });
+    expect(total()).toHaveValue("100");
+    expect(unit()).toHaveValue("12.50");
+    await page.user.type(total(), "{Backspace}{Backspace}{Backspace}");
+    expect(unit()).toHaveValue("");
+  });
+
+  it("refuses a total that is not a number next to the total", async () => {
+    const page = setup();
+    await page.user.type(fieldUnder("Item Name"), "Fee");
+    await page.user.type(total(), "abc");
+    await page.submit();
+    expect(await screen.findByText("Invalid total")).toBeVisible();
+    expect(page.onSubmit).not.toHaveBeenCalled();
   });
 
   it("sends no total for an order line", async () => {
@@ -321,7 +340,20 @@ describe("AddLineItemModal promoting a line to a part", () => {
     });
   });
 
-  it.fails("BUG: a page refresh throws away the chosen file and edits while promoting", async () => {
+  it("keeps a stored total that does not divide evenly until the quantity changes", async () => {
+    const page = setup({
+      ...promote,
+      prefillFromLineItem: { quantity: 3, unitPrice: "33.33", totalPrice: "100.00" },
+    });
+    expect(total()).toHaveValue("100.00");
+    await page.submit();
+    expect(page.submitted[0]).toMatchObject({ unitPrice: "33.33", totalPrice: "100.00" });
+    await page.user.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.change(quantity(), { target: { value: "6" } });
+    expect(total()).toHaveValue("199.98");
+  });
+
+  it("keeps the chosen file and edits through a page refresh while promoting", async () => {
     const page = setup(promote);
     page.upload("bracket.step");
     await screen.findByText("bracket.step");

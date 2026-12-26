@@ -97,13 +97,13 @@ describe("CheckoutAddressConflictModal", () => {
     expect(page.onRetry).toHaveBeenCalledOnce();
   });
 
-  it.fails("BUG: choosing an address throws keyboard focus out of the question", async () => {
+  it("keeps keyboard focus on the chosen address", async () => {
     const page = setup();
     await page.user.click(option(/1 Paid St/));
     expect(option(/1 Paid St/)).toHaveFocus();
   });
 
-  it.fails("BUG: the overlay is not announced as a dialog", () => {
+  it("is announced as a dialog", () => {
     setup();
     expect(screen.getByRole("dialog", { name: "Import addresses from quote payment" })).toBeInTheDocument();
   });

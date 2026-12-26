@@ -175,9 +175,15 @@ describe("QuotePriceCalculatorModal: the price", () => {
   });
 
   // The app's own tolerance fields write "±0.005" (see utils/tolerance).
-  it.fails("BUG: a tolerance written as ±0.010 is priced as an ultra tight part", async () => {
+  it("reads a tolerance written as ±0.010 as loose", async () => {
     await setup({ quoteParts: [part("p1", "Bracket", "±0.010")], mode: "singlePart" });
     expect(screen.getByText(/^Tolerance Multiplier/)).toHaveTextContent("0.75x");
+  });
+
+  it("starts at the standard multiplier for an unreadable tolerance and says so", async () => {
+    await setup({ quoteParts: [part("p1", "Bracket", "ISO 2768-m")], mode: "singlePart" });
+    expect(screen.getByText(/^Tolerance Multiplier/)).toHaveTextContent("1.00x");
+    expect(screen.getByText(/could not be read as a number/)).toBeVisible();
   });
 
   it.each(["", "0", "-5"])("refuses to save a toolpath total of %j and says why", async (value) => {
@@ -327,7 +333,16 @@ describe("QuotePriceCalculatorModal: one part or all parts", () => {
     expect(screen.getByText("Housing")).toBeVisible();
   });
 
-  it.fails("BUG: a custom lead time multiplier saved for one part leaks into the next saved part", async () => {
+  it("shows a calculation that arrives after reopening, as long as nothing was typed", async () => {
+    const { user, update } = await setup({ mode: "singlePart" });
+    await user.type(toolpath(), "100");
+    await user.click(screen.getByRole("button", { name: "Save & Close" }));
+    await reopen(user);
+    update({ existingCalculations: [saved({})] });
+    expect(toolpath()).toHaveValue(100);
+  });
+
+  it("does not carry a custom lead time multiplier over to the next saved part", async () => {
     const { user } = await setup({
       existingCalculations: [
         saved({ leadTimeOption: "5-7 Days", leadTimeMultiplier: "3.00" }),
@@ -340,7 +355,7 @@ describe("QuotePriceCalculatorModal: one part or all parts", () => {
     expect(finalPrice()).toHaveTextContent("$300.00");
   });
 
-  it.fails("BUG: the page refresh after saving one part wipes what is being typed for the next", async () => {
+  it("keeps what is being typed when the page refreshes after a save", async () => {
     const { user, update } = await setup();
     await user.type(toolpath(), "100");
     await user.click(screen.getByRole("button", { name: /Next Part/ }));
@@ -352,7 +367,7 @@ describe("QuotePriceCalculatorModal: one part or all parts", () => {
     expect(toolpath()).toHaveValue(75);
   });
 
-  it.fails("BUG: values typed before Cancel are still there on reopening", async () => {
+  it("forgets values typed before Cancel", async () => {
     const { user } = await setup({ mode: "singlePart", existingCalculations: [saved({})] });
     await user.clear(toolpath());
     await user.type(toolpath(), "999");
@@ -389,7 +404,7 @@ describe("QuotePriceCalculatorModal: keyboard and double submit", () => {
     expect(screen.getByRole("button", { name: "Saving..." })).toBeDisabled();
   });
 
-  it.fails("BUG: pressing Enter on the Cancel button saves the price", async () => {
+  it("does not save on Enter on the Cancel button", async () => {
     const { user, onSave } = await setup({ mode: "singlePart" });
     await user.type(toolpath(), "100");
     screen.getByRole("button", { name: "Cancel" }).focus();
@@ -397,14 +412,14 @@ describe("QuotePriceCalculatorModal: keyboard and double submit", () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it.fails("BUG: Enter with an invalid total closes the calculator instead of showing the error", async () => {
+  it("stays open on Enter with an invalid total", async () => {
     const { user } = await setup({ mode: "singlePart" });
     await user.type(toolpath(), "0{Enter}");
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   // QuoteDetailPage drops a save that arrives during another one.
-  it.fails("BUG: Enter while the previous part is still saving closes the calculator and loses the price", async () => {
+  it("stays open on Enter while the previous part is still saving", async () => {
     const { user } = await setup({ currentPartIndex: 1, isSaving: true });
     await user.type(toolpath(), "50{Enter}");
     expect(screen.getByRole("dialog")).toBeVisible();

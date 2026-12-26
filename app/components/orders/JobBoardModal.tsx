@@ -3,6 +3,7 @@ import { useFetcher, useRevalidator } from "@remix-run/react";
 
 import Modal from "~/components/shared/Modal";
 import Button from "~/components/shared/Button";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import {
   buildDefaultJobBoardPostText,
   isPostTextOverLimit,
@@ -96,6 +97,7 @@ export default function JobBoardModal({
     sentMessages: JobBoardSentMessageRecord[];
     error?: string;
   }>({ phase: "idle", sentMessages: [] });
+  const [markError, setMarkError] = useState<string | null>(null);
 
   const wasOpen = useRef(false);
   useEffect(() => {
@@ -108,55 +110,45 @@ export default function JobBoardModal({
     setPostText(buildDefaultJobBoardPostText(orderInput, { notifyRoleId }));
     setSelectedAttachmentIds(new Set());
     setSendState({ phase: "idle", sentMessages: [] });
+    setMarkError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only on open, not on loader revalidation
   }, [isOpen]);
 
-  const lastHandledData = useRef<JobBoardActionData | undefined>(undefined);
-  const { revalidate } = revalidator;
-  useEffect(() => {
-    const data = fetcher.data;
-    if (!data || fetcher.state !== "idle" || data === lastHandledData.current) {
-      return;
-    }
-    lastHandledData.current = data;
-
-    if (data.intent === "postJobBoard" && data.ok) {
-      setSendState({ phase: "done", sentMessages: data.sentMessages });
-      revalidate();
+  useFetcherResult(fetcher, (data: JobBoardActionData | { error?: string }) => {
+    if ("intent" in data && data.ok) {
+      revalidator.revalidate();
+      if (data.intent === "postJobBoard") {
+        setSendState({ phase: "done", sentMessages: data.sentMessages });
+      } else {
+        onClose();
+      }
       return;
     }
 
-    if (data.intent === "postJobBoard" && !data.ok) {
-      setSendState({
+    if ("intent" in data && data.intent === "markJobBoardAsSent") {
+      setMarkError(data.error);
+      return;
+    }
+
+    const failure =
+      "intent" in data
+        ? data
+        : { ...data, failedGroup: "text", failedMessageIndex: 0, sentMessages: [] };
+    setSendState((current) => {
+      // A refused retry names no messages, but those posted before are still on Discord.
+      const { failedGroup, failedMessageIndex, sentMessages } =
+        failure.sentMessages.length < current.sentMessages.length
+          ? current
+          : failure;
+      return {
         phase: "failed",
-        failedGroup: data.failedGroup,
-        failedMessageIndex: data.failedMessageIndex,
-        sentMessages: data.sentMessages,
-        error: data.error,
-      });
-      return;
-    }
-
-    if (data.intent === "markJobBoardAsSent" && data.ok) {
-      revalidate();
-      onClose();
-      return;
-    }
-
-    const genericError = data as { error?: string; intent?: string };
-    if (
-      typeof genericError.error === "string" &&
-      genericError.intent == null
-    ) {
-      setSendState({
-        phase: "failed",
-        error: genericError.error,
-        sentMessages: [],
-        failedGroup: "text",
-        failedMessageIndex: 0,
-      });
-    }
-  }, [fetcher.data, fetcher.state, onClose, revalidate]);
+        error: failure.error,
+        failedGroup,
+        failedMessageIndex,
+        sentMessages,
+      };
+    });
+  });
 
   const textOverLimit = isPostTextOverLimit(postText);
   const isSubmitting = fetcher.state !== "idle";
@@ -185,6 +177,7 @@ export default function JobBoardModal({
         JSON.stringify(sendState.sentMessages),
       );
     }
+    setMarkError(null);
     setSendState((current) => ({ ...current, phase: "sending" }));
     fetcher.submit(formData, { method: "post" });
   };
@@ -192,7 +185,21 @@ export default function JobBoardModal({
   const submitMarkAsSent = () => {
     const formData = new FormData();
     formData.append("intent", "markJobBoardAsSent");
+    setMarkError(null);
     fetcher.submit(formData, { method: "post" });
+  };
+
+  const requestClose = () => {
+    if (isSubmitting) return;
+    if (
+      sendState.phase === "failed" &&
+      !confirm(
+        "Some messages may already be on Discord. Closing clears retry progress and the next send starts from the beginning. Close anyway?",
+      )
+    ) {
+      return;
+    }
+    onClose();
   };
 
   if (!isOpen) return null;
@@ -245,7 +252,7 @@ export default function JobBoardModal({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={requestClose}
       title={`Job Board - Order ${orderNumber}`}
       size="xl"
       zIndex={55}
@@ -363,20 +370,20 @@ export default function JobBoardModal({
           </div>
         )}
 
+        {markError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200"
+          >
+            <p className="font-medium">The order was not marked as sent</p>
+            <p>{markError}</p>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-gray-200 pt-4 dark:border-slate-700">
           <Button
             variant="secondary"
-            onClick={() => {
-              if (
-                sendState.phase === "failed" &&
-                !confirm(
-                  "Some messages may already be on Discord. Closing clears retry progress and the next send starts from the beginning. Close anyway?",
-                )
-              ) {
-                return;
-              }
-              onClose();
-            }}
+            onClick={requestClose}
             disabled={isSubmitting}
           >
             Close

@@ -166,14 +166,14 @@ describe("OrderTrackingModal", () => {
     }
   });
 
-  it.fails("BUG: a page refresh throws away tracking numbers that are not saved yet", async () => {
+  it("keeps unsaved tracking numbers through a page refresh", async () => {
     const page = setup({ existingTrackingNumbers: saved });
     await page.user.type(page.number(0), "X");
     page.refreshPage();
     expect(page.number(0)).toHaveValue(`${UPS}X`);
   });
 
-  it.fails("BUG: after one save the dialog closes itself as soon as it is opened again", async () => {
+  it("stays open when opened again after a save", async () => {
     const page = setup({ existingTrackingNumbers: saved });
     await page.remove(0);
     await page.save();
@@ -182,7 +182,7 @@ describe("OrderTrackingModal", () => {
     expect(screen.getByRole("dialog", { name: "Tracking Numbers" })).toBeInTheDocument();
   });
 
-  it.fails("BUG: number, carrier and carrier name have no accessible name", async () => {
+  it("names number, carrier and carrier name", async () => {
     const page = setup({ existingTrackingNumbers: [saved[1]] });
     expect(page.number(0)).toHaveAccessibleName(/tracking/i);
     expect(await page.carrier(0)).toHaveAccessibleName(/carrier/i);
@@ -218,14 +218,14 @@ describe("OrderTrackingModal when shipping", () => {
     expect(sent(page.submissions[0])).toMatchObject({ intent: "shipOrder", added: [], override: "true" });
   });
 
-  it.fails("BUG: when shipping without tracking fails, nobody is told", async () => {
+  it("says why shipping without tracking failed", async () => {
     const page = setup({ mode: "advance" }, () => ({ error: "Order has no vendor" }));
     await page.user.click(screen.getByRole("button", { name: "Ship without tracking" }));
     await page.user.click(screen.getByRole("button", { name: "Okay, ship anyway" }));
     expect(await screen.findByText("Order has no vendor")).toBeVisible();
   });
 
-  it.fails("BUG: the dialog stays open after shipping without tracking worked", async () => {
+  it("closes after shipping without tracking", async () => {
     const page = setup({ mode: "advance" });
     await page.user.click(screen.getByRole("button", { name: "Ship without tracking" }));
     await page.user.click(screen.getByRole("button", { name: "Okay, ship anyway" }));
