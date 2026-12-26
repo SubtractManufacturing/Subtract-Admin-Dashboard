@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runQuoteIntent } from "./action";
 import { quoteIntents } from "./intents";
+import { quoteSectionLocks } from "./view";
 import { fakeQuoteDeps, formOf, locationOf, makeQuote, testAuth } from "./test-support";
 
 /** Every intent the original route accepted. Dropping one silently breaks a button. */
@@ -127,6 +128,42 @@ describe("runQuoteIntent", () => {
       const res = await post({ intent: "updateStatus", status: "Accepted" }, { convertedToOrderId: null, lineItems });
       expect(locationOf(res)).toBe("/orders/25Z00001");
     });
+  });
+
+  describe.each(["RFQ", "Draft", "Sent", "Accepted", "Rejected", "Dropped", "Expired"] as const)("a quote in %s", (status) => {
+    const post = (intent: string) =>
+      runQuoteIntent({ ...base(), quote: makeQuote({ status }), formData: formOf({ intent }), intent });
+
+    it.each([
+      "addLineItem",
+      "promoteLineItemToQuotePart",
+      "updateLineItem",
+      "archiveLineItem",
+      "restoreLineItem",
+      "savePriceCalculation",
+      "updateQuotePartAttributes",
+      "addDrawingToExistingPart",
+      "deleteDrawing",
+    ])("takes %s only while the page shows its lines as editable", async (intent) => {
+      const { error } = await (await post(intent)).json();
+      if (quoteSectionLocks(status).pricing) expect(error).toMatch(/Duplicate it to quote again|Revise Quote to move it back to Draft first/);
+      // The empty form is refused later, by the intent itself.
+      else expect(error).not.toMatch(/Draft|accepted/);
+    });
+  });
+
+  it("a sent quote still takes files, a new expiry date and an NDA", async () => {
+    const edits: Record<string, string>[] = [
+      { intent: "updateValidUntil", validUntil: "2026-05-01" },
+      { intent: "updateNdaRequired", ndaRequired: "true" },
+    ];
+    for (const fields of edits) {
+      const input = { ...base(), quote: makeQuote({ status: "Sent" }) };
+      const res = await runQuoteIntent({ ...input, formData: formOf(fields), intent: fields.intent });
+      expect(res.status).toBe(200);
+    }
+    const res = await runQuoteIntent({ ...base(), quote: makeQuote({ status: "Sent" }), formData: formOf({}), intent: "uploadAttachment" });
+    expect((await res.json()).error).not.toMatch(/Draft/);
   });
 
   it("turns a part-asset admin failure into a 500", async () => {

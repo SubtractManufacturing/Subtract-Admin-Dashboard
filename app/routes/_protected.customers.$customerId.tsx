@@ -867,6 +867,8 @@ export default function CustomerDetails() {
     const handleKeyDown = (event: KeyboardEvent) => {
       // Check if we're in an editing mode
       if (!isEditingInfo && !isEditingContact && !isEditingBillingAddress && !isEditingShippingAddress) return;
+      // The key was for a menu, a note or a dialog on top of the form
+      if (event.defaultPrevented || document.querySelector('.modal-overlay')) return;
 
       // Handle Escape key to cancel
       if (event.key === 'Escape') {

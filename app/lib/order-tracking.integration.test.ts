@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import {
   addTrackingNumbers,
+  applyTrackingChanges,
   deleteTrackingNumbers,
   getTrackingNumbersByOrderId,
   updateTrackingNumbers,
@@ -120,6 +121,38 @@ describe("tracking numbers against real tables", () => {
     const rows = await getTrackingNumbersByOrderId(order.id);
     expect(rows.find((row) => row.id === one.id)?.trackingNumber).toBe("2");
     expect(rows.find((row) => row.id === two.id)?.trackingNumber).toBe("1");
+  });
+
+  it("saves deletes, edits and additions together", async () => {
+    const order = await fixture.order();
+    const [one, two] = await addTrackingNumbers(order.id, [{ trackingNumber: "1" }, { trackingNumber: "2" }]);
+    // The deleted number may come back, and an edited one may hand its number on.
+    await applyTrackingChanges(order.id, {
+      deletedIds: [one.id],
+      updated: [{ id: two.id, trackingNumber: "3" }],
+      added: [{ trackingNumber: "1" }, { trackingNumber: "2" }],
+    });
+    expect(await numbers(order.id)).toEqual(["1", "2", "3"]);
+  });
+
+  it("saves nothing when one change is refused, so the same dialog can be corrected and saved", async () => {
+    const order = await fixture.order();
+    const [one, two, three] = await addTrackingNumbers(order.id, [
+      { trackingNumber: "1" },
+      { trackingNumber: "2" },
+      { trackingNumber: "3" },
+    ]);
+    const logged = (await fixture.events("order", order.id)).length;
+    const changes = { deletedIds: [one.id], updated: [{ id: two.id, trackingNumber: "22" }] };
+
+    await expect(
+      applyTrackingChanges(order.id, { ...changes, added: [{ trackingNumber: three.trackingNumber }] }),
+    ).rejects.toThrow("Tracking number already exists on this order: 3");
+    expect(await numbers(order.id)).toEqual(["1", "2", "3"]);
+    expect(await fixture.events("order", order.id)).toHaveLength(logged);
+
+    await applyTrackingChanges(order.id, { ...changes, added: [{ trackingNumber: "4" }] });
+    expect(await numbers(order.id)).toEqual(["22", "3", "4"]);
   });
 
   it("knows whether a shipped order would lose its last tracking number", async () => {

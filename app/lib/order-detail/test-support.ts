@@ -68,9 +68,7 @@ export function fakeOrderDeps(): OrderDeps {
       unlinkFromOrder: vi.fn(async () => {}),
     },
     tracking: {
-      add: vi.fn(async () => ({})),
-      remove: vi.fn(async () => ({})),
-      update: vi.fn(async () => ({})),
+      apply: vi.fn(async () => {}),
       willHaveAfterChanges: vi.fn(async () => true),
     },
     jobBoard: {

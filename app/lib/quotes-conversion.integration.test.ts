@@ -1,5 +1,7 @@
 import "~/test/route-stage";
 import { and, eq, inArray } from "drizzle-orm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -13,6 +15,7 @@ import {
   waitUntilBlocking,
   type QuoteWorld,
 } from "~/test/quotes-fixtures";
+import { InvoicePdfTemplate } from "~/components/orders/InvoicePdfTemplate";
 import { db } from "./db";
 import {
   accounts,
@@ -27,7 +30,8 @@ import {
   quoteAttachments,
   quotes,
 } from "./db/schema";
-import { updateLineItem } from "./lineItems";
+import { getLineItemsByOrderId, updateLineItem } from "./lineItems";
+import { getOrder } from "./orders";
 import { checkAndUpdateExpiredQuotes, convertQuoteToOrder, updateQuoteLineItem } from "./quotes";
 
 let world: QuoteWorld;
@@ -453,10 +457,41 @@ describe("several people at once", () => {
 
     // Editing the order keeps the agreed amount until the price or quantity changes.
     const [ordered] = await orderLines(orderId!);
+    expect(ordered).toMatchObject({ quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" });
     await updateLineItem(ordered.id, { notes: "Pack in foam" });
     expect((await orderRow(orderId!)).totalPrice).toBe("1234.50");
     await updateLineItem(ordered.id, { quantity: 500 });
     expect((await orderRow(orderId!)).totalPrice).toBe("615.00");
+  });
+
+  it("prints an invoice whose lines add up to the amount due", async () => {
+    const quote = await world.quote({ status: "Sent", validUntil: inDays(7), total: "1311.05" });
+    const part = await world.part(quote.id);
+    await world.line(quote.id, { quotePartId: part.id, name: "Pins", quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" });
+    await world.line(quote.id, { name: "Inserts", quantity: 7, unitPrice: "28.57", totalPrice: "200.00", sortOrder: 1 });
+    await world.line(quote.id, { name: "Discount", quantity: 7, unitPrice: "-17.64", totalPrice: "-123.45", sortOrder: 2 });
+    const { orderId } = await convertQuoteToOrder(quote.id);
+
+    const order = await getOrder(orderId!);
+    const lineItems = (await getLineItemsByOrderId(orderId!)).map((row) => row.lineItem);
+    const html = renderToStaticMarkup(createElement(InvoicePdfTemplate, { entity: order!, lineItems }));
+
+    const cells = [...html.matchAll(/<td><span[^>]*>(-?\$[\d,.]+)<\/span><\/td>/g)].map((m) => m[1]);
+    expect(cells.filter((_, i) => i % 2 === 1).sort()).toEqual(["$1,234.50", "$200.00", "-$123.45"].sort());
+    expect(html).toMatch(/Amount Due<\/span><span[^>]*>\$1,311\.05</);
+  });
+
+  it("leaves the total of an order accepted before exact line totals existed as it was", async () => {
+    const quote = await world.quote({ status: "Accepted", total: "1234.50" });
+    await world.line(quote.id, { name: "Pins", quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" });
+    const { orderId } = await convertQuoteToOrder(quote.id);
+    // Those orders were charged quantity times the rounded unit price.
+    await db.update(orders).set({ totalPrice: "1230.00" }).where(eq(orders.id, orderId!));
+    await db.update(orderLineItems).set({ totalPrice: null }).where(eq(orderLineItems.orderId, orderId!));
+
+    const [line] = await orderLines(orderId!);
+    await updateLineItem(line.id, { notes: "Pack in foam" });
+    expect((await orderRow(orderId!)).totalPrice).toBe("1230.00");
   });
 
   it("does not expire a quote that is accepted while the expiry sweep runs", async () => {

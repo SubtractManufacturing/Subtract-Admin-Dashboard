@@ -9,11 +9,8 @@ export type QuoteLineLike = {
   totalPrice: string | null;
 };
 
-export type OrderLineLike = {
-  id: number;
-  quantity: number;
-  unitPrice: string | null;
-};
+/** Required, though often null: a caller that drops the total gets the amount wrong. */
+export type OrderLineLike = QuoteLineLike;
 
 /** To whole cents, half away from zero. Never -0, which prints as "-0.00". */
 export function roundMoney(n: number): number {
@@ -27,7 +24,7 @@ export function sumMoney(amounts: readonly number[]): number {
   return amounts.reduce((cents, n) => cents + Math.round(roundMoney(n) * 100), 0) / 100;
 }
 
-export function extendedFromQuoteLine(item: QuoteLineLike): number {
+export function extendedFromQuoteLine(item: Omit<QuoteLineLike, "id">): number {
   const tp = parseFloat(item.totalPrice || "");
   if (!Number.isNaN(tp)) return tp;
   return (
@@ -35,10 +32,9 @@ export function extendedFromQuoteLine(item: QuoteLineLike): number {
   );
 }
 
-export function extendedFromOrderLine(item: OrderLineLike): number {
-  return (
-    (parseFloat(item.unitPrice || "0") || 0) * (item.quantity || 0)
-  );
+/** The amount of an Order line, everywhere it is shown, printed, summed or discounted. */
+export function extendedFromOrderLine(item: Omit<OrderLineLike, "id">): number {
+  return extendedFromQuoteLine(item);
 }
 
 /** Sum of extended amounts strictly greater than zero, optionally excluding one line (e.g. the row being edited). */

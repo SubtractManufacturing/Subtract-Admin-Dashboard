@@ -163,6 +163,7 @@ export default function OrderDetailPage() {
     poNumber: "",
   });
   const lineItemFetcher = useFetcher();
+  const addLineItemFetcher = useFetcher();
   const directShipPendingRef = useRef(false);
   const restoreLineItemFetcher = useFetcher();
   const [restoringArchivedLineItemId, setRestoringArchivedLineItemId] =
@@ -249,11 +250,7 @@ export default function OrderDetailPage() {
   const orderPositiveSubForAddLineModal = useMemo(
     () =>
       orderPositiveSubtotalExcluding(
-        lineItems.map((row: LineItemWithPart) => ({
-          id: row.lineItem.id,
-          quantity: row.lineItem.quantity,
-          unitPrice: row.lineItem.unitPrice ?? "0",
-        }))
+        lineItems.map((row: LineItemWithPart) => row.lineItem)
       ),
     [lineItems]
   );
@@ -436,12 +433,12 @@ export default function OrderDetailPage() {
     (submitData: FormData) => {
       const hasUpload = !!submitData.get("file");
       submitData.append("intent", hasUpload ? "createLineItemWithUpload" : "createLineItem");
-      lineItemFetcher.submit(submitData, {
+      addLineItemFetcher.submit(submitData, {
         method: "post",
         encType: hasUpload ? "multipart/form-data" : "application/x-www-form-urlencoded",
       });
     },
-    [lineItemFetcher]
+    [addLineItemFetcher]
   );
 
   const handleSaveLineItemField = useCallback(
@@ -917,15 +914,6 @@ export default function OrderDetailPage() {
     () => normalizeOrderLineItems(lineItems as LineItemWithPart[]),
     [lineItems]
   );
-
-  // For debugging: calculate from line items to verify stored total is correct
-  // const calculatedFromLineItems = lineItems
-  //   .reduce((sum: number, item: LineItemWithPart) => {
-  //     const quantity = item.lineItem?.quantity || 0;
-  //     const unitPrice = parseFloat(item.lineItem?.unitPrice || "0");
-  //     return sum + quantity * unitPrice;
-  //   }, 0)
-  //   .toString();
 
   // Vendor pay is now stored as a dollar amount
   const vendorPayAmount = parseFloat(order.vendorPay || "0");
@@ -1706,6 +1694,7 @@ export default function OrderDetailPage() {
         isOpen={lineItemModalOpen}
         onClose={() => setLineItemModalOpen(false)}
         onSubmit={handleAddLineItemSubmit}
+        fetcher={addLineItemFetcher}
         context="order"
         positiveSubtotalForDiscount={orderPositiveSubForAddLineModal}
         customerId={order.customerAccountId}

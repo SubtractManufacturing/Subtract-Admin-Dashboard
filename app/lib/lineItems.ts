@@ -3,14 +3,13 @@ import {
   orderLineItems,
   parts,
   orders,
-  quoteLineItems,
   type OrderLineItem,
   type NewOrderLineItem,
   type Part,
 } from "./db/schema";
 import { eq, and } from "drizzle-orm";
 import { createEvent } from "./events";
-import { extendedFromOrderLine, extendedFromQuoteLine, sumMoney } from "./lineItemPricing";
+import { extendedFromOrderLine, roundMoney, sumMoney } from "./lineItemPricing";
 
 export type PartDrawing = {
   id: string;
@@ -51,11 +50,7 @@ export async function getLineItemsByOrderId(
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/**
- * What an order's lines add up to. A line still at its quoted quantity and unit
- * price counts at the quoted line total, which is what the customer accepted:
- * $1,234.50 for 1000 pieces has a unit price of $1.23, and 1000 x $1.23 is less.
- */
+/** What an order's lines add up to. */
 async function sumOrderLines(tx: Tx | typeof db, orderId: number): Promise<number> {
   const lines = await tx
     .select()
@@ -66,24 +61,7 @@ async function sumOrderLines(tx: Tx | typeof db, orderId: number): Promise<numbe
         eq(orderLineItems.isArchived, false),
       ),
     );
-  const quoted = await tx
-    .select({ line: quoteLineItems })
-    .from(quoteLineItems)
-    .innerJoin(orders, eq(orders.sourceQuoteId, quoteLineItems.quoteId))
-    .where(and(eq(orders.id, orderId), eq(quoteLineItems.isArchived, false)));
-
-  return sumMoney(
-    lines.map((item) => {
-      const same = quoted.filter(
-        ({ line }) =>
-          line.quantity === item.quantity && line.unitPrice === item.unitPrice,
-      );
-      const match = same.find(({ line }) => line.name === item.name) ?? same[0];
-      if (!match) return extendedFromOrderLine(item);
-      quoted.splice(quoted.indexOf(match), 1);
-      return extendedFromQuoteLine(match.line);
-    }),
-  );
+  return sumMoney(lines.map(extendedFromOrderLine));
 }
 
 export async function recalculateOrderTotal(orderId: number): Promise<number> {
@@ -186,9 +164,17 @@ export async function updateLineItem(
     );
   }
 
+  // An exact line total belongs to the price and quantity it was agreed for.
+  const repriced =
+    (data.quantity ?? currentLineItem.quantity) !== currentLineItem.quantity ||
+    roundMoney(mergedUnit) !== Number(currentLineItem.unitPrice);
+
   const [updated] = await db
     .update(orderLineItems)
-    .set(data)
+    .set({
+      ...data,
+      ...(repriced && data.totalPrice === undefined && { totalPrice: null }),
+    })
     .where(eq(orderLineItems.id, id))
     .returning();
 
@@ -198,10 +184,15 @@ export async function updateLineItem(
   // Create separate events for each field that changed
   const eventPromises: Promise<unknown>[] = [];
 
-  // Price change event
+  // Price change event. The amount can change while the rounded unit price stays.
+  const amountChanged =
+    updated.quantity === currentLineItem.quantity &&
+    roundMoney(extendedFromOrderLine(updated)) !==
+      roundMoney(extendedFromOrderLine(currentLineItem));
   if (
-    data.unitPrice !== undefined &&
-    data.unitPrice !== currentLineItem.unitPrice
+    amountChanged ||
+    (data.unitPrice !== undefined &&
+      data.unitPrice !== currentLineItem.unitPrice)
   ) {
     eventPromises.push(
       createEvent({
@@ -219,7 +210,7 @@ export async function updateLineItem(
           fieldChanged: "unitPrice",
           lineItem: {
             previousUnitPrice: currentLineItem.unitPrice,
-            newUnitPrice: data.unitPrice,
+            newUnitPrice: updated.unitPrice,
             quantity: updated.quantity,
           },
           orderTotals: {

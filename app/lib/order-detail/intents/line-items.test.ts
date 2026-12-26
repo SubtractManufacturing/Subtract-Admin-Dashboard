@@ -15,6 +15,7 @@ const line = (over: Partial<OrderLineRow> = {}): OrderLineRow => ({
   partId: null,
   quantity: 2,
   unitPrice: "50.00",
+  totalPrice: null,
   ...over,
 });
 
@@ -32,6 +33,7 @@ describe("createLineItem", () => {
         description: "d",
         quantity: 3,
         unitPrice: "10.00",
+        totalPrice: "30.00",
         partId: null,
         notes: "n",
       },
@@ -198,9 +200,34 @@ describe("updateLineItem", () => {
     await run(ctx, "updateLineItem", edit);
     expect(ctx.deps.lineItems.update).toHaveBeenCalledWith(
       5,
-      { name: "New", description: "d", quantity: 4, unitPrice: "12.50", notes: null },
+      { name: "New", description: "d", quantity: 4, unitPrice: "12.50", totalPrice: "50.00", notes: null },
       ctx.actor,
     );
+  });
+
+  it("leaves the exact total alone when the posted price and quantity are the stored ones", async () => {
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(
+      line({ quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" }),
+    );
+    const row = { ...edit, quantity: "1000", unitPrice: "1.23" };
+    await run(ctx, "updateLineItem", row);
+    await run(ctx, "updateLineItem", { ...row, quantity: "500" });
+    await run(ctx, "updateLineItem", { ...row, totalPrice: "1230.00" });
+    const saved = vi.mocked(ctx.deps.lineItems.update).mock.calls.map(([, data]) => data);
+    expect(saved[0]).not.toHaveProperty("totalPrice");
+    expect(saved[1]).toMatchObject({ quantity: 500, unitPrice: "1.23", totalPrice: "615.00" });
+    expect(saved[2]).toMatchObject({ unitPrice: "1.23", totalPrice: "1230.00" });
+  });
+
+  it("sizes and stores a percent discount exactly", async () => {
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(line({ id: 5 }));
+    vi.mocked(ctx.deps.lineItems.list).mockResolvedValue([
+      line({ id: 6, quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" }),
+    ]);
+    await run(ctx, "updateLineItem", { ...edit, quantity: "7", unitPrice: "10%" });
+    expect(vi.mocked(ctx.deps.lineItems.update).mock.calls[0][1]).toMatchObject({ unitPrice: "-17.64", totalPrice: "-123.45" });
   });
 
   it("changes the part only when partId is posted", async () => {

@@ -53,6 +53,7 @@ import {
   ACCEPTED_QUOTE_ERROR,
   hasPendingMeshConversion,
   isQuoteAccepted,
+  pricingLockReason,
 } from "./quote-detail/acceptance.js";
 import { createEvent } from "./events.js";
 import { isFeatureEnabled, FEATURE_FLAGS } from "./featureFlags.js";
@@ -164,10 +165,18 @@ class QuoteRefusal extends Error {}
  * Lock a quote until the transaction ends, so it cannot be accepted or priced
  * by someone else meanwhile. Throws when it was already accepted.
  */
-export async function lockEditableQuote(tx: Tx, quoteId: number): Promise<Quote> {
+export async function lockUnacceptedQuote(tx: Tx, quoteId: number): Promise<Quote> {
   const [quote] = await tx.select().from(quotes).where(eq(quotes.id, quoteId)).for("update");
   if (!quote) throw new QuoteRefusal("Quote not found");
   if (isQuoteAccepted(quote)) throw new QuoteRefusal(ACCEPTED_QUOTE_ERROR);
+  return quote;
+}
+
+/** Like {@link lockUnacceptedQuote}, to change lines or prices: a sent quote must be revised first. */
+export async function lockEditableQuote(tx: Tx, quoteId: number): Promise<Quote> {
+  const quote = await lockUnacceptedQuote(tx, quoteId);
+  const reason = pricingLockReason(quote);
+  if (reason) throw new QuoteRefusal(reason);
   return quote;
 }
 
@@ -1050,6 +1059,7 @@ export async function convertQuoteToOrder(
                   lineItem.description || quotePart.description || "",
                 quantity: lineItem.quantity,
                 unitPrice: lineItem.unitPrice,
+                totalPrice: lineItem.totalPrice,
                 notes: lineItem.notes || null,
               });
 
@@ -1082,6 +1092,7 @@ export async function convertQuoteToOrder(
           description: item.description || "",
           quantity: item.quantity,
           unitPrice: item.unitPrice,
+          totalPrice: item.totalPrice,
           notes: item.notes || null,
         });
       }
@@ -1286,6 +1297,151 @@ async function startMeshConversion(quotePartId: string, partFileUrl: string) {
   }
 }
 
+type CopiedAttachment = typeof attachments.$inferInsert;
+
+/**
+ * Copies files for a quote that is being duplicated, and remembers the copies
+ * so they can be removed when no quote comes of it.
+ */
+function quoteFileCopier() {
+  const copiedKeys: string[] = [];
+  const copy = async (sourceKey: string, destKey: string) => {
+    await copyFile(sourceKey, destKey);
+    copiedKeys.push(destKey);
+    return destKey;
+  };
+  return {
+    copy,
+    /** A file or its thumbnail that cannot be copied is left out of the duplicate. */
+    async attachment(
+      attachment: typeof attachments.$inferSelect,
+      folder: string,
+      failure: string,
+    ): Promise<CopiedAttachment | null> {
+      const keyFor = (sourceKey: string, fallback: string) =>
+        `${folder}/${sourceKey.split("/").pop() || fallback}`;
+      try {
+        return {
+          s3Bucket: attachment.s3Bucket,
+          s3Key: await copy(attachment.s3Key, keyFor(attachment.s3Key, attachment.fileName)),
+          fileName: attachment.fileName,
+          contentType: attachment.contentType,
+          fileSize: attachment.fileSize,
+          thumbnailS3Key: attachment.thumbnailS3Key
+            ? await copy(
+                attachment.thumbnailS3Key,
+                keyFor(attachment.thumbnailS3Key, "thumbnail.png"),
+              )
+            : null,
+          source: attachment.source ?? "system",
+          documentKind: attachment.documentKind,
+        };
+      } catch (copyError) {
+        console.warn(failure, copyError);
+        return null;
+      }
+    },
+    /** Remove every copy again, best effort. */
+    async discard() {
+      await Promise.allSettled(copiedKeys.map((key) => deleteFile(key)));
+    },
+  };
+}
+
+/** Copy a quote part's files to the folder of the part that will duplicate it. */
+async function copyQuotePartFiles(
+  sourcePart: QuotePart,
+  newPartId: string,
+  files: ReturnType<typeof quoteFileCopier>,
+) {
+  const folder = `quote-parts/${newPartId}`;
+  const copyStored = async (
+    stored: string | null,
+    subfolder: string,
+    fallbackName: string,
+    label: string,
+  ): Promise<string | null> => {
+    const sourceKey = stored && extractS3Key(stored);
+    if (!sourceKey) return null;
+    try {
+      const fileName = sourceKey.split("/").pop() || fallbackName;
+      return await files.copy(sourceKey, `${folder}/${subfolder}/${fileName}`);
+    } catch (copyError) {
+      console.warn(`Failed to copy ${label} for part ${sourcePart.partName}:`, copyError);
+      return null;
+    }
+  };
+
+  // The placeholder preview uses global Settings; no per-part copy.
+  const usesPlaceholder = quotePartUsesPlaceholderCad(sourcePart.specifications);
+  const partFileUrl = usesPlaceholder
+    ? null
+    : await copyStored(sourcePart.partFileUrl, "source", "cad-file", "CAD file");
+  const partMeshUrl = usesPlaceholder
+    ? null
+    : await copyStored(sourcePart.partMeshUrl, "mesh", "mesh.glb", "mesh file");
+  const thumbnailUrl = await copyStored(
+    sourcePart.thumbnailUrl,
+    "thumbnails",
+    "thumbnail.png",
+    "thumbnail",
+  );
+
+  const sourceVersions = await db
+    .select()
+    .from(cadFileVersions)
+    .where(
+      and(
+        eq(cadFileVersions.entityType, "quote_part"),
+        eq(cadFileVersions.entityId, sourcePart.id)
+      )
+    );
+  const versions: (typeof cadFileVersions.$inferInsert)[] = [];
+  for (const version of sourceVersions) {
+    const s3Key = await copyStored(
+      version.s3Key,
+      `source/v${version.version}`,
+      version.fileName,
+      `version ${version.version}`,
+    );
+    if (!s3Key) continue;
+    versions.push({
+      entityType: "quote_part",
+      entityId: newPartId,
+      version: version.version,
+      isCurrentVersion: version.isCurrentVersion,
+      s3Key,
+      fileName: version.fileName,
+      fileSize: version.fileSize,
+      contentType: version.contentType,
+      uploadedBy: version.uploadedBy,
+      uploadedByEmail: version.uploadedByEmail,
+      notes: version.notes,
+    });
+  }
+
+  // Independent attachment records (no shared refs)
+  const sourceDrawings = await db
+    .select({
+      drawing: quotePartDrawings,
+      attachment: attachments,
+    })
+    .from(quotePartDrawings)
+    .innerJoin(attachments, eq(quotePartDrawings.attachmentId, attachments.id))
+    .where(eq(quotePartDrawings.quotePartId, sourcePart.id));
+  const drawings: { version: number; attachment: CopiedAttachment }[] = [];
+  for (const { drawing, attachment } of sourceDrawings) {
+    const copied = await files.attachment(
+      attachment,
+      `${folder}/drawings`,
+      `Failed to copy drawing for part ${sourcePart.partName}:`,
+    );
+    if (copied) drawings.push({ version: drawing.version, attachment: copied });
+  }
+
+  return { partFileUrl, partMeshUrl, thumbnailUrl, versions, drawings };
+}
+
 export async function duplicateQuote(
   quoteId: number,
   context?: QuoteEventContext
@@ -1295,6 +1451,7 @@ export async function duplicateQuote(
   quoteNumber?: string;
   error?: string;
 }> {
+  const files = quoteFileCopier();
   try {
     const quote = await getQuote(quoteId);
     if (!quote) {
@@ -1305,12 +1462,50 @@ export async function duplicateQuote(
       FEATURE_FLAGS.DUPLICATE_INCLUDE_ATTACHMENTS
     );
 
+    // Copy the files first: copying is slow, and everyone who numbers a quote
+    // waits while the transaction below runs. The ids they are filed under are
+    // taken now, so nothing refers to them until the quote is saved.
+    const [{ newQuoteId }] = await db.execute<{ newQuoteId: number }>(
+      sql`select nextval(pg_get_serial_sequence('quotes', 'id'))::int as "newQuoteId"`
+    );
+    const copiedParts: {
+      id: string;
+      sourcePart: QuotePart;
+      files: Awaited<ReturnType<typeof copyQuotePartFiles>>;
+    }[] = [];
+    for (const sourcePart of quote.parts ?? []) {
+      const id = crypto.randomUUID();
+      copiedParts.push({ id, sourcePart, files: await copyQuotePartFiles(sourcePart, id, files) });
+    }
+    const copiedAttachments: CopiedAttachment[] = [];
+    if (includeAttachments) {
+      const sourceQuoteAttachments = await db
+        .select({
+          attachment: attachments,
+        })
+        .from(quoteAttachments)
+        .innerJoin(
+          attachments,
+          eq(quoteAttachments.attachmentId, attachments.id)
+        )
+        .where(eq(quoteAttachments.quoteId, quoteId));
+      for (const { attachment } of sourceQuoteAttachments) {
+        const copied = await files.attachment(
+          attachment,
+          `quotes/${newQuoteId}/attachments`,
+          "Failed to copy quote attachment:",
+        );
+        if (copied) copiedAttachments.push(copied);
+      }
+    }
+
     const result = await db.transaction(async (tx) => {
       // Create the new quote record
       await lockQuoteNumbers(tx);
       const [newQuote] = await saveLinks(tx, "quotes", null, quote, legacy => insertWithNextQuoteNumber(tx, quoteNumber => tx
         .insert(quotes)
         .values({
+          id: newQuoteId,
           quoteNumber,
           ...legacy,
           customerAccountId: quote.customerAccountId,
@@ -1361,213 +1556,42 @@ export async function duplicateQuote(
       const partIdMap = new Map<string, string>();
 
       // Duplicate quote parts
-      if (quote.parts && quote.parts.length > 0) {
-        for (const sourcePart of quote.parts) {
-          const converting = hasPendingMeshConversion(sourcePart);
-          const [newPart] = await tx
-            .insert(quoteParts)
-            .values({
-              quoteId: newQuote.id,
-              partNumber: sourcePart.partNumber,
-              partName: sourcePart.partName,
-              description: sourcePart.description,
-              material: sourcePart.material,
-              finish: sourcePart.finish,
-              tolerance: sourcePart.tolerance,
-              specifications: sourcePart.specifications,
-              // URLs will be updated after copying files
-              thumbnailUrl: null,
-              partFileUrl: null,
-              partMeshUrl: null,
-              conversionStatus: converting ? "pending" : sourcePart.conversionStatus || "pending",
-              meshConversionError: sourcePart.meshConversionError,
-              meshConversionJobId: null,
-              meshConversionStartedAt: null,
-              meshConversionCompletedAt: null,
-            })
-            .returning();
+      for (const { id, sourcePart, files: copied } of copiedParts) {
+        const converting = hasPendingMeshConversion(sourcePart);
+        await tx.insert(quoteParts).values({
+          id,
+          quoteId: newQuote.id,
+          partNumber: sourcePart.partNumber,
+          partName: sourcePart.partName,
+          description: sourcePart.description,
+          material: sourcePart.material,
+          finish: sourcePart.finish,
+          tolerance: sourcePart.tolerance,
+          specifications: sourcePart.specifications,
+          thumbnailUrl: copied.thumbnailUrl,
+          partFileUrl: copied.partFileUrl,
+          partMeshUrl: copied.partMeshUrl,
+          conversionStatus: converting ? "pending" : sourcePart.conversionStatus || "pending",
+          meshConversionError: sourcePart.meshConversionError,
+          meshConversionJobId: null,
+          meshConversionStartedAt: null,
+          meshConversionCompletedAt: null,
+        });
+        partIdMap.set(sourcePart.id, id);
+        if (converting && copied.partFileUrl) {
+          toConvert.push({ id, partFileUrl: copied.partFileUrl });
+        }
 
-          partIdMap.set(sourcePart.id, newPart.id);
-
-          const usesPlaceholder = quotePartUsesPlaceholderCad(
-            sourcePart.specifications
-          );
-
-
-          // Copy CAD source file (placeholder preview uses global Settings; no per-part copy)
-          let newPartFileUrl: string | null = null;
-          if (!usesPlaceholder && sourcePart.partFileUrl) {
-            try {
-              const sourceKey = extractS3Key(sourcePart.partFileUrl);
-              if (sourceKey) {
-                const fileName = sourceKey.split("/").pop() || "cad-file";
-                const destKey = `quote-parts/${newPart.id}/source/${fileName}`;
-                await copyFile(sourceKey, destKey);
-                newPartFileUrl = destKey;
-              }
-            } catch (copyError) {
-              console.warn(
-                `Failed to copy CAD file for part ${sourcePart.partName}:`,
-                copyError
-              );
-              newPartFileUrl = null;
-            }
-          }
-
-          // Copy mesh file
-          let newPartMeshUrl: string | null = null;
-          if (!usesPlaceholder && sourcePart.partMeshUrl) {
-            try {
-              const sourceKey = extractS3Key(sourcePart.partMeshUrl);
-              if (sourceKey) {
-                const fileName = sourceKey.split("/").pop() || "mesh.glb";
-                const destKey = `quote-parts/${newPart.id}/mesh/${fileName}`;
-                await copyFile(sourceKey, destKey);
-                newPartMeshUrl = destKey;
-              }
-            } catch (copyError) {
-              console.warn(
-                `Failed to copy mesh file for part ${sourcePart.partName}:`,
-                copyError
-              );
-              newPartMeshUrl = null;
-            }
-          }
-
-          // Copy thumbnail
-          let newThumbnailUrl: string | null = null;
-          if (sourcePart.thumbnailUrl) {
-            try {
-              const sourceKey = extractS3Key(sourcePart.thumbnailUrl);
-              if (sourceKey) {
-                const fileName =
-                  sourceKey.split("/").pop() || "thumbnail.png";
-                const destKey = `quote-parts/${newPart.id}/thumbnails/${fileName}`;
-                await copyFile(sourceKey, destKey);
-                newThumbnailUrl = destKey;
-              }
-            } catch (copyError) {
-              console.warn(
-                `Failed to copy thumbnail for part ${sourcePart.partName}:`,
-                copyError
-              );
-              newThumbnailUrl = null;
-            }
-          }
-
-          // Update the new part with copied file URLs
-          await tx
-            .update(quoteParts)
-            .set({
-              partFileUrl: newPartFileUrl,
-              partMeshUrl: newPartMeshUrl,
-              thumbnailUrl: newThumbnailUrl,
-              updatedAt: new Date(),
-            })
-            .where(eq(quoteParts.id, newPart.id));
-          if (converting && newPartFileUrl) {
-            toConvert.push({ id: newPart.id, partFileUrl: newPartFileUrl });
-          }
-
-          // Copy CAD version history
-          const sourceVersions = await tx
-            .select()
-            .from(cadFileVersions)
-            .where(
-              and(
-                eq(cadFileVersions.entityType, "quote_part"),
-                eq(cadFileVersions.entityId, sourcePart.id)
-              )
-            );
-
-          if (sourceVersions.length > 0) {
-            for (const version of sourceVersions) {
-              try {
-                const sourceKey = version.s3Key;
-                const fileName =
-                  sourceKey.split("/").pop() || version.fileName;
-                const destKey = `quote-parts/${newPart.id}/source/v${version.version}/${fileName}`;
-                await copyFile(sourceKey, destKey);
-
-                await tx.insert(cadFileVersions).values({
-                  entityType: "quote_part",
-                  entityId: newPart.id,
-                  version: version.version,
-                  isCurrentVersion: version.isCurrentVersion,
-                  s3Key: destKey,
-                  fileName: version.fileName,
-                  fileSize: version.fileSize,
-                  contentType: version.contentType,
-                  uploadedBy: version.uploadedBy,
-                  uploadedByEmail: version.uploadedByEmail,
-                  notes: version.notes,
-                });
-              } catch (versionCopyError) {
-                console.warn(
-                  `Failed to copy version ${version.version} for part ${sourcePart.partName}:`,
-                  versionCopyError
-                );
-              }
-            }
-          }
-
-          // Copy part drawings with independent attachment records (no shared refs)
-          const sourceDrawingsWithAttachments = await tx
-            .select({
-              drawing: quotePartDrawings,
-              attachment: attachments,
-            })
-            .from(quotePartDrawings)
-            .innerJoin(
-              attachments,
-              eq(quotePartDrawings.attachmentId, attachments.id)
-            )
-            .where(eq(quotePartDrawings.quotePartId, sourcePart.id));
-
-          for (const { drawing, attachment } of sourceDrawingsWithAttachments) {
-            try {
-              const sourceKey = attachment.s3Key;
-              const fileName =
-                sourceKey.split("/").pop() || attachment.fileName;
-              const destKey = `quote-parts/${newPart.id}/drawings/${fileName}`;
-              await copyFile(sourceKey, destKey);
-
-              let newThumbnailS3Key: string | null = null;
-              if (attachment.thumbnailS3Key) {
-                const thumbSourceKey = attachment.thumbnailS3Key;
-                const thumbFileName =
-                  thumbSourceKey.split("/").pop() || "thumbnail.png";
-                const thumbDestKey = `quote-parts/${newPart.id}/drawings/${thumbFileName}`;
-                await copyFile(thumbSourceKey, thumbDestKey);
-                newThumbnailS3Key = thumbDestKey;
-              }
-
-              const [newAttachment] = await tx
-                .insert(attachments)
-                .values({
-                  s3Bucket: attachment.s3Bucket,
-                  s3Key: destKey,
-                  fileName: attachment.fileName,
-                  contentType: attachment.contentType,
-                  fileSize: attachment.fileSize,
-                  thumbnailS3Key: newThumbnailS3Key,
-                  source: attachment.source ?? "system",
-                  documentKind: attachment.documentKind,
-                })
-                .returning();
-
-              await tx.insert(quotePartDrawings).values({
-                quotePartId: newPart.id,
-                attachmentId: newAttachment.id,
-                version: drawing.version,
-              });
-            } catch (drawingCopyError) {
-              console.warn(
-                `Failed to copy drawing for part ${sourcePart.partName}:`,
-                drawingCopyError
-              );
-            }
-          }
+        if (copied.versions.length > 0) {
+          await tx.insert(cadFileVersions).values(copied.versions);
+        }
+        for (const { version, attachment } of copied.drawings) {
+          const [newAttachment] = await tx.insert(attachments).values(attachment).returning();
+          await tx.insert(quotePartDrawings).values({
+            quotePartId: id,
+            attachmentId: newAttachment.id,
+            version,
+          });
         }
       }
 
@@ -1594,107 +1618,54 @@ export async function duplicateQuote(
         }
       }
 
-      // Duplicate quote-level attachments when feature flag is enabled
-      if (includeAttachments) {
-        const sourceQuoteAttachments = await tx
-          .select({
-            attachment: attachments,
-          })
-          .from(quoteAttachments)
-          .innerJoin(
-            attachments,
-            eq(quoteAttachments.attachmentId, attachments.id)
-          )
-          .where(eq(quoteAttachments.quoteId, quoteId));
-
-        for (const { attachment } of sourceQuoteAttachments) {
-          try {
-            const sourceKey = attachment.s3Key;
-            const fileName =
-              sourceKey.split("/").pop() || attachment.fileName;
-            const destKey = `quotes/${newQuote.id}/attachments/${fileName}`;
-            await copyFile(sourceKey, destKey);
-
-            let newThumbnailS3Key: string | null = null;
-            if (attachment.thumbnailS3Key) {
-              const thumbSourceKey = attachment.thumbnailS3Key;
-              const thumbFileName =
-                thumbSourceKey.split("/").pop() || "thumbnail.png";
-              const thumbDestKey = `quotes/${newQuote.id}/attachments/${thumbFileName}`;
-              await copyFile(thumbSourceKey, thumbDestKey);
-              newThumbnailS3Key = thumbDestKey;
-            }
-
-            const [newAttachment] = await tx
-              .insert(attachments)
-              .values({
-                s3Bucket: attachment.s3Bucket,
-                s3Key: destKey,
-                fileName: attachment.fileName,
-                contentType: attachment.contentType,
-                fileSize: attachment.fileSize,
-                thumbnailS3Key: newThumbnailS3Key,
-                source: attachment.source ?? "system",
-                documentKind: attachment.documentKind,
-              })
-              .returning();
-
-            await tx.insert(quoteAttachments).values({
-              quoteId: newQuote.id,
-              attachmentId: newAttachment.id,
-            });
-          } catch (quoteAttachmentCopyError) {
-            console.warn(
-              "Failed to copy quote attachment:",
-              quoteAttachmentCopyError
-            );
-          }
-        }
+      // Duplicate quote-level attachments
+      for (const attachment of copiedAttachments) {
+        const [newAttachment] = await tx.insert(attachments).values(attachment).returning();
+        await tx.insert(quoteAttachments).values({
+          quoteId: newQuote.id,
+          attachmentId: newAttachment.id,
+        });
       }
+
+      await createEvent({
+        entityType: "quote",
+        entityId: quoteId.toString(),
+        eventType: "quote_duplicated",
+        eventCategory: "system",
+        title: "Quote Duplicated",
+        description: `Quote ${quote.quoteNumber} was duplicated as ${newQuote.quoteNumber}`,
+        metadata: {
+          sourceQuoteId: quoteId,
+          sourceQuoteNumber: quote.quoteNumber,
+          newQuoteId: newQuote.id,
+          newQuoteNumber: newQuote.quoteNumber,
+        },
+        userId: context?.userId,
+        userEmail: context?.userEmail,
+      }, tx);
+
+      await createEvent({
+        entityType: "quote",
+        entityId: newQuote.id.toString(),
+        eventType: "quote_created",
+        eventCategory: "system",
+        title: "Quote Created (Duplicate)",
+        description: `Duplicated from quote ${quote.quoteNumber}`,
+        metadata: {
+          sourceQuoteId: quoteId,
+          sourceQuoteNumber: quote.quoteNumber,
+          newQuoteNumber: newQuote.quoteNumber,
+        },
+        userId: context?.userId,
+        userEmail: context?.userEmail,
+      }, tx);
 
       return { quoteId: newQuote.id, quoteNumber: newQuote.quoteNumber, toConvert };
     });
 
-    // Only create event log entries after duplication has fully succeeded
-    if (!result?.quoteId || !result?.quoteNumber) {
-      return { success: false, error: "Failed to duplicate quote" };
-    }
     for (const part of result.toConvert) {
       await startMeshConversion(part.id, part.partFileUrl);
     }
-
-    await createEvent({
-      entityType: "quote",
-      entityId: quoteId.toString(),
-      eventType: "quote_duplicated",
-      eventCategory: "system",
-      title: "Quote Duplicated",
-      description: `Quote ${quote.quoteNumber} was duplicated as ${result.quoteNumber}`,
-      metadata: {
-        sourceQuoteId: quoteId,
-        sourceQuoteNumber: quote.quoteNumber,
-        newQuoteId: result.quoteId,
-        newQuoteNumber: result.quoteNumber,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
-
-    await createEvent({
-      entityType: "quote",
-      entityId: result.quoteId.toString(),
-      eventType: "quote_created",
-      eventCategory: "system",
-      title: "Quote Created (Duplicate)",
-      description: `Duplicated from quote ${quote.quoteNumber}`,
-      metadata: {
-        sourceQuoteId: quoteId,
-        sourceQuoteNumber: quote.quoteNumber,
-        newQuoteNumber: result.quoteNumber,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
 
     return {
       success: true,
@@ -1703,6 +1674,7 @@ export async function duplicateQuote(
     };
   } catch (error) {
     console.error("Error duplicating quote:", error);
+    await files.discard();
     return { success: false, error: "Failed to duplicate quote" };
   }
 }

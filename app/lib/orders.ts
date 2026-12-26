@@ -645,6 +645,7 @@ export async function duplicateOrder(
             description: item.description,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
+            totalPrice: item.totalPrice,
             // Exclude notes
             notes: null,
           }))

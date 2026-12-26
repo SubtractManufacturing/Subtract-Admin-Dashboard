@@ -115,6 +115,12 @@ describe("invoice", () => {
     expect(block("Notes")).toHaveTextContent("Handle with care");
   });
 
+  it("prints lines that add up to the amount due when a unit price is rounded", () => {
+    show(<InvoicePdfTemplate entity={order()} lineItems={[line({ name: "Pin", quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" })]} />);
+    expect(rows()).toEqual([["Pin", "1000", "$1.23", "$1,234.50"]]);
+    expect(beside("Amount Due")).toBe("$1,234.50");
+  });
+
   it("never prints a line's internal notes, which the accepted quote passes on", () => {
     const text = visibleText(
       <InvoicePdfTemplate entity={order()} lineItems={[line({ name: "Bracket", notes: "Vendor charges us $40" })]} parts={parts} />,

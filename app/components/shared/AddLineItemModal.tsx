@@ -10,7 +10,10 @@ import { priceLine } from "~/lib/lineItemPricing";
 interface AddLineItemModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Must submit through `fetcher`. */
   onSubmit: (data: FormData) => void;
+  /** Used by this dialog only: it closes once the line is saved, and shows why it was not. */
+  fetcher: { state: "idle" | "loading" | "submitting"; data?: unknown };
   context: "order" | "quote";
   /** Sum of other lines' positive extended amounts; used for %-of-subtotal discount entry */
   positiveSubtotalForDiscount?: number;
@@ -36,6 +39,7 @@ export function AddLineItemModal({
   isOpen,
   onClose,
   onSubmit,
+  fetcher,
   context,
   positiveSubtotalForDiscount = 0,
   customerId,
@@ -54,6 +58,11 @@ export function AddLineItemModal({
     unitPrice?: string;
     totalPrice?: string;
   }>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const isSubmitted = useRef(false);
+  const wasBusy = useRef(false);
+  const previousAnswer = useRef<unknown>();
+  const isSaving = fetcher.state !== "idle";
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [name, setName] = useState("");
@@ -110,6 +119,7 @@ export function AddLineItemModal({
     setDragActive(false);
     setShowDetails(false);
     setErrors({});
+    setSubmitError(null);
     setName(initialLineItemName?.trim() || "");
     if (prefillFromLineItem) {
       setDescription(prefillFromLineItem.description?.trim() || "");
@@ -132,6 +142,23 @@ export function AddLineItemModal({
     setDrawings([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the prefill is a new object on every page refresh
   }, [isOpen, promoteLineItemId]);
+
+  // Not useFetcherResult: a quote answers a saved line with a redirect, after
+  // which the fetcher still holds its previous answer.
+  useEffect(() => {
+    if (fetcher.state !== "idle") {
+      wasBusy.current = true;
+      return;
+    }
+    if (!wasBusy.current) return;
+    wasBusy.current = false;
+    isSubmitted.current = false;
+    const answer = fetcher.data === previousAnswer.current ? null : fetcher.data;
+    const error = (answer as { error?: string } | null | undefined)?.error;
+    if (error) setSubmitError(error);
+    else onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per answer, whatever else changes
+  }, [fetcher.state, fetcher.data]);
 
   const handleQuantityChange = (value: string) => {
     setQuantity(value);
@@ -222,6 +249,7 @@ export function AddLineItemModal({
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (isSubmitted.current) return;
 
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -252,10 +280,7 @@ export function AddLineItemModal({
     formData.append("notes", notes);
     formData.append("quantity", String(qty));
     formData.append("unitPrice", price.unitPrice);
-
-    if (context === "quote") {
-      formData.append("totalPrice", price.totalPrice);
-    }
+    formData.append("totalPrice", price.totalPrice);
 
     if (promoteLineItemId != null) {
       formData.append("lineItemId", String(promoteLineItemId));
@@ -274,15 +299,17 @@ export function AddLineItemModal({
       formData.append("drawingCount", drawings.length.toString());
     }
 
+    setSubmitError(null);
+    isSubmitted.current = true;
+    previousAnswer.current = fetcher.data;
     onSubmit(formData);
-    onClose();
   };
 
   return (
     <>
       <Modal
         isOpen={isOpen}
-        onClose={onClose}
+        onClose={isSaving ? () => undefined : onClose}
         title={
           promoteLineItemId != null
             ? "Promote to part line item"
@@ -579,13 +606,23 @@ export function AddLineItemModal({
             </div>
           )}
 
+          {submitError && (
+            <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+              {submitError}
+            </div>
+          )}
+
           {/* Actions */}
           <div className="flex justify-end gap-3 pt-1">
-            <Button type="button" variant="secondary" onClick={onClose}>
+            <Button type="button" variant="secondary" onClick={onClose} disabled={isSaving}>
               Cancel
             </Button>
-            <Button type="submit">
-              {promoteLineItemId != null ? "Attach part" : "Add Line Item"}
+            <Button type="submit" disabled={isSaving}>
+              {isSaving
+                ? "Saving..."
+                : promoteLineItemId != null
+                  ? "Attach part"
+                  : "Add Line Item"}
             </Button>
           </div>
         </form>

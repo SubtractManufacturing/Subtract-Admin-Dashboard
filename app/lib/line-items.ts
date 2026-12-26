@@ -32,6 +32,7 @@ export async function getOrderLineItems(orderId: number): Promise<OrderLineItemW
         description: orderLineItems.description,
         quantity: orderLineItems.quantity,
         unitPrice: orderLineItems.unitPrice,
+        totalPrice: orderLineItems.totalPrice,
         notes: orderLineItems.notes,
         isArchived: orderLineItems.isArchived,
         archivedAt: orderLineItems.archivedAt,
@@ -52,36 +53,6 @@ export async function getOrderLineItems(orderId: number): Promise<OrderLineItemW
   } catch (error) {
     console.error('Error fetching order line items:', error)
     return []
-  }
-}
-
-export async function createOrderLineItem(orderId: number, lineItemData: LineItemInput): Promise<OrderLineItem> {
-  try {
-    const result = await db
-      .insert(orderLineItems)
-      .values({
-        orderId,
-        ...lineItemData
-      })
-      .returning()
-
-    return result[0]
-  } catch (error) {
-    throw new Error(`Failed to create order line item: ${error}`)
-  }
-}
-
-export async function updateOrderLineItem(id: number, lineItemData: Partial<LineItemInput>): Promise<OrderLineItem> {
-  try {
-    const result = await db
-      .update(orderLineItems)
-      .set(lineItemData)
-      .where(eq(orderLineItems.id, id))
-      .returning()
-
-    return result[0]
-  } catch (error) {
-    throw new Error(`Failed to update order line item: ${error}`)
   }
 }
 
@@ -180,17 +151,4 @@ export async function deleteQuoteLineItem(id: number): Promise<void> {
   } catch (error) {
     throw new Error(`Failed to delete quote line item: ${error}`)
   }
-}
-
-// Helper function to calculate totals
-export function calculateLineItemTotal(lineItem: OrderLineItemWithPart | QuoteLineItemWithPart): number {
-  return lineItem.quantity * parseFloat(lineItem.unitPrice)
-}
-
-export function calculateOrderTotal(lineItems: OrderLineItemWithPart[]): number {
-  return lineItems.reduce((total, item) => total + calculateLineItemTotal(item), 0)
-}
-
-export function calculateQuoteTotal(lineItems: QuoteLineItemWithPart[]): number {
-  return lineItems.reduce((total, item) => total + calculateLineItemTotal(item), 0)
 }

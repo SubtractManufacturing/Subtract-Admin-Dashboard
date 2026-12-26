@@ -167,6 +167,30 @@ describe("editing prices", () => {
     expect(saved || response.status >= 400).toBe(true);
   });
 
+  it("does not reprice a sent quote, until it is revised", async () => {
+    const { quote, line } = await priced();
+    const dropped = await records.quoteLine(quote.id, { name: "Tooling", isArchived: true });
+    await post(quote.id, { intent: "updateStatus", status: "Sent" });
+
+    const edits: Form[] = [
+      { intent: "restoreLineItem", lineItemId: String(dropped.id) },
+      { intent: "archiveLineItem", lineItemId: String(line.id) },
+      { intent: "updateLineItem", lineItemId: String(line.id), unitPrice: "1" },
+      { intent: "addLineItem", name: "Extra", quantity: "1", unitPrice: "9" },
+    ];
+    for (const form of edits) {
+      const response = await post(quote.id, form);
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/quote is sent.*Revise Quote to move it back to Draft first/);
+    }
+    expect(await lines(quote.id)).toMatchObject([{ totalPrice: "100.00", isArchived: false }, { isArchived: true }]);
+    expect(await row(quote.id)).toMatchObject({ status: "Sent", total: "100.00" });
+
+    await post(quote.id, { intent: "reviseQuote" });
+    expect((await post(quote.id, { intent: "restoreLineItem", lineItemId: String(dropped.id) })).status).toBe(302);
+    expect(await row(quote.id)).toMatchObject({ status: "Draft", total: "200.00" });
+  });
+
   it("does not change the price of an accepted quote from a tab left open", async () => {
     const { quote, line } = await priced("Sent");
     await post(quote.id, { intent: "updateStatus", status: "Accepted" });

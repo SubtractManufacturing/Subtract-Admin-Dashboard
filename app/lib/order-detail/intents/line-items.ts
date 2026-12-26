@@ -5,7 +5,7 @@
 import { json } from "@remix-run/node";
 import {
   orderPositiveSubtotalExcluding,
-  parseUnitPriceInput,
+  priceLine,
 } from "~/lib/lineItemPricing";
 import {
   badRequest,
@@ -44,6 +44,12 @@ function readPartId(formData: FormData): string | null | undefined {
   return raw || null;
 }
 
+/** The price as posted: a line total when one was worked out, else the unit price. */
+const typedPrice = (formData: FormData) => {
+  const totalPrice = text(formData, "totalPrice").trim();
+  return totalPrice ? { totalPrice } : { unitPrice: text(formData, "unitPrice") };
+};
+
 export const lineItemIntents: IntentTable<Ctx> = {
   async createLineItem(ctx, formData) {
     const name = text(formData, "name");
@@ -57,14 +63,14 @@ export const lineItemIntents: IntentTable<Ctx> = {
     const quantity = parseQuantity(quantityRaw);
     if (quantity === null) return badRequest(QUANTITY_ERROR);
 
-    const unit = parseUnitPriceInput(unitPriceRaw.trim(), {
+    const price = priceLine(typedPrice(formData), {
       quantity,
       positiveSubtotal: orderPositiveSubtotalExcluding(
         await ctx.deps.lineItems.list(ctx.order.id),
       ),
       isPartLinked: !!partId,
     });
-    if (!unit.ok) return badRequest(unit.error);
+    if (!price.ok) return badRequest(price.error);
 
     try {
       const lineItem = await ctx.deps.lineItems.create(
@@ -73,7 +79,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
           name,
           description,
           quantity,
-          unitPrice: unit.unitPrice.toFixed(2),
+          unitPrice: price.unitPrice,
+          totalPrice: price.totalPrice,
           partId,
           notes: notes || null,
         },
@@ -115,14 +122,14 @@ export const lineItemIntents: IntentTable<Ctx> = {
 
     try {
       // Price first: a bad entry must not leave an orphaned part or stored file.
-      const unit = parseUnitPriceInput(unitPriceRaw.trim(), {
+      const price = priceLine(typedPrice(formData), {
         quantity,
         positiveSubtotal: orderPositiveSubtotalExcluding(
           await ctx.deps.lineItems.list(ctx.order.id),
         ),
         isPartLinked: true,
       });
-      if (!unit.ok) return badRequest(unit.error);
+      if (!price.ok) return badRequest(price.error);
 
       const safeName = sanitizeUploadFileName(file.name);
       const key = `parts/${Date.now()}-${safeName}`;
@@ -169,7 +176,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
           name,
           description,
           quantity,
-          unitPrice: unit.unitPrice.toFixed(2),
+          unitPrice: price.unitPrice,
+          totalPrice: price.totalPrice,
           partId: part.id,
           notes: notes || null,
         },
@@ -207,7 +215,7 @@ export const lineItemIntents: IntentTable<Ctx> = {
     const line = await ctx.deps.lineItems.find(lineItemId);
     if (!line || line.orderId !== ctx.order.id) return notFound("Line item not found");
 
-    const unit = parseUnitPriceInput(unitPriceRaw.trim(), {
+    const price = priceLine(typedPrice(formData), {
       quantity,
       positiveSubtotal: orderPositiveSubtotalExcluding(
         await ctx.deps.lineItems.list(ctx.order.id),
@@ -215,7 +223,14 @@ export const lineItemIntents: IntentTable<Ctx> = {
       ),
       isPartLinked: !!(partId !== undefined ? partId : line.partId),
     });
-    if (!unit.ok) return badRequest(unit.error);
+    if (!price.ok) return badRequest(price.error);
+
+    // The form posts the whole row, so an edit to the name or notes repeats the
+    // stored rounded price; that must not replace the exact line total.
+    const repriced =
+      formData.has("totalPrice") ||
+      quantity !== line.quantity ||
+      Number(unitPriceRaw) !== Number(line.unitPrice);
 
     try {
       const lineItem = await ctx.deps.lineItems.update(
@@ -224,7 +239,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
           name,
           description,
           quantity,
-          unitPrice: unit.unitPrice.toFixed(2),
+          unitPrice: price.unitPrice,
+          ...(repriced ? { totalPrice: price.totalPrice } : {}),
           ...(partId !== undefined ? { partId } : {}),
           notes: notes || null,
         },

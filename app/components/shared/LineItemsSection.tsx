@@ -278,9 +278,7 @@ export function LineItemsSection({
         isOpen={archivedModalOpen}
         onClose={() => setArchivedModalOpen(false)}
         items={archivedItems}
-        onRestore={(lineItemId) => {
-          onRestoreArchived?.(lineItemId);
-        }}
+        onRestore={readOnly ? undefined : onRestoreArchived}
         isRestoring={isRestoringArchived}
         restoringLineItemId={restoringArchivedLineItemId}
       />

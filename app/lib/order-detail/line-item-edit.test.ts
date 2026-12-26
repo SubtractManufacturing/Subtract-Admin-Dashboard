@@ -13,6 +13,7 @@ const line = (over: Partial<EditableOrderLine> = {}): EditableOrderLine => ({
   notes: null,
   quantity: 4,
   unitPrice: "25.00",
+  totalPrice: null,
   ...over,
 });
 
@@ -88,6 +89,25 @@ describe("planOrderLineItemEdit", () => {
       kind: "save",
       fields: { unitPrice: "-20.00" },
     });
+  });
+
+  it("takes a discount off the exact line totals and posts its own exact total", () => {
+    const order = [
+      line({ quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" }),
+      line({ id: 2, partId: null, quantity: 7, unitPrice: "0.00" }),
+    ];
+    expect(planOrderLineItemEdit(order, 2, "unitPrice", "10%")).toMatchObject({
+      fields: { unitPrice: "-17.64", totalPrice: "-123.45" },
+    });
+  });
+
+  it("does not reprice a line when its price cell is saved as it was", () => {
+    const order = [line({ quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" })];
+    for (const [field, value] of [["unitPrice", "1.23"], ["quantity", "1000"], ["notes", "x"]] as const) {
+      const plan = planOrderLineItemEdit(order, 1, field, value);
+      expect(plan).toMatchObject({ kind: "save", fields: { unitPrice: "1.23", quantity: "1000" } });
+      expect(plan.kind === "save" && "totalPrice" in plan.fields).toBe(false);
+    }
   });
 
   it("explains why a price is refused", () => {

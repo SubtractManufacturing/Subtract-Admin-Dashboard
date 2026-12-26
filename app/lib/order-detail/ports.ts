@@ -16,6 +16,7 @@ import type {
 } from "~/lib/job-board/types";
 import type { JobBoardSendProgress } from "~/lib/job-board/sender.server";
 import type { TrackingEntry, TrackingNumberUpdate } from "~/lib/order-tracking";
+import type { TrackingChanges } from "./tracking-form";
 import type { DocumentGenerationDeps } from "~/lib/route-actions/entity-documents";
 import type { DrawingUploadPorts } from "~/lib/route-actions/drawing-uploads";
 import type { NotesPort } from "~/lib/route-actions/note-intents";
@@ -39,6 +40,7 @@ export type OrderLineRow = {
   partId: string | null;
   quantity: number;
   unitPrice: string | null;
+  totalPrice: string | null;
 };
 
 export type OrderLineItemsPort = {
@@ -51,6 +53,8 @@ export type OrderLineItemsPort = {
       description: string;
       quantity: number;
       unitPrice: string;
+      /** The exact line amount; see `extendedFromOrderLine`. */
+      totalPrice: string;
       partId: string | null;
       notes: string | null;
     },
@@ -63,6 +67,7 @@ export type OrderLineItemsPort = {
       description: string;
       quantity: number;
       unitPrice: string;
+      totalPrice: string;
       partId: string | null;
       notes: string | null;
     }>,
@@ -156,9 +161,8 @@ export type OrderAttachmentsPort = {
 };
 
 export type TrackingPort = {
-  add(orderId: number, entries: TrackingEntry[], actor: Actor): Promise<unknown>;
-  remove(orderId: number, ids: number[], actor: Actor): Promise<unknown>;
-  update(orderId: number, updates: TrackingNumberUpdate[], actor: Actor): Promise<unknown>;
+  /** Deletes, then edits, then additions; all of them or none. */
+  apply(orderId: number, changes: TrackingChanges, actor: Actor): Promise<void>;
   willHaveAfterChanges(
     orderId: number,
     deletedIds: number[],

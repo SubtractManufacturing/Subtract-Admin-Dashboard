@@ -166,6 +166,7 @@ export default function QuoteDetailPage() {
       : "",
   );
   const lineItemFetcher = useFetcher();
+  const addLineItemFetcher = useFetcher();
   const restoreLineItemFetcher = useFetcher();
   const [restoringArchivedLineItemId, setRestoringArchivedLineItemId] =
     useState<number | null>(null);
@@ -487,7 +488,7 @@ export default function QuoteDetailPage() {
 
   const handleAddLineItemSubmit = (formData: FormData) => {
     formData.append("intent", "addLineItem");
-    fetcher.submit(formData, {
+    addLineItemFetcher.submit(formData, {
       method: "post",
       encType: "multipart/form-data",
     });
@@ -495,11 +496,10 @@ export default function QuoteDetailPage() {
 
   const handlePromoteLineItemSubmit = (formData: FormData) => {
     formData.append("intent", "promoteLineItemToQuotePart");
-    fetcher.submit(formData, {
+    addLineItemFetcher.submit(formData, {
       method: "post",
       encType: "multipart/form-data",
     });
-    setPromoteLineItemTarget(null);
   };
 
   const handleOpenCalculator = () => {
@@ -1841,6 +1841,7 @@ export default function QuoteDetailPage() {
             ? handlePromoteLineItemSubmit
             : handleAddLineItemSubmit
         }
+        fetcher={addLineItemFetcher}
         context="quote"
         positiveSubtotalForDiscount={quotePositiveSubForAddLineModal}
         customerId={quote.customerAccountId}

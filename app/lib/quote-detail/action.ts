@@ -11,21 +11,16 @@ import {
   dispatchIntent,
   serverError,
 } from "~/lib/route-actions/core";
-import { ACCEPTED_QUOTE_ERROR, isQuoteAccepted } from "./acceptance";
+import { ACCEPTED_QUOTE_ERROR, isQuoteAccepted, pricingLockReason } from "./acceptance";
 import type { QuoteAuth, QuoteCtx, QuoteEntity } from "./context";
 import { quoteIntents } from "./intents";
 import type { QuoteDeps } from "./ports";
 
 /**
- * What must not change once a quote was accepted: prices, lines, files and who
- * and when it is for. The page hides these, but a tab opened earlier does not.
+ * The line items section: what the customer was quoted, locked once the quote
+ * is sent. The page hides these, but a tab opened earlier does not.
  */
-const LOCKED_BY_ACCEPTANCE: ReadonlySet<unknown> = new Set([
-  "updateQuote",
-  "updateCustomer",
-  "updateVendor",
-  "updateEstimatedDelivery",
-  "updateValidUntil",
+const LOCKED_WITH_PRICING: ReadonlySet<unknown> = new Set([
   "addLineItem",
   "promoteLineItemToQuotePart",
   "updateLineItem",
@@ -35,6 +30,15 @@ const LOCKED_BY_ACCEPTANCE: ReadonlySet<unknown> = new Set([
   "updateQuotePartAttributes",
   "addDrawingToExistingPart",
   "deleteDrawing",
+]);
+
+/** What else must not change once a quote was accepted: files and who and when it is for. */
+const LOCKED_BY_ACCEPTANCE: ReadonlySet<unknown> = new Set([
+  "updateQuote",
+  "updateCustomer",
+  "updateVendor",
+  "updateEstimatedDelivery",
+  "updateValidUntil",
   "uploadAttachment",
   "deleteAttachment",
 ]);
@@ -77,6 +81,10 @@ export async function runQuoteIntent(input: {
     deps,
   };
 
+  if (LOCKED_WITH_PRICING.has(intent)) {
+    const reason = pricingLockReason(quote);
+    if (reason) return badRequest(reason);
+  }
   if (isLockedByAcceptance(quote, intent, formData)) {
     return badRequest(ACCEPTED_QUOTE_ERROR);
   }

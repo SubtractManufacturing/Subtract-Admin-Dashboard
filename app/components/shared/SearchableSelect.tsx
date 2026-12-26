@@ -94,9 +94,8 @@ export default function SearchableSelect({
         }
         break;
       case "Escape":
+        // Only the list closes, not the dialog around it (see Modal).
         e.preventDefault();
-        // Only the list closes, not the dialog around it.
-        e.stopPropagation();
         setIsOpen(false);
         setSearchQuery("");
         inputRef.current?.blur();

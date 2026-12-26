@@ -38,6 +38,7 @@ import {
   createQuoteLineItem,
   duplicateQuote,
   lockEditableQuote,
+  lockUnacceptedQuote,
   recalculateQuoteTotals,
   restoreQuote,
   updateQuote,
@@ -82,7 +83,7 @@ export function createQuoteDeps(): QuoteDeps {
       },
       async resetToDraftForRevision(id) {
         await db.transaction(async (tx) => {
-          await lockEditableQuote(tx, id);
+          await lockUnacceptedQuote(tx, id);
           await tx
             .update(quotesTable)
             .set({

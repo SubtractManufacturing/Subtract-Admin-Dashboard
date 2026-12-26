@@ -59,7 +59,7 @@ export default function FileViewerModal({
 
       // Add escape key listener — only close if this overlay is the topmost one
       const handleEscape = (e: KeyboardEvent) => {
-        if (e.key !== "Escape") return;
+        if (e.key !== "Escape" || e.defaultPrevented) return;
         const allOverlays = document.querySelectorAll(".modal-overlay");
         let highestZ = -1;
         allOverlays.forEach((el) => {
@@ -67,6 +67,8 @@ export default function FileViewerModal({
           if (z > highestZ) highestZ = z;
         });
         if (highestZ <= zIndex) {
+          // Leaves the dialog under this one open (see Modal).
+          e.preventDefault();
           onClose();
         }
       };
@@ -289,7 +291,8 @@ export default function FileViewerModal({
       style={{ zIndex }}
       onClick={onClose}
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
           onClose();
         }
       }}

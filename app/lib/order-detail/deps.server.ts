@@ -32,9 +32,7 @@ import {
 import { createLineItem, recalculateOrderTotal, updateLineItem } from "~/lib/lineItems";
 import { duplicateOrder, restoreOrder, updateOrder } from "~/lib/orders";
 import {
-  addTrackingNumbers,
-  deleteTrackingNumbers,
-  updateTrackingNumbers,
+  applyTrackingChanges,
   willHaveTrackingNumbersAfterChanges,
 } from "~/lib/order-tracking";
 import { createPart, getPart } from "~/lib/parts";
@@ -147,9 +145,7 @@ export function createOrderDeps(): OrderDeps {
     },
 
     tracking: {
-      add: addTrackingNumbers,
-      remove: deleteTrackingNumbers,
-      update: updateTrackingNumbers,
+      apply: applyTrackingChanges,
       willHaveAfterChanges: willHaveTrackingNumbersAfterChanges,
     },
 

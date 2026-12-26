@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { redirect } from "@remix-run/node";
+import { useFetcher } from "@remix-run/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Part } from "~/lib/db/schema";
-import { fieldUnder, renderInApp } from "~/test/components-harness";
+import { deferred, fieldUnder, renderInApp } from "~/test/components-harness";
 import { AddLineItemModal } from "./AddLineItemModal";
 
 type Props = ComponentProps<typeof AddLineItemModal>;
@@ -19,13 +21,14 @@ const bracket = {
   notes: "Deburr edges",
 } as Part;
 
-function setup({ prefillFromLineItem = null, ...props }: Partial<Props> = {}) {
+function setup({ prefillFromLineItem = null, ...props }: Partial<Props> = {}, respond?: () => unknown) {
   const submitted: Record<string, FormDataEntryValue>[] = [];
   const onSubmit = vi.fn((form: FormData) => {
     submitted.push(Object.fromEntries(form));
   });
   let rerenderPage = () => {};
   function Page() {
+    const fetcher = useFetcher();
     const [open, setOpen] = useState(true);
     const [, refresh] = useState(0);
     rerenderPage = () => refresh((n) => n + 1);
@@ -34,7 +37,11 @@ function setup({ prefillFromLineItem = null, ...props }: Partial<Props> = {}) {
         <button onClick={() => setOpen(true)}>Open</button>
         <AddLineItemModal
           context="quote"
-          onSubmit={onSubmit}
+          fetcher={fetcher}
+          onSubmit={(form) => {
+            onSubmit(form);
+            fetcher.submit(form, { method: "post", encType: "multipart/form-data" });
+          }}
           // The quote and order pages build this object inline on every render.
           {...props}
           prefillFromLineItem={prefillFromLineItem && { ...prefillFromLineItem }}
@@ -44,15 +51,20 @@ function setup({ prefillFromLineItem = null, ...props }: Partial<Props> = {}) {
       </>
     );
   }
-  const app = renderInApp(<Page />);
+  const app = renderInApp(<Page />, { respond });
   const upload = (name: string) =>
     fireEvent.change(document.querySelector('input[type="file"]')!, {
       target: { files: [new File(["x"], name)] },
     });
-  const submit = () => app.user.click(screen.getByRole("button", { name: /^(Add Line Item|Attach part)$/ }));
+  const press = () => app.user.click(screen.getByRole("button", { name: /^(Add Line Item|Attach part)$/ }));
+  /** Submits and waits until the line is saved. */
+  const submit = async () => {
+    await press();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  };
   /** Skips the browser's own field checks, which happy-dom gets wrong for step="0.01". */
   const submitUnchecked = () => fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
-  return { ...app, submitted, onSubmit, upload, submit, submitUnchecked, rerenderPage: () => act(() => rerenderPage()) };
+  return { ...app, submitted, onSubmit, upload, press, submit, submitUnchecked, rerenderPage: () => act(() => rerenderPage()) };
 }
 
 const unit = () => fieldUnder("Unit Price ($)");
@@ -158,18 +170,18 @@ describe("AddLineItemModal pricing", () => {
     const page = setup();
     await page.user.type(fieldUnder("Item Name"), "Fee");
     await page.user.type(total(), "abc");
-    await page.submit();
+    await page.press();
     expect(await screen.findByText("Invalid total")).toBeVisible();
     expect(page.onSubmit).not.toHaveBeenCalled();
   });
 
-  it("sends no total for an order line", async () => {
+  it("sends the exact total of an order line, which shows no total field", async () => {
     const page = setup({ context: "order" });
     await page.user.type(fieldUnder("Item Name"), "Freight");
     await page.user.type(unit(), "80");
     await page.submit();
-    expect(page.submitted[0]).toMatchObject({ unitPrice: "80.00", quantity: "1" });
-    expect(page.submitted[0]).not.toHaveProperty("totalPrice");
+    expect(screen.queryByText("Total Price ($)")).not.toBeInTheDocument();
+    expect(page.submitted[0]).toMatchObject({ unitPrice: "80.00", quantity: "1", totalPrice: "80.00" });
   });
 
   it.each([
@@ -313,6 +325,54 @@ describe("AddLineItemModal parts", () => {
     await page.submit();
     expect(page.submitted[3]).toMatchObject({ name: "Freight", description: "" });
     expect(page.submitted[3]).not.toHaveProperty("partId");
+  });
+});
+
+describe("AddLineItemModal saving", () => {
+  it("keeps everything typed and says why when the line was refused, then saves it", async () => {
+    let answer: unknown = { error: "This quote is sent, so its prices are locked." };
+    const page = setup({}, () => answer);
+    page.upload("housing.step");
+    await page.user.type(fieldUnder("Material"), "6061");
+    fireEvent.change(unit(), { target: { value: "12" } });
+    page.submitUnchecked();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("This quote is sent, so its prices are locked.");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("housing.step")).toBeVisible();
+    expect(fieldUnder("Item Name")).toHaveValue("housing");
+    expect(fieldUnder("Material")).toHaveValue("6061");
+    expect(total()).toHaveValue("12.00");
+
+    // The quote page answers a saved line with a redirect to itself.
+    answer = redirect("/");
+    page.submitUnchecked();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(page.submitted[1]).toMatchObject({ name: "housing", material: "6061", unitPrice: "12.00" });
+
+    await page.user.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(fieldUnder("Item Name")).toHaveValue("");
+    expect(screen.queryByText("housing.step")).not.toBeInTheDocument();
+  });
+
+  it("saves once however often it is submitted, and stays open until the answer", async () => {
+    const answer = deferred<unknown>();
+    const page = setup({}, () => answer.promise);
+    await page.user.type(fieldUnder("Item Name"), "Freight");
+    await page.user.type(unit(), "5");
+    act(() => {
+      page.submitUnchecked();
+      page.submitUnchecked();
+    });
+    expect(await screen.findByRole("button", { name: "Saving..." })).toBeDisabled();
+    page.submitUnchecked();
+    await page.user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(page.onSubmit).toHaveBeenCalledTimes(1);
+
+    answer.resolve({ lineItem: { id: 1 } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });
 

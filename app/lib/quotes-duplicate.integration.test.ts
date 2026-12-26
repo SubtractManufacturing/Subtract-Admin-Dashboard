@@ -13,7 +13,7 @@ import {
 } from "~/test/quotes-fixtures";
 import { db } from "./db";
 import { attachments, cadFileVersions, quoteAttachments, quoteParts, quotes } from "./db/schema";
-import { convertQuoteToOrder, duplicateQuote, getQuote } from "./quotes";
+import { convertQuoteToOrder, createQuote, duplicateQuote, getQuote } from "./quotes";
 import { getQuotePartWithAttachments } from "./quoteParts";
 
 // feature_flags is shared by every test file, so the flag is answered here.
@@ -23,6 +23,19 @@ vi.mock("./featureFlags.js", async (original) => ({
   isFeatureEnabled: async () => flags.includeAttachments,
 }));
 
+// Runs before each copy in S3, which really happens.
+const s3 = vi.hoisted(() => ({ beforeCopy: (async () => {}) as (destKey: string) => Promise<void> }));
+vi.mock("./s3.server.js", async (original) => {
+  const actual = await original<typeof import("./s3.server")>();
+  return {
+    ...actual,
+    copyFile: async (sourceKey: string, destKey: string) => {
+      await s3.beforeCopy(destKey);
+      await actual.copyFile(sourceKey, destKey);
+    },
+  };
+});
+
 let world: QuoteWorld;
 
 beforeAll(ensureBucket);
@@ -30,6 +43,7 @@ beforeEach(async () => {
   // Quote numbers follow the clock: stay in a month no other file numbers in.
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2003-04-02T15:00:00Z") });
   flags.includeAttachments = false;
+  s3.beforeCopy = async () => {};
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   world = await createQuoteWorld();
@@ -208,5 +222,53 @@ describe("duplicating a quote", () => {
     const [copy] = await db.select().from(quoteParts).where(eq(quoteParts.quoteId, quoteId!));
     expect(copy.meshConversionJobId).toBeNull();
     expect(copy.conversionStatus).not.toBe("in_progress");
+  });
+
+  it("lets others create quotes while it copies files", async () => {
+    flags.includeAttachments = true;
+    const source = await world.quote();
+    await world.part(source.id, { partFileUrl: await putObject(`quote-parts/${world.tag}/source/a.step`, "cad") });
+    const file = await world.attachment(await putObject(`quotes/${world.tag}/terms.pdf`, "terms"));
+    await db.insert(quoteAttachments).values({ quoteId: source.id, attachmentId: file.id });
+    let finishCopying = () => {};
+    const copying = new Promise<void>((resolve) => (finishCopying = resolve));
+    const started = new Promise<void>((resolve) => {
+      s3.beforeCopy = async () => {
+        resolve();
+        await copying;
+      };
+    });
+
+    const duplicating = duplicateQuote(source.id);
+    await started;
+    const creating = createQuote({ customerAccountId: world.customer.id });
+    const winner = await Promise.race([
+      creating.then((quote) => quote?.quoteNumber),
+      new Promise((resolve) => setTimeout(resolve, 2_000, "still waiting for the copies")),
+    ]);
+    finishCopying();
+    const [created, copy] = [await creating, await duplicating];
+
+    expect(winner).toBe(created!.quoteNumber);
+    expect(copy.success).toBe(true);
+    expect(copy.quoteNumber).not.toBe(created!.quoteNumber);
+  });
+
+  it("leaves no quote and no files behind when it cannot be saved", async () => {
+    const source = await world.quote();
+    await world.part(source.id, { partFileUrl: await putObject(`quote-parts/${world.tag}/source/a.step`, "cad") });
+    const copies: string[] = [];
+    s3.beforeCopy = async (destKey) => {
+      copies.push(destKey);
+      // Something else takes the new part's id, so saving the duplicate fails.
+      await world.part(source.id, { id: destKey.split("/")[1] });
+    };
+
+    expect(await duplicateQuote(source.id)).toEqual({ success: false, error: "Failed to duplicate quote" });
+
+    expect(copies).toHaveLength(1);
+    expect(await readObject(copies[0])).toBeNull();
+    const left = await db.select({ id: quotes.id }).from(quotes).where(eq(quotes.customerAccountId, world.customer.id));
+    expect(left).toEqual([{ id: source.id }]);
   });
 });

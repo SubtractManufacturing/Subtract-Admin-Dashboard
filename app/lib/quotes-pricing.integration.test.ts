@@ -7,6 +7,7 @@ import { createQuoteWorld, eventsFor, type QuoteWorld } from "~/test/quotes-fixt
 import { seedStaff } from "~/test/route-harness";
 import { db } from "./db";
 import { quoteLineItems, quotes, type NewQuotePriceCalculation } from "./db/schema";
+import { archiveQuoteLineItem, restoreQuoteLineItem } from "./line-item-archive.server";
 import { createPriceCalculation, getLatestCalculationsForQuote } from "./quotePriceCalculations";
 import { calculateQuoteTotals, createQuoteLineItem, updateQuoteLineItem } from "./quotes";
 
@@ -106,6 +107,21 @@ describe("line items", () => {
     const line = await world.line(quote.id, { quantity: 3 });
     await updateQuoteLineItem(line.id, { unitPrice: 100 / 3 });
     expect(await lineRow(line.id)).toMatchObject({ unitPrice: "33.33", totalPrice: "100.00" });
+  });
+
+  it.each(["Sent", "Rejected", "Expired"] as const)("leaves the prices alone when the quote became %s meanwhile", async (status) => {
+    const quote = await world.quote({ total: "25.00" });
+    const line = await world.line(quote.id, { totalPrice: "25.00" });
+    const removed = await world.line(quote.id, { totalPrice: "5.00", isArchived: true });
+    await db.update(quotes).set({ status }).where(eq(quotes.id, quote.id));
+
+    expect(await createQuoteLineItem(quote.id, { name: "Extra", quantity: 1, unitPrice: 5 })).toBeNull();
+    expect(await updateQuoteLineItem(line.id, { unitPrice: 1 })).toBeNull();
+    await expect(archiveQuoteLineItem(line.id, quote.id)).rejects.toThrow(/back to Draft first/);
+    await expect(restoreQuoteLineItem(removed.id, quote.id)).rejects.toThrow(/back to Draft first/);
+
+    expect(await lineRow(line.id)).toMatchObject({ totalPrice: "25.00", isArchived: false });
+    expect((await totals(quote.id)).total).toBe("25.00");
   });
 
   it("returns null for a line that no longer exists", async () => {

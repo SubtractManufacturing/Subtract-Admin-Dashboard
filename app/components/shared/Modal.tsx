@@ -30,13 +30,16 @@ export default function Modal({ isOpen, onClose, title, children, fixedHeader, z
     if (!isOpen) return
     
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // preventDefault() says who took the key: a dropdown, an inline edit or another dialog.
+      // stopPropagation() cannot, because Remix mounts React on `document` too.
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         // Only close if this is the topmost modal. With the same z-index the later one is on top.
         const zIndexOf = (overlay: HTMLElement) => parseInt(overlay.style.zIndex || '50')
         const topmostOverlay = Array.from(document.querySelectorAll<HTMLElement>('.modal-overlay'))
           .reduce((topmost, overlay) => zIndexOf(overlay) >= zIndexOf(topmost) ? overlay : topmost);
 
         if (topmostOverlay === overlayRef.current) {
+          e.preventDefault();
           onClose();
         }
       }

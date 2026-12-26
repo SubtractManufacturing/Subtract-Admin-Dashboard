@@ -141,6 +141,31 @@ describe("adding, editing and deleting a line", () => {
     ]);
   });
 
+  it("keeps an exact line total until the price or quantity changes", async () => {
+    const exact = { quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" };
+    const order = await fixture.order();
+    const line = await createLineItem({ orderId: order.id, name: "Pin", ...exact });
+    expect(await total(order.id)).toBe("1234.50");
+
+    await updateLineItem(line.id, { name: "Dowel", description: "d", notes: "n", quantity: 1000, unitPrice: "1.23" });
+    expect(await total(order.id)).toBe("1234.50");
+
+    expect(await updateLineItem(line.id, { quantity: 500 })).toMatchObject({ totalPrice: null });
+    expect(await total(order.id)).toBe("615.00");
+    await updateLineItem(line.id, exact);
+    await updateLineItem(line.id, { unitPrice: "2.00" });
+    expect(await total(order.id)).toBe("2000.00");
+  });
+
+  it("logs a new line amount even when the rounded unit price stays the same", async () => {
+    const order = await fixture.order();
+    const line = await fixture.line(order.id, { quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" });
+    await updateLineItem(line.id, { unitPrice: "1.23", totalPrice: "1230.00" });
+    expect(await fixture.events("order", order.id)).toEqual([
+      expect.objectContaining({ title: "Price Updated", description: "From $1234.50 to $1230.00" }),
+    ]);
+  });
+
   it("logs nothing when a line is saved unchanged", async () => {
     const order = await fixture.order();
     const partId = (await fixture.part()).id;

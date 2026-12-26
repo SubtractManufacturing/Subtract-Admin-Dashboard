@@ -6,6 +6,7 @@ import { db } from "./db";
 import { orderLineItems, orders } from "./db/schema";
 import { fromAppCalendarDate } from "./business-days";
 import { getOrderLineItems } from "./line-items";
+import { updateLineItem } from "./lineItems";
 import {
   archiveOrder,
   checkOrderNumberExists,
@@ -382,6 +383,16 @@ describe("duplicateOrder", () => {
     expect((await lastEvent(copy.orderId, "order_created"))?.description).toBe(
       `Duplicated from order ${source.orderNumber}`,
     );
+  });
+
+  it("keeps the exact line total, so editing a note on the copy does not change its price", async () => {
+    const source = await fixture.order({ totalPrice: "1234.50" });
+    await fixture.line(source.id, { quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" });
+    const copy = await duplicate(source.id);
+    const [line] = await getOrderLineItems(copy.orderId);
+    expect(line.totalPrice).toBe("1234.50");
+    await updateLineItem(line.id, { notes: "Pack in foam" });
+    expect((await fixture.readOrder(copy.orderId)).totalPrice).toBe("1234.50");
   });
 
   it("leaves archived line items out of the copy", async () => {

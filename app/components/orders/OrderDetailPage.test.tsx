@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { renderInApp, type Submission } from "~/test/components-harness";
+import { fieldUnder, renderInApp, type Submission } from "~/test/components-harness";
 import OrderDetailPage from "./OrderDetailPage";
 
 const pageData = {
@@ -84,5 +84,22 @@ describe("order page", { timeout: 20_000 }, () => {
     await page.user.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByLabelText("PO Number")).toHaveValue("PO-9");
     expect(alert).toHaveBeenCalledWith("Failed to update order: Vendor pay is too large");
+  });
+
+  it("keeps the Add Line Item dialog open with the reason until the line is saved", async () => {
+    let answer: unknown = { error: "Order total is too large" };
+    const page = setup(() => answer);
+    await page.user.click(screen.getByRole("button", { name: "Add Line Item" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await page.user.type(fieldUnder("Item Name"), "Freight");
+    await page.user.type(fieldUnder("Unit Price ($)"), "80");
+    await page.user.click(dialog.getByRole("button", { name: "Add Line Item" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Order total is too large");
+    expect(fieldUnder("Item Name")).toHaveValue("Freight");
+
+    answer = { lineItem: { id: 1 } };
+    await page.user.click(dialog.getByRole("button", { name: "Add Line Item" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(page.sent("createLineItem")).toHaveLength(2);
   });
 });

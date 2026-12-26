@@ -303,6 +303,22 @@ describe("order header and status", () => {
     expect((await row(order.id)).status).toBe(expected === 200 ? "Shipped" : status);
   });
 
+  it("saves no tracking change when one is refused, so the open dialog can be corrected and saved", async () => {
+    const { number } = await placed();
+    const add = (...numbers: string[]) => JSON.stringify(numbers.map((trackingNumber) => ({ trackingNumber, carrier: "ups" })));
+    const save = (form: Record<string, string>) => post(number, { intent: "manageTrackingNumbers", ...form });
+    const saved = async () => (await page(number)).trackingNumbers as { id: number; trackingNumber: string }[];
+    await save({ newTrackingEntries: add("A", "B") });
+    const deletedIds = JSON.stringify([(await saved()).find((row) => row.trackingNumber === "A")!.id]);
+
+    const refused = await save({ deletedIds, newTrackingEntries: add("B") });
+    expect(await refused.json()).toEqual({ error: "Tracking number already exists on this order: B" });
+    expect((await saved()).map((row) => row.trackingNumber).sort()).toEqual(["A", "B"]);
+
+    expect((await save({ deletedIds, newTrackingEntries: add("C") })).status).toBe(200);
+    expect((await saved()).map((row) => row.trackingNumber).sort()).toEqual(["B", "C"]);
+  });
+
   it("restores an archived order and duplicates one under a new number", async () => {
     const { order, number, customer } = await placed({ status: "Archived" });
     await post(number, { intent: "restoreOrder" });

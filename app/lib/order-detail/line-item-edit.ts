@@ -2,12 +2,12 @@
  * What happens when someone edits one cell of an Order line item inline: the
  * form fields to post, or the reason the edit is refused.
  *
- * Pure and client-safe. Unlike a Quote, an Order line stores no line total, so
- * the whole row is posted each time and the server recomputes the totals.
+ * Pure and client-safe. The whole row is posted each time; the line total goes
+ * with it only when the price was edited, and the server recomputes the rest.
  */
 import {
   orderPositiveSubtotalExcluding,
-  parseUnitPriceInput,
+  priceLine,
 } from "~/lib/lineItemPricing";
 
 export type LineItemEditField =
@@ -26,6 +26,7 @@ export type EditableOrderLine = {
   notes: string | null;
   quantity: number;
   unitPrice: string | null;
+  totalPrice: string | null;
 };
 
 export type OrderLineEditPlan =
@@ -68,22 +69,18 @@ export function planOrderLineItemEdit(
   }
 
   let unitPrice = existing.unitPrice || "0";
-  if (field === "unitPrice") {
-    const parsed = parseUnitPriceInput(value.trim(), {
+  let totalPrice: string | undefined;
+  // Saving the cell as it was must not reprice a line whose total does not
+  // divide by its quantity.
+  if (field === "unitPrice" && value.trim() !== existing.unitPrice) {
+    const priced = priceLine({ unitPrice: value }, {
       quantity,
       // Discount lines are capped by what the other lines add up to.
-      positiveSubtotal: orderPositiveSubtotalExcluding(
-        lines.map((line) => ({
-          id: line.id,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice ?? "0",
-        })),
-        lineItemId,
-      ),
+      positiveSubtotal: orderPositiveSubtotalExcluding([...lines], lineItemId),
       isPartLinked: !!existing.partId,
     });
-    if (!parsed.ok) return { kind: "reject", message: parsed.error };
-    unitPrice = parsed.unitPrice.toFixed(2);
+    if (!priced.ok) return { kind: "reject", message: priced.error };
+    ({ unitPrice, totalPrice } = priced);
   }
 
   const fields: Record<string, string> = {
@@ -95,6 +92,7 @@ export function planOrderLineItemEdit(
     quantity: quantity.toString(),
     unitPrice,
   };
+  if (totalPrice !== undefined) fields.totalPrice = totalPrice;
   if (existing.partId) fields.partId = existing.partId;
 
   return { kind: "save", fields };

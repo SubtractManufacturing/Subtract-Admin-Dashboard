@@ -112,6 +112,7 @@ describe("the subtotal a discount is based on", () => {
     expect(extendedFromQuoteLine(line(1, null, null))).toBe(0);
     expect(extendedFromOrderLine(line(1, "12.50", null))).toBe(25);
     expect(extendedFromOrderLine(line(1, null, null))).toBe(0);
+    expect(extendedFromOrderLine(line(1, "33.33", "100.00", 3))).toBe(100);
   });
 });
 

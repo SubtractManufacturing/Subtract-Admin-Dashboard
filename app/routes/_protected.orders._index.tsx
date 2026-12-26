@@ -797,17 +797,12 @@ export default function Orders() {
                 className="w-24 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-gray-100"
               />
               <span className="text-gray-700 dark:text-gray-300">%</span>
-              {editingOrder && editingOrder.lineItems && (
+              {editingOrder && (
                 <span className="text-sm text-gray-500 dark:text-gray-400 ml-4">
                   :{" "}
                   {formatCurrency(
                     (
-                      (editingOrder.lineItems.reduce(
-                        (sum, item) =>
-                          sum +
-                          item.quantity * parseFloat(item.unitPrice || "0"),
-                        0
-                      ) *
+                      (parseFloat(editingOrder.totalPrice || "0") *
                         vendorPayPercentage) /
                       100
                     ).toString()

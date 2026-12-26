@@ -11,6 +11,7 @@ import {
 } from "~/lib/pdf-utils";
 import { getInvoiceDocumentTitle } from "~/lib/invoice-pdf-output";
 import { normalizePoNumber } from "~/lib/customer-po";
+import { extendedFromOrderLine } from "~/lib/lineItemPricing";
 import {
   extractBillingAddress,
   extractShippingAddress,
@@ -918,10 +919,7 @@ export function InvoicePdfTemplate({
                     item.unitPrice?.toString() || "0"
                   );
                   const quantity = item.quantity || 0;
-                  const itemTotal =
-                    "totalPrice" in item && item.totalPrice != null
-                      ? parseFloat(item.totalPrice)
-                      : unitPrice * quantity;
+                  const itemTotal = extendedFromOrderLine(item);
 
                   return (
                     <React.Fragment key={`line-item-${item.id || index}`}>

@@ -50,9 +50,9 @@ describe("LineItemsSection", () => {
     expect(screen.getByRole("cell", { name: "$150.00" })).toBeVisible();
   });
 
-  it("shows quantity times price for an order, which cannot be edited", async () => {
+  it("shows an order's exact line total, which cannot be edited", async () => {
     const order = setup({ entityType: "order" });
-    await order.click("$99.99");
+    await order.click("$100.00");
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
   });
@@ -182,6 +182,13 @@ describe("archived line items", () => {
     expect(screen.getByText("Expires in 2 days")).toBeVisible();
     await page.user.click(row.getByRole("button", { name: "Restore" }));
     expect(page.onRestoreArchived).toHaveBeenCalledExactlyOnceWith(9);
+  });
+
+  it("lists them without Restore while the line items are locked", async () => {
+    const page = setup({ archivedItems: [archived(8, "Old plate", "2026-03-07T12:00:00Z")], readOnly: true });
+    await page.click("Archived 1");
+    expect(screen.getByRole("cell", { name: "Old plate" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restore" })).not.toBeInTheDocument();
   });
 
   it("restores one at a time", async () => {

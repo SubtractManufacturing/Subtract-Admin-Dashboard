@@ -6,24 +6,9 @@ import { json } from "@remix-run/node";
 import { badRequest, ok, type IntentTable } from "~/lib/route-actions/core";
 import type { OrderCtx } from "../context";
 import type { OrderDeps } from "../ports";
-import { parseTrackingChanges, type TrackingChanges } from "../tracking-form";
+import { parseTrackingChanges } from "../tracking-form";
 
 type Ctx = OrderCtx<Pick<OrderDeps, "orders" | "tracking">>;
-
-/** Deletes first, then edits, then additions, so ids stay valid. */
-async function applyTrackingChanges(ctx: Ctx, changes: TrackingChanges): Promise<void> {
-  const orderId = ctx.order.id;
-  const actor = ctx.actor;
-  if (changes.deletedIds.length > 0) {
-    await ctx.deps.tracking.remove(orderId, changes.deletedIds, actor);
-  }
-  if (changes.updated.length > 0) {
-    await ctx.deps.tracking.update(orderId, changes.updated, actor);
-  }
-  if (changes.added.length > 0) {
-    await ctx.deps.tracking.add(orderId, changes.added, actor);
-  }
-}
 
 const failure = (error: unknown, fallback: string) =>
   json({ error: error instanceof Error ? error.message : fallback }, { status: 400 });
@@ -34,7 +19,7 @@ export const trackingIntents: IntentTable<Ctx> = {
       return badRequest("Archived orders cannot be updated");
     }
     try {
-      await applyTrackingChanges(ctx, parseTrackingChanges(formData));
+      await ctx.deps.tracking.apply(ctx.order.id, parseTrackingChanges(formData), ctx.actor);
       return ok();
     } catch (error) {
       return failure(error, "Failed to update tracking numbers");
@@ -67,7 +52,7 @@ export const trackingIntents: IntentTable<Ctx> = {
         );
       }
 
-      await applyTrackingChanges(ctx, changes);
+      await ctx.deps.tracking.apply(ctx.order.id, changes, ctx.actor);
       await ctx.deps.orders.update(ctx.order.id, { status: "Shipped" }, ctx.actor);
       return ok();
     } catch (error) {

@@ -205,6 +205,7 @@ describe("order tracking numbers", () => {
           ]),
         }),
       }),
+      undefined,
     );
   });
 
@@ -243,6 +244,7 @@ describe("order tracking numbers", () => {
           ]),
         }),
       }),
+      undefined,
     );
   });
 
@@ -331,6 +333,7 @@ describe("order tracking numbers", () => {
     ).toEqual(["1Z999-CORRECTED"]);
     expect(mocks.createEvent).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: "tracking_numbers_updated" }),
+      undefined,
     );
   });
 
@@ -368,6 +371,7 @@ describe("order tracking numbers", () => {
           ]),
         }),
       }),
+      undefined,
     );
   });
 
@@ -404,6 +408,7 @@ describe("order tracking numbers", () => {
           ]),
         }),
       }),
+      undefined,
     );
   });
 
