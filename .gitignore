@@ -123,10 +123,8 @@ db_template.DBMl
 page_template.html
 
 CLAUDE.md
+!/CLAUDE.md
 *.claude
-!/.claude/
-/.claude/*
-!/.claude/CLAUDE.md
 
 .cursorrules
 .cursor
