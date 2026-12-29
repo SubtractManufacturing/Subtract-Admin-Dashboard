@@ -190,6 +190,13 @@
       "when": 1798262714590,
       "tag": "0026_order_line_total_price",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798569489611,
+      "tag": "0027_sent_quote_expiry_end_of_day",
+      "breakpoints": true
     }
   ]
 }
