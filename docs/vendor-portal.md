@@ -1,6 +1,6 @@
 # Vendor portal
 
-The portal is a Dev preview of live Orders. Shops can leave feedback on open jobs. **Dibs, status changes and tracking updates write to real Orders.** Development schema updates run with `npm run dev`. With the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. No separate sign-in is required.
+The portal is a Dev preview of live Orders. Shops can leave feedback on open jobs. **Dibs, status changes and tracking updates write to real Orders.** With the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. No separate sign-in is required.
 
 Open the account chip in the header to see the Dev preview context. **My profile** shows the signed-in user's name and email. **Vendor record** shows only the selected shop's name, active status and account ID. **Exit preview** returns to the staff vendor page. **Log out** ends the signed-in session.
 
@@ -71,7 +71,11 @@ On the board or job page, choose **Give feedback**. Feedback is always about the
 
 Each submission adds a row with the current pay, delivery date and lead time. The highest id for the shop and Order sets visibility. The board shows only that shop's last message. Staff see the history on the Order and the latest 50 entries on the Vendor. Dev preview entries have source `staff` so pricing can exclude them.
 
-The `vendor_job_feedback` table has RLS in the schema. Apply its migration before running the updated loaders or merging Vendors.
+The `vendor_job_feedback` table has RLS in the schema.
+
+## Schema changes
+
+During development, edit `app/lib/db/schema.ts` and keep vendor portal migrations out of `drizzle/`. The `predev` hook for `npm run dev` automatically runs `drizzle-kit push` against the configured development database. Once the PR is ready to merge, run `npm run db:generate` and review one combined migration for all vendor portal changes.
 
 ## Before inviting vendors
 
