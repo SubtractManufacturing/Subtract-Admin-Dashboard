@@ -129,6 +129,11 @@ describe("invoice", () => {
     expect(text).not.toContain("Vendor charges us");
   });
 
+  it("never prints the target price from a website request", () => {
+    show(<InvoicePdfTemplate entity={order()} lineItems={[line({ partId: "p1", name: "Bracket", description: "Target price: 12.5" })]} parts={parts} />);
+    expect(rows()[1]).toEqual(["Notes:Deburr"]);
+  });
+
   it("shows nothing due once paid, and drops the order's own notes", () => {
     show(<InvoicePdfTemplate entity={order()} lineItems={lines} presetId="paid" />);
     expect(beside("Subtotal")).toBe("$1,234.50");
@@ -299,6 +304,19 @@ describe("purchase order for the vendor", () => {
   it("never shows the vendor what the customer pays", () => {
     const text = visibleText(<PurchaseOrderPdfTemplate order={order()} lineItems={lines} parts={parts} editable />);
     expect(text).not.toMatch(/1,?234\.50|400\.50|1,?201\.50|83\.00|Expedite|discount/i);
+  });
+
+  it("never shows the vendor a line's internal notes or the customer's target price", () => {
+    const text = visibleText(
+      <PurchaseOrderPdfTemplate
+        order={order()}
+        lineItems={[line({ partId: "p1", name: "Bracket", description: "Target price: 12.5", notes: "Customer pays $40" })]}
+        parts={[{ ...parts[0], notes: "Target price: 12.5\nDeburr" }]}
+        editable
+      />,
+    );
+    expect(text).toContain("Deburr");
+    expect(text).not.toMatch(/Target price|Customer pays/);
   });
 
   it("shows no total while the vendor's pay is not agreed, and TBD without a date", () => {

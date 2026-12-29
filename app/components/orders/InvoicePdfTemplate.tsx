@@ -1,4 +1,5 @@
 import { documentCustomer } from "~/lib/document-addresses";
+import { printedDescription } from "~/lib/printed-description";
 import React, { useEffect } from "react";
 import type { OrderWithRelations } from "~/lib/orders";
 import type { QuoteWithRelations } from "~/lib/quotes";
@@ -914,7 +915,7 @@ export function InvoicePdfTemplate({
                       : null;
                   const part = parts.find((p) => p?.id === itemPartId);
                   // The line's own notes are internal, as on the quote.
-                  const notesContent = item.description || part?.notes || "";
+                  const notesContent = printedDescription(item.description, part?.notes);
                   const unitPrice = parseFloat(
                     item.unitPrice?.toString() || "0"
                   );

@@ -1,4 +1,5 @@
 import { documentCustomer } from "~/lib/document-addresses";
+import { printedDescription } from "~/lib/printed-description";
 import React, { useEffect } from "react";
 import type { OrderWithRelations } from "~/lib/orders";
 import type { Part, OrderLineItem } from "~/lib/db/schema";
@@ -776,7 +777,8 @@ export function PurchaseOrderPdfTemplate({
               <tbody>
                 {shopPoLineItems.map((item, index) => {
                   const part = parts.find((p) => p?.id === item.partId);
-                  const notesContent = item.description || item.notes || part?.notes || "";
+                  // The line's own notes are internal, as on the quote and invoice.
+                  const notesContent = printedDescription(item.description, part?.notes);
                   return (
                     <React.Fragment key={`line-item-${item.id || index}`}>
                       <tr>

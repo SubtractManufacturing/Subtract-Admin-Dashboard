@@ -1,4 +1,5 @@
 import { documentCustomer } from "~/lib/document-addresses";
+import { printedDescription } from "~/lib/printed-description";
 import { Fragment, useEffect, type CSSProperties } from "react";
 import type { QuoteWithRelations } from "~/lib/quotes";
 import {
@@ -41,14 +42,6 @@ function getQuotePresetFields(
     default:
       return base;
   }
-}
-
-/** Line item notes are internal ("Any internal notes") and never go on the document. */
-function formatPartsLineItemDescription(
-  item: { description?: string | null },
-  quotePart?: { description?: string | null },
-): string {
-  return item.description?.trim() || quotePart?.description?.trim() || "";
 }
 
 /** Render typed-out plus/minus ("+/-", "+-", "-/+") as the ± symbol. */
@@ -916,10 +909,7 @@ export function QuotePdfTemplate({
                     const quotePart = (quote.parts || []).find(
                       (p) => p.id === item.quotePartId
                     );
-                    const description = formatPartsLineItemDescription(
-                      item,
-                      quotePart
-                    );
+                    const description = printedDescription(item.description, quotePart?.description);
                     const specs = [
                       { label: "Material", value: quotePart?.material },
                       {

@@ -143,6 +143,11 @@ it("never prints a line's internal notes", () => {
   expect(container.textContent).not.toContain("Vendor charges us $40");
 });
 
+it("never prints the target price from a website request", () => {
+  const { container } = show({ lineItems: [line({ quotePartId: "part-1", description: "Threads / features: 4-40\nTarget price: 12.5" })] });
+  expect(container.querySelector(".part-description")?.textContent).toBe("Threads / features: 4-40");
+});
+
 describe("customer and address", () => {
   it("prints the customer's contact details and ship-to, without naming the home country", () => {
     const { container } = show();
