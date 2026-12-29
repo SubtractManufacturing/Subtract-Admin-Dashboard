@@ -124,7 +124,9 @@ page_template.html
 
 CLAUDE.md
 *.claude
-/.claude
+!/.claude/
+/.claude/*
+!/.claude/CLAUDE.md
 
 .cursorrules
 .cursor
