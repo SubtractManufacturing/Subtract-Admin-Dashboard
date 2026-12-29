@@ -2,6 +2,7 @@ import { json, type ActionFunctionArgs } from "@remix-run/node";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getOrderByNumberWithAttachments } from "~/lib/orders";
 import { tryPartAssetAdminAction } from "~/lib/part-asset-admin.server";
+import { isSameOriginPost } from "~/lib/route-actions/origin.server";
 import { readFormData } from "~/lib/route-actions/request.server";
 import { runOrderIntent } from "./action";
 import { createOrderDeps } from "./deps.server";
@@ -25,6 +26,9 @@ export async function handleOrderAction({ request, params }: ActionFunctionArgs)
 
   // A multipart post with no intent is a plain attachment upload.
   const intent = formData.get("intent") ?? (multipart ? "uploadAttachment" : null);
+  if ((intent === "assignShop" || intent === "releaseDibs") && !isSameOriginPost(request)) {
+    return respond(json({ error: "Invalid request." }, { status: 403 }));
+  }
 
   const response = await runOrderIntent({
     order,

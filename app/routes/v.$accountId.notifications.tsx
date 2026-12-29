@@ -5,6 +5,7 @@ import {
 } from "@remix-run/node";
 import { Form, Link, useLoaderData } from "@remix-run/react";
 import { Shell, useReservationRefresh } from "~/components/vendor-portal/shell";
+import { isSameOriginPost } from "~/lib/route-actions/origin.server";
 import { notFound, requireVendorPortal } from "~/lib/vendor-portal/gate.server";
 import { listUpdates, markRead } from "~/lib/vendor-portal/updates.server";
 export {
@@ -31,11 +32,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     request,
     params.accountId,
   );
-  if (
-    request.method !== "POST" ||
-    request.headers.get("Origin") !== new URL(request.url).origin
-  )
-    notFound(headers);
+  if (!isSameOriginPost(request)) notFound(headers);
   const id = (await request.formData()).get("markRead");
   if (typeof id !== "string") notFound(headers);
   await markRead(actor, id);

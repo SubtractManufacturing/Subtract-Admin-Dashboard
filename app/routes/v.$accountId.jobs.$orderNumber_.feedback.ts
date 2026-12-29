@@ -1,4 +1,5 @@
 import { json, type ActionFunctionArgs } from "@remix-run/node";
+import { isSameOriginPost } from "~/lib/route-actions/origin.server";
 import { requireVendorPortal } from "~/lib/vendor-portal/gate.server";
 import { submitFeedback } from "~/lib/vendor-portal/feedback.server";
 
@@ -11,13 +12,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     headers.set("Allow", "POST");
     return json({ error: "Use POST." }, { status: 405, headers });
   }
-  // TLS terminates at the proxy. The scheme can differ on the app server.
-  const origin = request.headers.get("Origin");
-  if (
-    origin !== null &&
-    (!URL.canParse(origin) ||
-      new URL(origin).host !== new URL(request.url).host)
-  )
+  if (!isSameOriginPost(request))
     return json({ error: "Invalid origin." }, { status: 403, headers });
 
   const form = await request.formData().catch(() => null);

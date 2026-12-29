@@ -1,6 +1,7 @@
 import { ActionFunctionArgs, json, LoaderFunctionArgs, redirect } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData } from "@remix-run/react";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
+import { isSameOriginPost } from "~/lib/route-actions/origin.server";
 import {
   ActionItemCommandError,
   getActionItemsForUser,
@@ -38,7 +39,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
   try {
     if (intent === "reply") {
-      if (request.headers.get("Origin") !== new URL(request.url).origin || request.method !== "POST")
+      if (!isSameOriginPost(request))
         return withAuthHeaders(json({ error: "Invalid request." }, { status: 403 }), headers);
       const reply = form.get("reply");
       if (typeof reply !== "string" || !(await replyToReport(id, reply, actor.userId)))

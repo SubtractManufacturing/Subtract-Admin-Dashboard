@@ -14,6 +14,7 @@ import {
 } from "~/components/vendor-portal/shell";
 import { JobCard } from "~/components/vendor-portal/JobCard";
 import { Button } from "~/components/ui/button";
+import { isSameOriginPost } from "~/lib/route-actions/origin.server";
 import { requireVendorPortal, notFound } from "~/lib/vendor-portal/gate.server";
 import { loadJobs } from "~/lib/vendor-portal/jobs.server";
 import { loadJobDetails } from "~/lib/vendor-portal/details.server";
@@ -32,12 +33,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     request,
     params.accountId,
   );
-  if (
-    request.method !== "POST" ||
-    request.headers.get("Origin") !== new URL(request.url).origin ||
-    !params.orderNumber
-  )
-    notFound(headers);
+  if (!isSameOriginPost(request) || !params.orderNumber) notFound(headers);
   if (
     request.headers
       .get("Content-Type")

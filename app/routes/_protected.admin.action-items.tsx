@@ -8,6 +8,7 @@ import { useFetcher, useLoaderData } from "@remix-run/react";
 import { useEffect, useRef } from "react";
 import AdminPageHeader from "~/components/admin/PageHeader";
 import { requireStaff, withAuthHeaders } from "~/lib/auth.server";
+import { isSameOriginPost } from "~/lib/route-actions/origin.server";
 import {
   actionItemDiscordConfigured,
   saveActionItemDiscord,
@@ -33,10 +34,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 export async function action({ request }: ActionFunctionArgs) {
   const { headers, userDetails } = await requireSettingsAccess(request);
-  if (
-    request.method !== "POST" ||
-    request.headers.get("Origin") !== new URL(request.url).origin
-  )
+  if (!isSameOriginPost(request))
     return withAuthHeaders(
       json({ ok: false, message: "Invalid request." }, { status: 403 }),
       headers,
