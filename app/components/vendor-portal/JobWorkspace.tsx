@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   FileText,
+  MessageSquare,
   Plus,
   Truck,
   X,
@@ -210,6 +211,62 @@ function UpdateStage({
   );
 }
 
+function ContactShopSupport({ url }: { url: string }) {
+  const fetcher = useFetcher<{ sent?: boolean; error?: string }>();
+  const busy = fetcher.state !== "idle";
+  const [composing, setComposing] = useState(true);
+  return (
+    <details className="job-contact">
+      <summary>
+        <MessageSquare size={17} aria-hidden /> Contact Subtract
+      </summary>
+      {!composing && fetcher.data?.sent && !busy ? (
+        <div role="status">
+          Sent. Replies will appear in Notifications.{" "}
+          <button type="button" onClick={() => setComposing(true)}>
+            Send another
+          </button>
+        </div>
+      ) : (
+        <fetcher.Form
+          method="post"
+          action={url}
+          onSubmit={() => setComposing(false)}
+        >
+          <input type="hidden" name="intent" value="report" />
+          <label>
+            Topic
+            <select name="kind" required defaultValue="">
+              <option disabled value="">
+                Choose a topic
+              </option>
+              <option value="delay">Report a delay</option>
+              <option value="problem">Report a problem</option>
+              <option value="question">Request clarification</option>
+            </select>
+          </label>
+          <label>
+            Message
+            <textarea
+              name="message"
+              rows={4}
+              maxLength={2000}
+              required
+              placeholder="Include any changes to your expected ship date."
+            />
+          </label>
+          {!busy && fetcher.data?.error && (
+            <p role="alert">{fetcher.data.error}</p>
+          )}
+          <Button type="submit" disabled={busy}>
+            {busy ? "Sending…" : "Send message"}
+          </Button>
+        </fetcher.Form>
+      )}
+    </details>
+  );
+}
+
 export function JobWorkspace({
   job,
   details,
@@ -295,6 +352,7 @@ export function JobWorkspace({
             job={job}
           />
         )}
+        {active && <ContactShopSupport url={url} />}
       </section>
       <Documents url={url} job={job} documents={details.documents} />
     </div>

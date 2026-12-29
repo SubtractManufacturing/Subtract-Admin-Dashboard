@@ -1,4 +1,5 @@
 import { Link, useLocation } from "@remix-run/react";
+import { ListChecks } from "lucide-react";
 
 interface AdminNavItem {
   to: string;
@@ -65,6 +66,11 @@ const adminNavItems: AdminNavItem[] = [
         />
       </svg>
     ),
+  },
+  {
+    to: "/admin/action-items",
+    label: "Action Items",
+    icon: <ListChecks size={20} strokeWidth={1.5} aria-hidden />,
   },
   {
     to: "/admin/job-board",

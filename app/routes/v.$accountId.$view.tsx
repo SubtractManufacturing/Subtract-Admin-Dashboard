@@ -12,6 +12,7 @@ import {
 import { JobList } from "~/components/vendor-portal/JobList";
 import { requireVendorPortal, notFound } from "~/lib/vendor-portal/gate.server";
 import { loadJobs } from "~/lib/vendor-portal/jobs.server";
+import { unreadCount } from "~/lib/vendor-portal/updates.server";
 export {
   links,
   headers,
@@ -26,19 +27,21 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const { view } = params;
   if (view !== "board" && view !== "current" && view !== "past")
     notFound(headers);
-  return json(
-    { vendor, profile, view, jobs: await loadJobs(actor, { view }) } as const,
-    { headers },
-  );
+  const [jobs, unread] = await Promise.all([
+    loadJobs(actor, { view }),
+    unreadCount(actor),
+  ]);
+  return json({ vendor, profile, view, jobs, unread } as const, { headers });
 }
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: (data ? titles[data.view] : "Unavailable") + " · Subtract" },
 ];
 export default function VendorJobs() {
-  const { vendor, profile, view, jobs } = useLoaderData<typeof loader>();
+  const { vendor, profile, view, jobs, unread } =
+    useLoaderData<typeof loader>();
   useReservationRefresh(view !== "past");
   return (
-    <Shell vendor={vendor} profile={profile} view={view}>
+    <Shell vendor={vendor} profile={profile} view={view} unread={unread}>
       <JobList
         key={vendor.id + view}
         jobs={jobs}

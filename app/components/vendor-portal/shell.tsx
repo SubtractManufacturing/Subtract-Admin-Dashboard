@@ -1,4 +1,5 @@
 import { Link } from "@remix-run/react";
+import { Bell } from "lucide-react";
 import type { ReactNode } from "react";
 import type { View } from "~/lib/vendor-portal/types";
 import wordmark from "~/assets/images/subtract-wordmark-white.svg";
@@ -32,9 +33,11 @@ export function Shell({
   vendor,
   profile,
   view,
+  unread = 0,
   children,
 }: PortalAccount & {
-  view: View;
+  view: View | "notifications";
+  unread?: number;
   children: ReactNode;
 }) {
   return (
@@ -53,6 +56,17 @@ export function Shell({
               </Link>
             ))}
           </nav>
+          <Link
+            className="notification-bell"
+            to={"/v/" + vendor.id + "/notifications"}
+            aria-current={view === "notifications" ? "page" : undefined}
+            aria-label={
+              unread ? "Notifications, " + unread + " unread" : "Notifications"
+            }
+          >
+            <Bell size={21} aria-hidden />
+            {unread > 0 && <span>{unread > 99 ? "99+" : unread}</span>}
+          </Link>
           <AccountChip vendor={vendor} profile={profile} />
         </div>
       </header>

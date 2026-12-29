@@ -168,6 +168,15 @@ describe("assignShop", () => {
     expect(ctx.deps.jobBoard.updateClaim).not.toHaveBeenCalled();
   });
 
+  it("keeps Discord unchanged and surfaces a failed PO approval", async () => {
+    const ctx = makeOrderCtx(waiting);
+    vi.mocked(ctx.deps.orders.update).mockResolvedValue({ approvalError: "PO failed" });
+    const res = await run(ctx, "assignShop", { vendorId: testUuid(4), reservationId: testUuid(6) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "PO failed" });
+    expect(ctx.deps.jobBoard.updateClaim).not.toHaveBeenCalled();
+  });
+
   it("keeps the assignment but warns when the Discord edit fails", async () => {
     const ctx = makeOrderCtx(waiting);
     vi.mocked(ctx.deps.jobBoard.updateClaim).mockResolvedValue({

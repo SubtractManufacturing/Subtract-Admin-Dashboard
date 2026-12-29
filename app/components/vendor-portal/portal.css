@@ -160,6 +160,113 @@
   gap: 18px;
   min-height: 72px;
 }
+.vp .notification-bell {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  margin-left: auto;
+  border-radius: 10px;
+}
+.vp .notification-bell:hover,
+.vp .notification-bell[aria-current] {
+  background: #ffffff14;
+}
+.vp .notification-bell span {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  background: var(--action);
+  min-width: 18px;
+  padding-inline: 4px;
+  text-align: center;
+  border-radius: 12px;
+  font:
+    700 12px/18px Figtree,
+    sans-serif;
+}
+.vp .job-updates {
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.vp .job-updates li {
+  padding: 18px 22px;
+  overflow-wrap: anywhere;
+}
+.vp .job-updates li + li {
+  border-top: 1px solid var(--edge);
+}
+.vp .job-updates [data-unread="true"] {
+  box-shadow: inset 3px 0 var(--link);
+  background: var(--soft);
+}
+.vp .job-updates h2 {
+  font-size: 18px;
+  font-weight: 650;
+}
+.vp .job-updates p {
+  white-space: pre-wrap;
+  margin-top: 8px;
+}
+.vp .job-updates time,
+.vp .job-updates small {
+  color: var(--muted);
+  font-size: 14px;
+}
+.vp .job-contact summary,
+.vp .job-contact [role="status"] button,
+.vp .job-updates a,
+.vp .job-updates button {
+  color: var(--link);
+  font-weight: 600;
+  cursor: pointer;
+}
+.vp .job-contact summary,
+.vp .job-updates button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+.vp .job-contact summary:hover,
+.vp .job-updates a:hover,
+.vp .job-updates button:hover {
+  text-decoration: underline;
+}
+.vp .job-contact form {
+  display: grid;
+  gap: 12px;
+}
+.vp .job-contact select,
+.vp .job-contact textarea {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  margin-top: 4px;
+  font-size: 16px;
+  border-radius: 6px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+}
+.vp .job-contact form button {
+  justify-self: start;
+}
+.vp .deadline {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--amber);
+}
+.vp .deadline.overdue {
+  color: var(--action);
+}
+.dark .vp .deadline.overdue {
+  color: #ff9999;
+}
 .vp nav {
   gap: 26px;
   margin: 0 auto 0 22px;
@@ -1053,7 +1160,7 @@
     width: clamp(104px, 31vw, 150px);
   }
   .vp .account {
-    max-width: min(235px, 100% - clamp(104px, 31vw, 150px) - 12px);
+    max-width: min(235px, 100% - clamp(104px, 31vw, 150px) - 56px);
   }
   .vp .account-chip {
     gap: 6px;

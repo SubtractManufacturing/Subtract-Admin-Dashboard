@@ -35,9 +35,10 @@ function getPurchaseOrderPresetFields(
 }
 
 interface PurchaseOrderPdfTemplateProps {
-  order: OrderWithRelations;
-  lineItems?: OrderLineItem[];
-  parts?: (Part | null)[];
+  order: Pick<OrderWithRelations, "orderNumber" | "vendorPay" | "createdAt" | "deliveryDate" | "vendor" | "customer" | "addressSnapshotAt" | "shippingSnapshot">;
+  lineItems?: (Pick<OrderLineItem, "id" | "partId" | "name" | "quantity"> & Partial<Pick<OrderLineItem, "description" | "notes">> & { hasDrawing?: boolean })[];
+  parts?: (Pick<Part, "id" | "partName" | "material" | "tolerance" | "finishing"> & Partial<Pick<Part, "notes">> | null)[];
+  logoSrc?: string;
   editable?: boolean;
   presetId?: PurchaseOrderPdfPresetId;
 }
@@ -46,6 +47,7 @@ export function PurchaseOrderPdfTemplate({
   order,
   lineItems = [],
   parts = [],
+  logoSrc = "/subtract-logo.png",
   editable = false,
   presetId = "default",
 }: PurchaseOrderPdfTemplateProps) {
@@ -373,7 +375,7 @@ export function PurchaseOrderPdfTemplate({
             <div className="header-top">
               <div className="logo-section">
                 <img
-                  src="/subtract-logo.png"
+                  src={logoSrc}
                   alt="Subtract Manufacturing"
                   className="logo-img"
                 />
@@ -828,11 +830,11 @@ export function PurchaseOrderPdfTemplate({
                             suppressContentEditableWarning
                             data-default-text="Yes"
                           >
-                            Yes
+                            {item.hasDrawing === false ? "No" : "Yes"}
                           </span>
                         </td>
                       </tr>
-                      <tr className="notes-row">
+                      {(editable || notesContent) && <tr className="notes-row">
                         <td colSpan={6}>
                           <span className="notes-label">Notes:</span>
                           <span
@@ -843,7 +845,7 @@ export function PurchaseOrderPdfTemplate({
                             {notesContent}
                           </span>
                         </td>
-                      </tr>
+                      </tr>}
                     </React.Fragment>
                   );
                 })}

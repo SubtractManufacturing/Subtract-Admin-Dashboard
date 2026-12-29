@@ -10,6 +10,32 @@ export const documentTags = [
   "Photo",
   "Other",
 ] as const;
+
+const sections = [
+  { label: "Setup photos", tags: ["Setup photo"] },
+  { label: "Completed parts", tags: ["Completed parts"] },
+  { label: "Final part photos", tags: ["Final part photo"] },
+  {
+    label: "Inspection & certificates",
+    tags: ["Inspection report", "Certificate of conformance", "Material cert"],
+  },
+  { label: "Other photos", tags: ["Photo"] },
+];
+
+export function groupOrderAttachments<T extends { vendorTags?: string[] }>(
+  files: T[],
+) {
+  const groups = sections.map(({ label }) => ({ label, files: [] as T[] }));
+  const other = { label: "Other attachments", files: [] as T[] };
+  for (const file of files) {
+    const index = sections.findIndex(({ tags }) =>
+      tags.some((tag) => file.vendorTags?.includes(tag)),
+    );
+    (groups[index] ?? other).files.push(file);
+  }
+  if (other.files.length === files.length) return [{ label: "", files }];
+  return [...groups, other].filter((group) => group.files.length);
+}
 export const maxFiles = 10;
 export const maxFileSize = 10 * 1024 * 1024;
 export const maxBatchSize = 25 * 1024 * 1024;

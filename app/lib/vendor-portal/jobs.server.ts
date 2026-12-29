@@ -16,6 +16,7 @@ import { boardFeedback } from "./board-feedback.server";
 import type { VendorActor } from "./gate.server";
 import type { VendorJob, VendorJobPart, View } from "./types";
 import { jobEvidence, type Transaction } from "./evidence.server";
+import { deadlineLabel } from "./deadlines";
 
 const current = {
   Pending: "Assigned",
@@ -123,6 +124,7 @@ export async function loadJobs(
     .where(visibleOrders(actor, scope))
     .orderBy(desc(orders.id));
   const jobs = new Map<number, VendorJob>();
+  const today = toAppCalendarDateIsoString(new Date());
   for (const row of rows) {
     if (row.status === "Archived" || !canAccess(actor, row)) continue;
     const reserved = !row.vendorAccountId && row.reserved;
@@ -132,11 +134,18 @@ export async function loadJobs(
         : row.status in past
           ? "past"
           : "current";
+    const dueDate = row.dueDate
+      ? toAppCalendarDateIsoString(row.dueDate)
+      : null;
     jobs.set(row.id, {
       orderNumber: row.orderNumber,
       nda: row.nda,
       vendorPay: row.vendorPay,
-      dueDate: row.dueDate ? toAppCalendarDateIsoString(row.dueDate) : null,
+      dueDate,
+      deadline:
+        view === "current" && dueDate
+          ? deadlineLabel(dueDate, today)
+          : undefined,
       leadTime: row.leadTime,
       view,
       reserved,

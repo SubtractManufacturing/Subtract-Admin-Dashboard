@@ -4,7 +4,7 @@ import { authorize } from "./authorization/authorize";
 import { activeActionItems } from "./action-item-feed.server";
 import { resolveSatisfiedCustomerMatchReviews } from "./customer-match-review.server";
 import { db } from "./db";
-import { actionItems, jobReservations, type UserRole } from "./db/schema";
+import { actionItems, jobReservations, vendorJobUpdates, type UserRole } from "./db/schema";
 import { retryRfqImport } from "./rfq-intake/retry.server";
 
 export class ActionItemCommandError extends Error {
@@ -78,7 +78,17 @@ export async function markActionItemRead(id: string, actor: ActionItemActor) {
       sql`not (${actor.userId} = any(${jobReservations.seenBy}))`,
     ))
     .returning({ id: jobReservations.id });
-  return reservation ?? null;
+  if (reservation) return reservation;
+  const [report] = await db
+    .update(vendorJobUpdates)
+    .set({ seenBy: sql`array_append(${vendorJobUpdates.seenBy}, ${actor.userId})` })
+    .where(and(
+      eq(vendorJobUpdates.id, id),
+      sql`${vendorJobUpdates.message} is not null and ${vendorJobUpdates.repliedAt} is null`,
+      sql`not (${actor.userId} = any(${vendorJobUpdates.seenBy}))`,
+    ))
+    .returning({ id: vendorJobUpdates.id });
+  return report ?? null;
 }
 
 export async function resolveActionItem(

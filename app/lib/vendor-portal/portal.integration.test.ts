@@ -19,6 +19,10 @@ import {
   markActionItemRead,
 } from "~/lib/action-items.server";
 import { getDashboardStats } from "~/lib/dashboard";
+import { notifyNewActionItem } from "~/lib/action-item-discord.server";
+vi.mock("~/lib/action-item-discord.server", () => ({
+  notifyNewActionItem: vi.fn(),
+}));
 import {
   orderReservation,
   reserveJob,
@@ -32,6 +36,17 @@ import {
 import { requireVendorPortal } from "./gate.server";
 import { loadJobs } from "./jobs.server";
 import { loadJobDetails } from "./details.server";
+import {
+  listUpdates,
+  markRead,
+  replyToReport,
+  unreadCount,
+} from "./updates.server";
+import { PurchaseOrderFailure } from "./purchase-order.server";
+import {
+  action as markNotice,
+  loader as inbox,
+} from "~/routes/v.$accountId.notifications";
 import { loader } from "~/routes/v.$accountId.jobs.$orderNumber_.files.$fileId";
 import { downloadFromS3, uploadFile, deleteFile } from "~/lib/s3.server";
 import { and, eq, inArray } from "drizzle-orm";
@@ -101,6 +116,17 @@ beforeAll(async () => {
     .where(eq(accounts.id, archived));
 });
 afterAll(async () => {
+  const files = await db
+    .delete(orderAttachments)
+    .where(inArray(orderAttachments.orderId, orderIds))
+    .returning({ id: orderAttachments.attachmentId });
+  if (files.length)
+    await db.delete(attachments).where(
+      inArray(
+        attachments.id,
+        files.map((file) => file.id),
+      ),
+    );
   await db
     .delete(eventLogs)
     .where(
@@ -177,6 +203,15 @@ beforeAll(async () => {
         poNumber: "PRIVATE PO",
         leadTime: 4,
         vendorPay: "340.00",
+        addressSnapshotAt: new Date(),
+        shippingSnapshot: {
+          line1: "24 Shop Street",
+          line2: null,
+          city: "Salem",
+          state: "OR",
+          postalCode: "97301",
+          country: "US",
+        },
       },
       { orderNumber: number("other"), vendorAccountId: b },
       {
@@ -990,6 +1025,11 @@ it("serializes Dibs and keeps holds exclusive until staff release or approve", a
   upload.set("intent", "upload-documents");
   for (const body of [
     upload,
+    new URLSearchParams({
+      intent: "report",
+      kind: "delay",
+      message: "Pending",
+    }),
     new URLSearchParams({ intent: "advance", next: "In_Production" }),
   ]) {
     await expect(
@@ -1023,6 +1063,7 @@ it("serializes Dibs and keeps holds exclusive until staff release or approve", a
     }),
   ).rejects.toMatchObject({ status: 404 });
   const hold = await orderReservation(orderId);
+  expect(notifyNewActionItem).toHaveBeenCalledExactlyOnceWith(hold!.id);
   const reviews = async (userId = staffId) =>
     (await getActionItemsForUser(userId)).filter(
       (item) => item.type === "dibs_review" && item.entityId === orderNumber,
@@ -1058,6 +1099,12 @@ it("serializes Dibs and keeps holds exclusive until staff release or approve", a
   expect(await releaseReservation(orderId, hold!.id, { userId: staffId })).toBe(
     true,
   );
+  const denied = await listUpdates(actor(winner));
+  expect(denied).toMatchObject([{ kind: "denied", unread: true, orderNumber }]);
+  expect(await markRead(actor(loser), denied[0].id)).toBe(false);
+  expect(await unreadCount(actor(winner))).toBe(1);
+  expect(await markRead(actor(winner), denied[0].id)).toBe(true);
+  expect(await unreadCount(actor(winner))).toBe(0);
   expect(await reviews()).toEqual([]);
   for (const shop of [winner, loser]) {
     expect(await listed(shop, "board")).toMatchObject([
@@ -1070,8 +1117,70 @@ it("serializes Dibs and keeps holds exclusive until staff release or approve", a
   );
   expect((await claim(loser)).status).toBe(303);
   const next = await orderReservation(orderId);
+  expect(notifyNewActionItem).toHaveBeenCalledTimes(2);
+  expect(notifyNewActionItem).toHaveBeenLastCalledWith(next!.id);
   expect(await reviews()).toMatchObject([{ id: next!.id, isUnread: true }]);
+  vi.mocked(generatePdf)
+    .mockRejectedValueOnce(new Error("PDF offline"))
+    .mockResolvedValue(Buffer.from("%PDF-1.7"));
+  vi.mocked(uploadFile).mockImplementation(
+    async ({ key, buffer, fileName, contentType }) => ({
+      key,
+      bucket: "fixture",
+      fileName,
+      contentType,
+      size: buffer.length,
+    }),
+  );
+  await expect(approve(loser, next!.id)).rejects.toBeInstanceOf(
+    PurchaseOrderFailure,
+  );
+  expect(await orderReservation(orderId)).toMatchObject({ id: next!.id });
+  expect(await listUpdates(actor(loser))).toEqual([]);
+  // Simulate a staff edit between rendering and publishing the purchase order.
+  vi.mocked(deleteFile).mockResolvedValueOnce(undefined);
+  vi.mocked(uploadFile).mockImplementationOnce(
+    async ({ key, fileName, contentType, buffer }) => {
+      await db
+        .update(orders)
+        .set({ vendorPay: "360.00" })
+        .where(eq(orders.id, orderId));
+      return {
+        key,
+        bucket: "fixture",
+        fileName,
+        contentType,
+        size: buffer.length,
+      };
+    },
+  );
+  await expect(approve(loser, next!.id)).rejects.toBeInstanceOf(
+    ReservationConflict,
+  );
+  expect(deleteFile).toHaveBeenCalledWith(
+    vi.mocked(uploadFile).mock.calls.at(-1)![0].key,
+  );
+  expect(await orderReservation(orderId)).toMatchObject({ id: next!.id });
+  expect(await listUpdates(actor(loser))).toEqual([]);
   await approve(loser, next!.id);
+  const html = vi.mocked(generatePdf).mock.calls.at(-1)![0].html;
+  expect(html).toContain("Bracket");
+  expect(html).toContain("24 Shop Street");
+  expect(html).toContain("360.00");
+  expect(html).not.toMatch(/PRIVATE|88776|999987|private@example|Removed/);
+  const details = await loadJobDetails(
+    actor(loser),
+    orderNumber,
+    new Headers(),
+  );
+  expect(details.documents).toMatchObject([{ isPO: true, previewable: true }]);
+  await expect(
+    loadJobDetails(actor(winner), orderNumber, new Headers()),
+  ).rejects.toMatchObject({ status: 404 });
+  expect(await listUpdates(actor(loser))).toMatchObject([
+    { kind: "approved", assigned: true, unread: true },
+  ]);
+  expect(notifyNewActionItem).toHaveBeenCalledTimes(2);
   expect(await reviews()).toEqual([]);
   expect(await orderReservation(orderId)).toBeNull();
   expect(await listed(loser, "current")).toMatchObject([
@@ -1087,4 +1196,76 @@ it("serializes Dibs and keeps holds exclusive until staff release or approve", a
   await expect(approve(loser, next!.id)).rejects.toBeInstanceOf(
     ReservationConflict,
   );
+
+  const send = (
+    accountId: string,
+    kind: string,
+    message = "Can we ship Friday?",
+  ) =>
+    dibs({
+      request: new Request("https://example.org/job", {
+        method: "POST",
+        headers: { role: "Dev", Origin: "https://example.org" },
+        body: new URLSearchParams({ intent: "report", kind, message }),
+      }),
+      params: { accountId, orderNumber },
+      context: {},
+    });
+  await expect(send(winner, "delay")).rejects.toMatchObject({ status: 404 });
+  expect((await send(loser, "approved")).status).toBe(400);
+  expect((await send(loser, "delay", "  ")).status).toBe(400);
+  expect((await send(loser, "delay")).status).toBe(200);
+  const reports = async () =>
+    (await getActionItemsForUser(staffId)).filter(
+      (item) => item.type === "vendor_report" && item.entityId === orderNumber,
+    );
+  const [report] = await reports();
+  expect(report).toMatchObject({
+    isUnread: true,
+    description: expect.stringContaining("Can we ship Friday?"),
+  });
+  expect(notifyNewActionItem).toHaveBeenLastCalledWith(report.id);
+  await markActionItemRead(report.id, { userId: staffId, role: "User" });
+  expect(await reports()).toMatchObject([{ isUnread: false }]);
+  expect(await unreadCount(actor(loser))).toBe(1);
+  expect(await replyToReport(report.id, "Yes, thank you", staffId)).toBe(true);
+  expect(await replyToReport(report.id, "Duplicate", staffId)).toBe(false);
+  expect(await reports()).toEqual([]);
+  expect(await unreadCount(actor(loser))).toBe(2);
+  expect(await listUpdates(actor(loser))).toContainEqual(
+    expect.objectContaining({
+      kind: "delay",
+      reply: "Yes, thank you",
+      unread: true,
+    }),
+  );
+  expect(await listUpdates(actor(winner))).toMatchObject([
+    { kind: "denied", unread: false },
+  ]);
+  const notice = (origin: string) =>
+    markNotice({
+      request: new Request("https://example.org/notifications", {
+        method: "POST",
+        headers: { role: "Dev", Origin: origin },
+        body: new URLSearchParams({ markRead: report.id }),
+      }),
+      params: { accountId: loser },
+      context: {},
+    });
+  await expect(notice("https://other.example")).rejects.toMatchObject({
+    status: 404,
+  });
+  expect((await notice("https://example.org")).status).toBe(200);
+  expect(await unreadCount(actor(loser))).toBe(1);
+  const notifications = await inbox({
+    request: request(),
+    params: { accountId: loser },
+    context: {},
+  });
+  expect(await notifications.json()).toMatchObject({
+    updates: [
+      { kind: "delay", unread: false, reply: "Yes, thank you" },
+      { kind: "approved", unread: true },
+    ],
+  });
 });

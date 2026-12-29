@@ -30,6 +30,7 @@ const vendorJob = {
 const VENDOR_ONLY: Action[] = [
   "vendor.job.view",
   "vendor.job.advance",
+  "vendor.job.report",
   "vendor.file.download",
   "vendor.file.upload",
 ];

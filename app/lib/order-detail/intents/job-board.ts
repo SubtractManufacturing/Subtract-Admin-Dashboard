@@ -115,6 +115,8 @@ export const jobBoardIntents: IntentTable<Ctx> = {
       { reservationId },
     );
     if (assigned === false) return badRequest("The reservation or assignment changed. Refresh the order.");
+    if (assigned && typeof assigned === "object" && "approvalError" in assigned)
+      return badRequest(String(assigned.approvalError));
 
     // A failed Discord edit must not undo the assignment; surface it as a warning.
     const { webhookUrl } = await ctx.deps.jobBoard.settings();

@@ -1,5 +1,6 @@
 import { json, redirect, type LoaderFunctionArgs } from "@remix-run/node";
 import { Link, useLoaderData } from "@remix-run/react";
+import { ListChecks } from "lucide-react";
 import { getAppConfig } from "~/lib/config.server";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getAllUsers } from "~/lib/users";
@@ -122,6 +123,17 @@ export default function AdminDashboard() {
             </p>
           </Link>
         )}
+
+        <Link
+          to="/admin/action-items"
+          className="group rounded-xl border border-gray-200 bg-white p-5 no-underline transition hover:border-gray-300 hover:shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600"
+        >
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-[#840606]/[0.07] text-[#840606] dark:bg-red-400/10 dark:text-red-400">
+            <ListChecks size={20} strokeWidth={1.5} aria-hidden />
+          </div>
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Action Items</h2>
+          <p className="mt-0.5 text-sm text-gray-500 dark:text-gray-400">Discord notifications for staff</p>
+        </Link>
 
         <Link
           to="/admin/job-board"

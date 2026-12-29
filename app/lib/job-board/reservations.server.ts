@@ -1,11 +1,13 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { authorize } from "~/lib/authorization/authorize";
+import { notifyNewActionItem } from "~/lib/action-item-discord.server";
 import { db } from "~/lib/db";
 import {
   accounts,
   jobReservations as holds,
   orders,
   organizations,
+  vendorJobUpdates,
 } from "~/lib/db/schema";
 import { createEvent } from "~/lib/events";
 import type { OrderEventContext, OrderInput } from "~/lib/orders";
@@ -33,7 +35,7 @@ export async function orderReservation(
 }
 
 export async function reserveJob(actor: VendorActor, orderNumber: string) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     // Lock the order first for every transition, including when no hold exists yet.
     const rows = await tx
       .select({ id: orders.id })
@@ -74,11 +76,14 @@ export async function reserveJob(actor: VendorActor, orderNumber: string) {
       )
       .for("share");
     if (!shop) return false;
-    await tx.insert(holds).values({
-      orderId,
-      vendorAccountId: actor.vendorAccountId,
-      userId: actor.userId,
-    });
+    const [reservation] = await tx
+      .insert(holds)
+      .values({
+        orderId,
+        vendorAccountId: actor.vendorAccountId,
+        userId: actor.userId,
+      })
+      .returning({ id: holds.id });
     await createEvent(
       {
         entityType: "order",
@@ -91,8 +96,11 @@ export async function reserveJob(actor: VendorActor, orderNumber: string) {
       },
       tx,
     );
-    return true;
+    return reservation.id;
   });
+  if (typeof result === "boolean") return result;
+  void notifyNewActionItem(result);
+  return true;
 }
 
 export async function releaseReservation(
@@ -111,6 +119,11 @@ export async function releaseReservation(
       .where(and(eq(holds.orderId, orderId), eq(holds.id, id)))
       .returning();
     if (!removed) return false;
+    await tx.insert(vendorJobUpdates).values({
+      orderId,
+      vendorAccountId: removed.vendorAccountId,
+      kind: "denied",
+    });
     await createEvent(
       {
         entityType: "order",
@@ -170,6 +183,11 @@ export async function checkOrderReservation(
       changes.status !== "Pending"
     )
       throw new ReservationConflict();
+    await tx.insert(vendorJobUpdates).values({
+      orderId,
+      vendorAccountId: hold.vendorId,
+      kind: "approved",
+    });
   } else if (changes.vendorAccountId || changes.status === "In_Production") {
     throw new ReservationConflict();
   }

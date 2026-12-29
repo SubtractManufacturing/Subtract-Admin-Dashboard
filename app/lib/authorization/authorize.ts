@@ -55,6 +55,7 @@ const POLICY = {
   "board.reserve": { roles: [], resourceType: "board-post" },
   "vendor.job.view": { roles: [], resourceType: "vendor-job" },
   "vendor.job.advance": { roles: [], resourceType: "vendor-job" },
+  "vendor.job.report": { roles: [], resourceType: "vendor-job" },
   "vendor.file.download": { roles: [], resourceType: "vendor-job" },
   "vendor.file.upload": { roles: [], resourceType: "vendor-job" },
   "app.access": { roles: ALL_STAFF },

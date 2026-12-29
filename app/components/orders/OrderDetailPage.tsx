@@ -1073,10 +1073,13 @@ export default function OrderDetailPage() {
             {order.status === "Waiting_For_Shop_Selection" && (
               <Button
                 onClick={handleAssignShop}
+                disabled={lineItemFetcher.state !== "idle"}
                 variant="primary"
                 className="bg-blue-600 hover:bg-blue-700"
               >
-                {reservation ? `Review dibs · ${reservation.name}` : "Assign Shop"}
+                {reservation && lineItemFetcher.formData?.get("intent") === "assignShop"
+                  ? "Generating PO…"
+                  : reservation ? `Review dibs · ${reservation.name}` : "Assign Shop"}
               </Button>
             )}
             {order.status === "In_Production" && (
@@ -1922,7 +1925,7 @@ export default function OrderDetailPage() {
                   <strong>{reservation.name}</strong> reserved this job.
                   {reservation.accountArchived || reservation.organizationArchived
                     ? " This shop is archived. Release the hold to reopen the job."
-                    : " Approve to assign the whole order, or release to reopen the job."}
+                    : " Approve to assign the whole order and publish its PO, or release to reopen the job. The shop will see your decision in Notifications."}
                 </p>
               ) : <div>
                 <label
@@ -1950,8 +1953,7 @@ export default function OrderDetailPage() {
 
               <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
                 <p className="text-sm text-blue-800 dark:text-blue-200">
-                  Assigning a shop will move the order to &quot;In
-                  Production&quot; status.
+                  The order stays pending until the shop starts production.
                 </p>
               </div>
 

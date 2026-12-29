@@ -6,7 +6,9 @@ import "~/test/unlocked-stage";
  * Requires DATABASE_URL pointing at a disposable database synced with db:push.
  */
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { notifyNewActionItem } from "../action-item-discord.server";
+vi.mock("../action-item-discord.server", () => ({ notifyNewActionItem: vi.fn() }));
 import { eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db";
@@ -390,6 +392,7 @@ describe("RFQ intake Customer resolution", () => {
       expect(await customersWithEmail(email)).toHaveLength(3);
       const items = await reviewItemsFor(quoteId);
       expect(items).toHaveLength(1);
+      expect(notifyNewActionItem).toHaveBeenCalledWith(items[0].id);
       expect(items[0].status).toBe("active");
       expect(items[0].metadata).toMatchObject({
         quoteId,

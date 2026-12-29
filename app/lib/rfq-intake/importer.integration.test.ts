@@ -1,7 +1,9 @@
 import "~/test/unlocked-stage";
 /** Requires DATABASE_URL with the committed migrations applied. */
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { notifyNewActionItem } from "../action-item-discord.server";
+vi.mock("../action-item-discord.server", () => ({ notifyNewActionItem: vi.fn() }));
 import { eq, sql } from "drizzle-orm";
 
 import { db } from "../db";
@@ -295,6 +297,7 @@ describe("RFQ importer with Postgres persistence", () => {
     "advances backoff for transient receipt read failures before claim",
     async () => {
       const backoffSessionId = randomUUID();
+      vi.mocked(notifyNewActionItem).mockClear();
       const backoffReceiptKey = `intake/${backoffSessionId}/meta/receipt.json`;
       const retryDelaysMs = [
         60_000,
@@ -368,6 +371,7 @@ describe("RFQ importer with Postgres persistence", () => {
           status: "permanent_failure",
           nextAttemptAt: null,
         });
+        expect(notifyNewActionItem).toHaveBeenCalledTimes(1);
       } finally {
         await db.execute(sql`delete from action_items where entity_type = 'rfq_import' and entity_id = ${backoffReceiptKey}`);
         await db.execute(sql`delete from event_logs where entity_type = 'rfq_import' and entity_id = ${backoffReceiptKey}`);

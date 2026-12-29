@@ -34,6 +34,10 @@ export const JOB_BOARD_SETTINGS = {
   NOTIFY_ROLE_ID: "job_board_notify_role_id",
 } as const;
 
+export const ACTION_ITEM_SETTINGS = {
+  DISCORD_WEBHOOK_URL: "action_item_discord_webhook_url",
+} as const;
+
 export const LINE_ITEM_ARCHIVE_RETENTION_MIN_DAYS = 1;
 export const LINE_ITEM_ARCHIVE_RETENTION_MAX_DAYS = 90;
 export const LINE_ITEM_ARCHIVE_RETENTION_DEFAULT_DAYS = 7;
@@ -166,8 +170,9 @@ export async function setDeveloperSetting(
       });
 
     return true;
-  } catch (error) {
-    console.error(`Error setting developer setting ${key}:`, error);
+  } catch {
+    // Database errors can include the bound value, including webhook tokens.
+    console.error(`Error setting developer setting ${key}`);
     return false;
   }
 }
@@ -284,6 +289,7 @@ export async function pruneStaleDeveloperSettings(): Promise<string[]> {
     ...Object.values(DATA_RETENTION_SETTINGS),
     ...Object.values(RFQ_INTAKE_SETTINGS),
     ...Object.values(JOB_BOARD_SETTINGS),
+    ...Object.values(ACTION_ITEM_SETTINGS),
   ] as string[];
   const stale = await db
     .select({ key: developerSettings.key })

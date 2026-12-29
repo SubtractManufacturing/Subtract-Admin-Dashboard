@@ -90,6 +90,15 @@ export function JobFacts({
           </dt>
           <dd>
             <Delivery job={job} />
+            {job.deadline && (
+              <span
+                className={
+                  job.deadline === "Overdue" ? "deadline overdue" : "deadline"
+                }
+              >
+                {job.deadline}
+              </span>
+            )}
           </dd>
         </div>
       </dl>

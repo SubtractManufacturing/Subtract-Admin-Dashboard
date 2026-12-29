@@ -78,6 +78,11 @@ describe("vendor portal routes", () => {
         expect(source).toMatch(
           /export async function action\b[^]*?requireVendorPortal\([^]*?reserveJob\(/,
         );
+      } else if (name === "v.$accountId.notifications.tsx") {
+        expect(source).toMatch(
+          /export async function action\b[^]*?requireVendorPortal\([^]*?markRead\(/,
+        );
+        expect(source).not.toContain("reserveJob(");
       } else
         expect(source).not.toMatch(
           /export (?:async )?(?:function|const) action\b/,

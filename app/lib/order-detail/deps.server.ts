@@ -30,6 +30,7 @@ import {
 import { createLineItem, updateLineItem } from "~/lib/lineItems";
 import { duplicateOrder, restoreOrder, updateOrder } from "~/lib/orders";
 import { releaseReservation, ReservationConflict } from "~/lib/job-board/reservations.server";
+import { PurchaseOrderFailure } from "~/lib/vendor-portal/purchase-order.server";
 import {
   addTrackingNumbers,
   deleteTrackingNumbers,
@@ -56,6 +57,7 @@ export function createOrderDeps(): OrderDeps {
           return await updateOrder(id, updates, actor, review);
         } catch (error) {
           if (review && error instanceof ReservationConflict) return false;
+          if (review && error instanceof PurchaseOrderFailure) return { approvalError: error.message };
           throw error;
         }
       },

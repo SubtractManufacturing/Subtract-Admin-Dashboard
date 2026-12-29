@@ -25,7 +25,7 @@ vi.mock("./PartScene", () => ({
   default: ({ url }: { url: string }) => <div>{url}</div>,
 }));
 
-function renderShell() {
+function renderShell(unread = 0) {
   render(
     <MemoryRouter>
       <ThemeProvider>
@@ -33,6 +33,7 @@ function renderShell() {
           vendor={{ id: "shop-a", name: "Shop A" }}
           profile={{ name: "Lee", email: "lee@example.org" }}
           view="board"
+          unread={unread}
         >
           Job board
         </Shell>
@@ -150,6 +151,57 @@ it.each(["current", "past"] as const)(
     expect(screen.queryByRole("link", { name: /Download ZIP/ })).toBeNull();
   },
 );
+
+it("links the unread badge to this shop's inbox", () => {
+  renderShell(2);
+  expect(
+    screen.getByRole("link", { name: "Notifications, 2 unread" }),
+  ).toHaveAttribute("href", "/v/shop-a/notifications");
+});
+
+it("flags a deadline and sends a question without moving the job", async () => {
+  const user = userEvent.setup();
+  const path = "/v/shop-a/jobs/SO-42";
+  const submitted = vi.fn();
+  const router = createMemoryRouter(
+    [
+      {
+        path,
+        element: (
+          <JobCard
+            accountId="shop-a"
+            detail
+            job={{
+              ...job,
+              view: "current",
+              status: "Assigned",
+              dueDate: "2026-12-25",
+              deadline: "Due tomorrow",
+            }}
+            details={{ documents: [], tracking: [] }}
+          />
+        ),
+        action: async ({ request }) => {
+          submitted(Object.fromEntries(await request.formData()));
+          return { sent: true };
+        },
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  render(<RouterProvider router={router} />);
+  expect(screen.getByText("Due tomorrow")).toBeVisible();
+  await user.click(screen.getByText("Contact Subtract"));
+  await user.selectOptions(screen.getByRole("combobox"), "question");
+  await user.type(screen.getByRole("textbox"), "Which revision?");
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(await screen.findByText(/Replies will appear/)).toBeVisible();
+  expect(submitted).toHaveBeenCalledWith({
+    intent: "report",
+    kind: "question",
+    message: "Which revision?",
+  });
+});
 
 it("selects several documents, removes files and submits tags for each remaining file", async () => {
   const user = userEvent.setup();

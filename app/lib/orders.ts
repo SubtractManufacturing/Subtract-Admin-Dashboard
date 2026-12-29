@@ -1,5 +1,6 @@
 import { saveLinks } from "./organizations/links.server";
 import { checkOrderReservation, ReservationConflict } from "./job-board/reservations.server";
+import { prepareApproval, PurchaseOrderFailure } from "./vendor-portal/purchase-order.server";
 import { db } from "./db/index.js"
 import {
   orders,
@@ -268,12 +269,21 @@ export async function updateOrder(
       ...(vendorPay !== undefined && { vendorPay })
     };
 
-    await db.transaction(async tx => saveLinks(tx, "orders", id, orderData, async legacy => {
-      await checkOrderReservation(tx, id, orderData, review);
-      return tx.update(orders)
-        .set({ ...updateData, ...legacy })
-        .where(eq(orders.id, id)).returning();
-    }))
+    const po = review?.reservationId && orderData.vendorAccountId
+      ? await prepareApproval(id, orderData.vendorAccountId, review.reservationId, eventContext)
+      : null;
+    try {
+      await db.transaction(async tx => saveLinks(tx, "orders", id, orderData, async legacy => {
+        await checkOrderReservation(tx, id, orderData, review);
+        if (po) await po.publish(tx);
+        return tx.update(orders)
+          .set({ ...updateData, ...legacy })
+          .where(eq(orders.id, id)).returning();
+      }))
+    } catch (error) {
+      await po?.discard();
+      throw error;
+    }
 
     // Track all changes
     const changes: Record<string, unknown> = {};
@@ -403,7 +413,7 @@ export async function updateOrder(
 
     return result[0]
   } catch (error) {
-    if (error instanceof ReservationConflict) throw error;
+    if (error instanceof ReservationConflict || error instanceof PurchaseOrderFailure) throw error;
     throw new Error(`Failed to update order: ${error}`)
   }
 }

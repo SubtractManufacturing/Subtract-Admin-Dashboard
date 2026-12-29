@@ -20,6 +20,7 @@ import { loadJobDetails } from "~/lib/vendor-portal/details.server";
 import { advanceJob } from "~/lib/vendor-portal/progress.server";
 import { uploadJobDocuments } from "~/lib/vendor-portal/uploads.server";
 import { reserveJob } from "~/lib/job-board/reservations.server";
+import { reportJob, unreadCount } from "~/lib/vendor-portal/updates.server";
 export {
   links,
   headers,
@@ -45,6 +46,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
   )
     return uploadJobDocuments(actor, params.orderNumber, request, headers);
   const form = await request.formData();
+  if (form.get("intent") === "report")
+    return reportJob(actor, params.orderNumber, form, headers);
   if (form.get("intent") === "advance")
     return advanceJob(actor, params.orderNumber, form, headers);
   if (form.get("intent") !== "dibs") notFound(headers);
@@ -69,16 +72,20 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     job.view === "board" || job.reserved
       ? null
       : await loadJobDetails(actor, params.orderNumber, headers);
-  return json({ vendor, profile, job, details }, { headers });
+  return json(
+    { vendor, profile, job, details, unread: await unreadCount(actor) },
+    { headers },
+  );
 }
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: (data?.job.orderNumber ?? "Unavailable") + " · Subtract" },
 ];
 export default function VendorJobPage() {
-  const { vendor, profile, job, details } = useLoaderData<typeof loader>();
+  const { vendor, profile, job, details, unread } =
+    useLoaderData<typeof loader>();
   useReservationRefresh(job.view === "board" || !!job.reserved);
   return (
-    <Shell vendor={vendor} profile={profile} view={job.view}>
+    <Shell vendor={vendor} profile={profile} view={job.view} unread={unread}>
       <Button variant="link" asChild className="my-3 px-0">
         <Link to={"/v/" + vendor.id + "/" + job.view}>
           <ArrowLeft size={16} />

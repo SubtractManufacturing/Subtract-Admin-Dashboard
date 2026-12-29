@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "./db";
 import {
   accounts,
@@ -6,10 +6,11 @@ import {
   jobReservations as reservations,
   orders,
   organizations,
+  vendorJobUpdates as updates,
   type ActionItem,
 } from "./db/schema";
 
-type FeedType = ActionItem["type"] | "dibs_review";
+type FeedType = ActionItem["type"] | "dibs_review" | "vendor_report";
 
 // Use the same live rows for the staff list, sidebar badge and dashboard count.
 // A new hold on a previously released order has its own ID and read state.
@@ -55,5 +56,22 @@ export function activeActionItems() {
       ),
     );
 
-  return stored.unionAll(dibs).as("active_items");
+  const reports = db
+    .select({
+      id: updates.id,
+      type: sql<FeedType>`'vendor_report'`,
+      title: sql<string>`'Vendor ' || ${updates.kind} || ' on order ' || ${orders.orderNumber}`,
+      description: sql<string>`${organizations.name} || ' · ' || ${updates.message}`,
+      entityType: sql<string>`'order'`,
+      entityId: orders.orderNumber,
+      metadata: sql<Record<string, unknown>>`'{}'::jsonb`,
+      seenBy: updates.seenBy,
+      createdAt: updates.createdAt,
+    })
+    .from(updates)
+    .innerJoin(orders, eq(orders.id, updates.orderId))
+    .innerJoin(accounts, eq(accounts.id, updates.vendorAccountId))
+    .innerJoin(organizations, eq(organizations.id, accounts.organizationId))
+    .where(and(isNotNull(updates.message), isNull(updates.repliedAt)));
+  return stored.unionAll(dibs).unionAll(reports).as("active_items");
 }

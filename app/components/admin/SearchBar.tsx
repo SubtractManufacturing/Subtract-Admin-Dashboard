@@ -14,6 +14,7 @@ const searchableItems: SearchItem[] = [
   { label: "Invite User", description: "Send a new user invitation", path: "/admin/users" },
   { label: "RFQ Intake", description: "Monitor submissions, retries, and webhooks", path: "/admin/rfq-intake" },
   { label: "RFQ Webhook", description: "Configure outbound RFQ notifications", path: "/admin/rfq-intake" },
+  { label: "Action Items", description: "Discord webhook for staff notifications", path: "/admin/action-items" },
   {
     label: "Job Board",
     description: "Discord webhook for shop job board posts",

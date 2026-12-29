@@ -2,6 +2,7 @@ import { saveLinks, externalCustomer, legacyIdFor } from "../organizations/links
 import { and, eq, inArray, lte, or, sql } from "drizzle-orm";
 
 import { db } from "../db";
+import { notifyNewActionItem } from "../action-item-discord.server";
 import { nextQuoteNumberFromExisting } from "../number-generator";
 import { SYSTEM_ACTOR_EMAIL, SYSTEM_ACTOR_ID } from "../system-actor";
 import { buildRfqIntakeCreationMetadata } from "~/lib/quotes/creation-metadata";
@@ -253,7 +254,8 @@ export function createPostgresRfqPersistence(input: {
   },
 
   async commitImport(prepared) {
-    return db.transaction(async (tx) => {
+    let reviewId: string | undefined;
+    const result = await db.transaction(async (tx) => {
       // The lock protects the human-readable number generator without holding locks during S3 work.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('rfq-intake-quote-number'))`);
       const [ledger] = await tx
@@ -425,7 +427,7 @@ export function createPostgresRfqPersistence(input: {
         .returning({ id: eventLogs.id });
 
       if (matchedCustomerIds.length > 1) {
-        await tx.insert(actionItems).values({
+        const [review] = await tx.insert(actionItems).values({
           type: "customer_match_review",
           title: `Review Customer match for ${quoteNumber}`,
           description: `${matchedCustomerIds.length} active Customers match ${prepared.manifest.contact.email}; ${quoteNumber} was attached to the most recently active one. Review and merge the duplicates.`,
@@ -440,7 +442,8 @@ export function createPostgresRfqPersistence(input: {
           },
           createdAt: prepared.now,
           updatedAt: prepared.now,
-        });
+        }).returning({ id: actionItems.id });
+        reviewId = review.id;
       }
 
       await tx
@@ -471,10 +474,13 @@ export function createPostgresRfqPersistence(input: {
         drawingAttachmentIds,
       };
     });
+    if (reviewId) void notifyNewActionItem(reviewId);
+    return result;
   },
 
   async recordFailure(input) {
-    return db.transaction(async (tx) => {
+    let newItemId: string | undefined;
+    const result = await db.transaction(async (tx) => {
       let createdLedger = false;
       let [ledger] = await tx
         .select()
@@ -608,7 +614,19 @@ export function createPostgresRfqPersistence(input: {
         resolution: null,
         updatedAt: input.now,
       };
-      await tx
+      // The receipt ledger row is locked. Only a newly active failure should
+      // notify staff, even when the importer retries the same receipt.
+      const [previous] = await tx
+        .select({ status: actionItems.status })
+        .from(actionItems)
+        .where(and(
+          eq(actionItems.type, "rfq_import_failure"),
+          eq(actionItems.entityType, "rfq_import"),
+          eq(actionItems.entityId, importEntityId),
+          eq(actionItems.isArchived, false),
+        ))
+        .for("update");
+      const [failure] = await tx
         .insert(actionItems)
         .values({
           type: "rfq_import_failure",
@@ -619,13 +637,17 @@ export function createPostgresRfqPersistence(input: {
         .onConflictDoUpdate({
           target: [actionItems.type, actionItems.entityType, actionItems.entityId],
           targetWhere: sql`type = 'rfq_import_failure' and is_archived = false`,
-          set: actionValues,
-        });
+          set: previous?.status === "resolved" ? { ...actionValues, seenBy: [] } : actionValues,
+        })
+        .returning({ id: actionItems.id });
+      if (previous?.status !== "active") newItemId = failure.id;
       return {
         receivedEventId,
         failedEventId: input.nextAttemptAt ? null : failureEvent.id,
       };
     });
+    if (newItemId) void notifyNewActionItem(newItemId);
+    return result;
   },
 
   async markCleanupPending(receipt, quoteId, safeDetail, now) {

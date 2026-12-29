@@ -583,6 +583,24 @@ export const jobReservations = pgTable("job_reservations", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }).enableRLS();
 
+// Each decision or report stays with the shop even after reassignment.
+export const vendorJobUpdates = pgTable("vendor_job_updates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  orderId: integer("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  vendorAccountId: uuid("vendor_account_id").notNull().references(() => accounts.id),
+  kind: text("kind", { enum: ["approved", "denied", "delay", "problem", "question"] }).notNull(),
+  message: text("message"),
+  reply: text("reply"),
+  repliedAt: timestamp("replied_at"),
+  repliedBy: text("replied_by").references(() => users.id),
+  seenBy: text("seen_by").array().notNull().default(sql`ARRAY[]::text[]`),
+  vendorReadAt: timestamp("vendor_read_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  shop: index("vendor_job_updates_shop_idx").on(table.vendorAccountId, table.createdAt),
+  pending: index("vendor_job_updates_pending_idx").on(table.orderId).where(sql`${table.message} is not null and ${table.repliedAt} is null`),
+})).enableRLS();
+
 export const orderTrackingNumbers = pgTable(
   "order_tracking_numbers",
   {

@@ -34,6 +34,7 @@ export type VendorJob = {
   reserved?: boolean;
   vendorPay: string | null;
   dueDate: string | null;
+  deadline?: string;
   leadTime: number | null;
   nda: boolean;
   quantity: number;
