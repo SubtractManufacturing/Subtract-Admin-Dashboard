@@ -93,6 +93,23 @@ describe("sending a quote with Stripe on", () => {
     expect(await row(quote.id)).toMatchObject({ status: "Sent", total: "150.00" });
   });
 
+  it("keeps the link another request stored first and switches its own off", async () => {
+    const quote = await world.quote({ total: "100.00" });
+    services.use(
+      http.post("https://api.stripe.com/v1/payment_links", async () => {
+        await db.update(quotes)
+          .set({ stripePaymentLinkId: "plink_emailed", stripePaymentLinkUrl: "https://buy.stripe.com/plink_emailed", stripePaymentLinkActive: true })
+          .where(eq(quotes.id, quote.id));
+        return HttpResponse.json({ id: "plink_late", url: "https://buy.stripe.com/plink_late" });
+      }),
+    );
+    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toMatchObject({ success: true });
+    expect((await row(quote.id)).stripePaymentLinkId).toBe("plink_emailed");
+    expect(services.calls("stripe", "paymentLinks.update")).toMatchObject([
+      { url: expect.stringContaining("plink_late"), body: { active: "false" } },
+    ]);
+  });
+
   it("is not marked Sent when it was repriced after its payment link was checked", async () => {
     const quote = await world.quote({ total: "100.00" });
     const checked = await ensureQuoteStripePaymentLink(quote.id, {});

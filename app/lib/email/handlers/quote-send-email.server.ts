@@ -1,4 +1,5 @@
 import type { User } from "@supabase/supabase-js";
+import { endOfAppCalendarDay } from "~/lib/business-days";
 import { db } from "~/lib/db";
 import { attachments, quoteAttachments } from "~/lib/db/schema";
 import { and, eq, inArray } from "drizzle-orm";
@@ -198,7 +199,12 @@ export const quoteSendEmailHandler: EmailSendContextHandler = {
     // The customer has the offer and its payment link, so nothing may refuse this.
     const sent = await updateQuote(
       quoteId,
-      { status: "Sent", rejectionReason: null },
+      {
+        status: "Sent",
+        rejectionReason: null,
+        // The date in the message, which may have waited past midnight.
+        validUntil: endOfAppCalendarDay(row.createdAt, quote.expirationDays || 14),
+      },
       {
         userId: row.sentByUserId ?? undefined,
         userEmail: row.sentByUserEmail ?? undefined,

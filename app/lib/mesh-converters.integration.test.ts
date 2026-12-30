@@ -83,10 +83,10 @@ const convert = {
 } as const;
 
 describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, { kind, folder, run }) => {
-  /** Seeds a part whose STEP file is in S3. */
-  async function withCad(fileName = "1700-bracket.step") {
+  /** Seeds a part whose CAD file is in S3, unless `stored` is false. */
+  async function withCad(fileName = "1700-bracket.step", stored = true) {
     const cadKey = `${folder}/${randomUUID()}/source/${fileName}`;
-    await putObject(cadKey, "ISO-10303-21;");
+    if (stored) await putObject(cadKey, "ISO-10303-21;");
     const seeded = await seed({ partFileUrl: cadKey });
     return { id: kind === "part" ? seeded.partId : seeded.quotePartId, cadKey };
   }
@@ -118,8 +118,8 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
   });
 
   it("shows a failed part when the CAD file is gone from storage", async () => {
-    const { id } = await withCad();
-    expect(await run(id, `${folder}/${id}/source/missing.step`)).toMatchObject({ success: false });
+    const { id, cadKey } = await withCad("missing.step", false);
+    expect(await run(id, cadKey)).toMatchObject({ success: false });
     const state = await cadState(kind, id);
     expect(state.status).toBe("failed");
     expect(state.error).toBeTruthy();
@@ -127,8 +127,8 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
   });
 
   it("does not send a file the service cannot convert", async () => {
-    const { id } = await withCad();
-    expect(await run(id, `${folder}/${id}/source/drawing.pdf`)).toMatchObject({ success: false });
+    const { id, cadKey } = await withCad("drawing.pdf");
+    expect(await run(id, cadKey)).toMatchObject({ success: false });
     expect(await cadState(kind, id)).toMatchObject({ status: "failed", error: "File is not a BREP format" });
     expect(services.calls("conversion")).toHaveLength(0);
   });
@@ -180,6 +180,7 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     await (kind === "part" ? deletePartMesh : deleteQuotePartMesh)(id, ...STAFF, "revision", cadKey);
     sendCadConversionJob.mockResolvedValue(null);
     await (kind === "part" ? triggerPartMeshConversion : triggerQuotePartMeshConversion)(id, cadKey, cadKey);
+    expect(await run(id, `${folder}/${id}/source/deleted.step`)).toMatchObject({ success: false });
     expect(await cadState(kind, id)).toMatchObject({ mesh: meshUrl, status: "completed" });
     expect((await downloadFromS3(meshUrl!)).toString()).toBe("glTF-test-mesh");
   });

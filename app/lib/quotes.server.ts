@@ -113,10 +113,22 @@ export async function ensureQuoteStripePaymentLink(
       rejectionReason: null,
     },
     eventContext,
-    // Repriced while Stripe made the link: it would charge the old total.
-    { total: quote.total }
+    // While Stripe made the link, the quote may have been repriced or have got
+    // another link, which may already be in an email.
+    { total: quote.total, stripePaymentLinkId: quote.stripePaymentLinkId }
   );
   if (!updated) {
+    await deactivateQuotePaymentLink(paymentLink.id).catch((error) =>
+      console.error(`Could not retire unused payment link ${paymentLink.id}:`, error),
+    );
+    const now = await getQuote(quoteId);
+    if (
+      now?.total === quote.total &&
+      now.stripePaymentLinkActive &&
+      now.stripePaymentLinkId !== quote.stripePaymentLinkId
+    ) {
+      return { success: true, linkTotal: quote.total };
+    }
     return { success: false, error: "Failed to save payment link" };
   }
   return { success: true, linkTotal: quote.total };

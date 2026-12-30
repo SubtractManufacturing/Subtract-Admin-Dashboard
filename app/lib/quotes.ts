@@ -383,8 +383,8 @@ export async function updateQuote(
   id: number,
   updates: Partial<QuoteInput>,
   context?: QuoteEventContext,
-  /** Save nothing when the quote no longer has this status or total. */
-  expected?: Partial<Pick<Quote, "status" | "total">>
+  /** Save nothing when the quote no longer has these values. */
+  expected: Partial<Pick<Quote, "status" | "total" | "stripePaymentLinkId">> = {}
 ): Promise<Quote | null> {
   try {
     const { oldQuote, updatedQuote } = await db.transaction(async (tx) => {
@@ -395,8 +395,9 @@ export async function updateQuote(
         throw new Error("Quote not found");
       }
       if (
-        (expected?.status && oldQuote.status !== expected.status) ||
-        (expected?.total && oldQuote.total !== expected.total)
+        Object.entries(expected).some(
+          ([field, value]) => oldQuote[field as keyof typeof expected] !== value,
+        )
       ) {
         throw new QuoteRefusal("The quote was changed meanwhile");
       }

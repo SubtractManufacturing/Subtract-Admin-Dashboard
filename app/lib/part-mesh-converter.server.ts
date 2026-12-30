@@ -48,10 +48,9 @@ export async function convertPartToMesh(
     };
   }
 
-  // Only report on the CAD this run started with.
-  const cadAtStart = await getCadUrl(partId);
+  // Only report on the CAD this run converts.
   const setStatus = (status: ConversionStatus, error?: string | null, jobId?: string) =>
-    updatePartConversionStatus(partId, status, error, jobId, cadAtStart);
+    updatePartConversionStatus(partId, status, error, jobId, brepFileUrl);
   const superseded = {
     success: false,
     error: "The CAD file was replaced during the conversion",

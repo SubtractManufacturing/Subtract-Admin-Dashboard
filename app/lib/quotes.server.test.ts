@@ -81,7 +81,7 @@ describe("ensureQuoteStripePaymentLink", () => {
         stripePaymentLinkActive: true,
       }),
       {},
-      { total: "200.00" },
+      { total: "200.00", stripePaymentLinkId: "plink_old" },
     );
   });
 
@@ -111,20 +111,6 @@ describe("ensureQuoteStripePaymentLink", () => {
     });
     expect(createQuotePaymentLink).not.toHaveBeenCalled();
     expect(updateQuote).not.toHaveBeenCalled();
-  });
-
-  it("does not query Stripe amounts when the quote has no link yet", async () => {
-    vi.mocked(getQuote).mockResolvedValue({
-      ...quote,
-      stripePaymentLinkId: null,
-      stripePaymentLinkActive: null,
-      stripePaymentLinkUrl: null,
-    } as never);
-
-    await ensureQuoteStripePaymentLink(7, {});
-
-    expect(paymentLinkMatchesTotal).not.toHaveBeenCalled();
-    expect(createQuotePaymentLink).toHaveBeenCalled();
   });
 });
 

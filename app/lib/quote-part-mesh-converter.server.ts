@@ -58,10 +58,9 @@ export async function convertQuotePartToMesh(
     };
   }
 
-  // Only report on the CAD this run started with.
-  const cadAtStart = await getCadUrl(quotePartId);
+  // Only report on the CAD this run converts.
   const setStatus = (status: ConversionStatus, error?: string | null, jobId?: string) =>
-    updateQuotePartConversionStatus(quotePartId, status, error, jobId, cadAtStart);
+    updateQuotePartConversionStatus(quotePartId, status, error, jobId, brepFileUrl);
   const superseded = {
     success: false,
     error: "The CAD file was replaced during the conversion",
