@@ -23,10 +23,10 @@ import type { OrderWithRelations, OrderInput, OrderEventContext } from "~/lib/or
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getNextOrderNumber } from "~/lib/number-generator";
 
-import SearchHeader from "~/components/SearchHeader";
+import ListPage from "~/components/shared/ListPage";
 import Button from "~/components/shared/Button";
 import Modal from "~/components/shared/Modal";
-import ViewToggle, { useViewToggle } from "~/components/shared/ViewToggle";
+import { useViewToggle } from "~/components/shared/ViewToggle";
 import { DataTable } from "~/components/shared/DataTable";
 import { SelectField } from "~/components/shared/FormField";
 import { listCardStyles, statusStyles } from "~/utils/tw-styles";
@@ -430,23 +430,17 @@ export default function Orders() {
   );
 
   return (
-    <div className="max-w-[1920px] mx-auto">
-      <SearchHeader
-        breadcrumbs={[{ label: "Dashboard", href: "/" }, { label: "Orders" }]}
+    <>
+      <ListPage
+        title="Orders"
+        count={filteredOrders.length}
+        addLabel="Add Order"
+        onAdd={handleAdd}
+        query={searchQuery}
         onSearch={setSearchQuery}
-      />
-
-      <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-        <div className="flex justify-between items-center mb-5 gap-3">
-          <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">
-            Orders ({filteredOrders.length})
-          </h2>
-          <div className="flex items-center gap-3">
-            <ViewToggle view={view} onChange={setView} />
-            <Button onClick={handleAdd}>Add Order</Button>
-          </div>
-        </div>
-
+        view={view}
+        onViewChange={setView}
+      >
         <DataTable<OrderWithRelations>
           data={filteredOrders}
           viewMode={view}
@@ -578,7 +572,7 @@ export default function Orders() {
             </>
           )}
         />
-      </div>
+      </ListPage>
 
       <Modal
         isOpen={modalOpen}
@@ -883,6 +877,6 @@ export default function Orders() {
           </div>
         </fetcher.Form>
       </Modal>
-    </div>
+    </>
   );
 }

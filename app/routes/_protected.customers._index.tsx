@@ -12,10 +12,10 @@ import { requireAuth, withAuthHeaders } from "~/lib/auth.server"
 import { parseCustomerSortBy } from "~/lib/customer-sort"
 
 import { APP_TIMEZONE } from "~/lib/business-days"
-import SearchHeader from "~/components/SearchHeader"
+import ListPage from "~/components/shared/ListPage"
 import Button from "~/components/shared/Button"
 import Modal from "~/components/shared/Modal"
-import ViewToggle, { useViewToggle } from "~/components/shared/ViewToggle"
+import { useViewToggle } from "~/components/shared/ViewToggle"
 import { DataTable } from "~/components/shared/DataTable"
 import { InputField, PhoneInputField } from "~/components/shared/FormField"
 import { listCardStyles } from "~/utils/tw-styles"
@@ -150,57 +150,44 @@ export default function Customers() {
   const archiveIcon = <Archive className="w-[18px] h-[18px]" />
 
   return (
-    <div className="max-w-[1920px] mx-auto">
-      <SearchHeader 
-        breadcrumbs={[
-          { label: "Dashboard", href: "/" },
-          { label: "Customers" }
-        ]}
+    <>
+      <ListPage
+        title="Customers"
+        count={filteredCustomers.length}
+        addLabel="Add Customer"
+        onAdd={handleAdd}
+        query={searchQuery}
         onSearch={setSearchQuery}
-      />
-        
-        <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-          <h2 className="text-xl sm:text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">Customers ({filteredCustomers.length})</h2>
-          <Button onClick={handleAdd}>Add Customer</Button>
-          <div className="flex basis-full flex-wrap items-center gap-2 sm:gap-3">
-            <div className="flex items-center gap-2">
-              <label htmlFor="customer-sort" className="text-sm text-gray-600 dark:text-gray-400 flex items-center gap-1 whitespace-nowrap">
-                <ArrowUpDown className="w-4 h-4" />
-                Sort by
-              </label>
+        view={view}
+        onViewChange={setView}
+        breadcrumbAction={canViewCutover && (
+          <Link to="/cutover" className="hover:underline">Cutover status</Link>
+        )}
+        controls={
+          <>
+            <label className="flex items-center gap-2">
+              <ArrowUpDown aria-hidden="true" size={15} />
               <select
                 id="customer-sort"
+                aria-label="Sort customers"
                 value={sortBy}
                 onChange={(event) => handleSortChange(event.target.value)}
-                className="h-10 px-3 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400"
+                className="h-[38px] rounded-md border border-gray-300 bg-white pl-2 pr-1 focus:outline-blue-500 dark:border-gray-600 dark:bg-gray-800"
               >
-                <option value="default">Newest first (default)</option>
+                <option value="default">Newest first</option>
                 <option value="recentOrders">Recent orders</option>
                 <option value="recentQuotes">Recent quotes</option>
                 <option value="name">Name (A-Z)</option>
               </select>
-            </div>
-            <ViewToggle view={view} onChange={setView} />
+            </label>
             {canMerge && (
-              <Link
-                to="/customers/merge"
-                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700"
-              >
+              <Link to="/customers/merge" className="whitespace-nowrap py-2 hover:underline">
                 Find duplicates
               </Link>
             )}
-            {canViewCutover && (
-              <Link
-                to="/cutover"
-                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700"
-              >
-                Cutover status
-              </Link>
-            )}
-          </div>
-        </div>
-
+          </>
+        }
+      >
         <DataTable<Customer>
           data={filteredCustomers}
           viewMode={view}
@@ -273,7 +260,7 @@ export default function Customers() {
             </>
           )}
         />
-      </div>
+      </ListPage>
 
       <Modal
         isOpen={isModalOpen}
@@ -396,6 +383,6 @@ export default function Customers() {
           </div>
         </fetcher.Form>
       </Modal>
-    </div>
+    </>
   )
 }

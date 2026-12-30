@@ -36,9 +36,8 @@ import { syncRfqIntake } from "~/lib/rfq-intake/sync.server";
 import { loadManualQuoteReceivedEmailUiState } from "~/lib/email/quote-received-email-readiness.server";
 
 import { useFetcherResult } from "~/hooks/useFetcherResult";
-import SearchHeader from "~/components/SearchHeader";
-import Button from "~/components/shared/Button";
-import ViewToggle, { useViewToggle } from "~/components/shared/ViewToggle";
+import ListPage from "~/components/shared/ListPage";
+import { useViewToggle } from "~/components/shared/ViewToggle";
 import { DataTable } from "~/components/shared/DataTable";
 import { listCardStyles, statusStyles } from "~/utils/tw-styles";
 import NewQuoteModal from "~/components/quotes/NewQuoteModal";
@@ -301,28 +300,26 @@ export default function QuotesIndex() {
   );
 
   return (
-    <div className="max-w-[1920px] mx-auto">
-      <SearchHeader
-        breadcrumbs={[{ label: "Dashboard", href: "/" }, { label: "Quotes" }]}
+    <>
+      <ListPage
+        title="Quotes"
+        count={filteredQuotes.length}
+        addLabel="New Quote"
+        onAdd={() => setShowNewQuoteModal(true)}
+        query={searchQuery}
         onSearch={setSearchQuery}
-      />
-
-      <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-        <div className="flex flex-wrap justify-between items-end mb-5 gap-3">
-          <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">
-            Quotes ({filteredQuotes.length})
-          </h2>
-
-          <div className="flex flex-wrap gap-3 items-center justify-end">
-            <RfqIntakeSync enabled={rfqIntakeEnabled} />
-            <ViewToggle view={view} onChange={setView} />
+        view={view}
+        onViewChange={setView}
+        controls={
+          <>
             <select
               id="status-filter"
+              aria-label="Quote status"
               value={selectedStatus}
               onChange={(e) => setSelectedStatus(e.target.value)}
-              className="px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400"
+              className="h-[38px] rounded-md border border-gray-300 bg-white pl-2 pr-1 focus:outline-blue-500 dark:border-gray-600 dark:bg-gray-800"
             >
-              <option value="all">-Status-</option>
+              <option value="all">All statuses</option>
               <option value="RFQ">RFQ</option>
               <option value="Draft">Draft</option>
               <option value="Sent">Sent</option>
@@ -331,29 +328,20 @@ export default function QuotesIndex() {
               <option value="Dropped">Dropped</option>
               <option value="Expired">Expired</option>
             </select>
-
-            <div className="flex items-center gap-2">
+            <label className="flex items-center gap-2 whitespace-nowrap">
               <input
                 type="checkbox"
                 id="show-all-quotes"
                 checked={showAllQuotes}
                 onChange={(e) => setShowAllQuotes(e.target.checked)}
-                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 dark:bg-gray-700"
+                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700"
               />
-              <label
-                htmlFor="show-all-quotes"
-                className="text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap"
-              >
-                Show all
-              </label>
-            </div>
-
-            <Button onClick={() => setShowNewQuoteModal(true)}>
-              New Quote
-            </Button>
-          </div>
-        </div>
-
+              Show all
+            </label>
+            <RfqIntakeSync enabled={rfqIntakeEnabled} />
+          </>
+        }
+      >
         <DataTable<QuoteWithRelations>
           data={filteredQuotes}
           viewMode={view}
@@ -470,7 +458,7 @@ export default function QuotesIndex() {
             </>
           )}
         />
-      </div>
+      </ListPage>
 
       {/* New Quote Modal */}
       <NewQuoteModal
@@ -487,7 +475,7 @@ export default function QuotesIndex() {
           revalidator.revalidate();
         }}
       />
-    </div>
+    </>
   );
 }
 
