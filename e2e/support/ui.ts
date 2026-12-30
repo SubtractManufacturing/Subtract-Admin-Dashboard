@@ -110,6 +110,7 @@ export async function sendQuote(page: Page, generate: "Generate PDF" | "Regenera
 export async function searchList(page: Page, path: string, text: string) {
   await open(page, path);
   await page.getByRole("searchbox", { name: "Search" }).fill(text);
+  if (path === "/vendors") return; // Filters in the page, as you type.
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/[?&]q=/);
 }
