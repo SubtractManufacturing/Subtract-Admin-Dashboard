@@ -11,7 +11,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/lib/db";
 import { attachments, eventLogs, parts, quoteParts } from "~/lib/db/schema";
-import { downloadFile, uploadFile } from "~/lib/s3.server";
+import { downloadFile, extractS3Key, uploadFile } from "~/lib/s3.server";
 import { emailEntities } from "~/test/email-fixtures";
 import { CONVERSION_TEST_URL } from "~/test/mocks/handlers";
 import { mockServices } from "~/test/mocks/server";
@@ -70,8 +70,8 @@ describe("CAD conversion", () => {
     await convert(id);
     const part = await reload(id);
     expect(part).toMatchObject({ conversionStatus: "completed", meshConversionError: null });
-    expect((await downloadFile(`quote-parts/${id}/mesh/part.glb`)).toString()).toBe("glTF-test-mesh");
-    expect(part.partMeshUrl).toContain(`quote-parts/${id}/mesh/part.glb`);
+    expect(part.partMeshUrl).toContain(`quote-parts/${id}/mesh/`);
+    expect((await downloadFile(extractS3Key(part.partMeshUrl!))).toString()).toBe("glTF-test-mesh");
     expect(await completedEvents(id)).toMatchObject([{ entityType: "quote_part" }]);
   });
 

@@ -83,7 +83,9 @@ export function planQuoteLineItemEdit(
     const unchanged =
       field === "quantity"
         ? quantity === current.quantity
-        : line[field] === current[field];
+        : line[field] === current[field] &&
+          // A percentage sets the exact total, which the rounded unit price may not show.
+          (!value.includes("%") || line.totalPrice === current.totalPrice);
     if (unchanged) return { kind: "ignore" };
 
     if (field === "quantity") patch.quantity = quantity;

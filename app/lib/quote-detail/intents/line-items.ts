@@ -112,6 +112,8 @@ async function addOrPromoteLineItem(
         unitPrice: price.unitPrice,
         totalPrice: price.totalPrice,
       });
+      const linkedPartId = quotePartId;
+      quotePartId = null; // In use from here on, whatever fails next.
       await ctx.deps.events.create({
         entityType: "quote",
         entityId: String(ctx.quote.id),
@@ -121,10 +123,10 @@ async function addOrPromoteLineItem(
         description: `Attached a manufacturing part to line item ${
           fields.name.trim() || promoteLineItemId
         }`,
-        metadata: { lineItemId: promoteLineItemId, quotePartId },
+        metadata: { lineItemId: promoteLineItemId, quotePartId: linkedPartId },
         userId: ctx.actor.userId,
         userEmail: ctx.actor.userEmail,
-      });
+      }).catch((error) => console.error("Error recording the linked part:", error));
     } else {
       const created = await ctx.deps.lineItems.create(
         ctx.quote.id,

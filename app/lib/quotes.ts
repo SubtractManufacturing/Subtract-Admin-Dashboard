@@ -382,7 +382,9 @@ const ACCEPTED_QUOTE_FIELDS = [
 export async function updateQuote(
   id: number,
   updates: Partial<QuoteInput>,
-  context?: QuoteEventContext
+  context?: QuoteEventContext,
+  /** Save nothing when the quote has moved on from this status. */
+  onlyFrom?: Quote["status"]
 ): Promise<Quote | null> {
   try {
     const { oldQuote, updatedQuote } = await db.transaction(async (tx) => {
@@ -391,6 +393,9 @@ export async function updateQuote(
       const [oldQuote] = await tx.select().from(quotes).where(eq(quotes.id, id)).for("update");
       if (!oldQuote) {
         throw new Error("Quote not found");
+      }
+      if (onlyFrom && oldQuote.status !== onlyFrom) {
+        throw new QuoteRefusal(`The quote is no longer ${onlyFrom}`);
       }
       if (
         isQuoteAccepted(oldQuote) &&

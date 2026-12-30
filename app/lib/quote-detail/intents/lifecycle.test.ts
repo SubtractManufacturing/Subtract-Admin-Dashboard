@@ -147,11 +147,8 @@ describe("editing an RFQ", () => {
   ])("%s promotes it to Draft first", async (intent, fields) => {
     const ctx = makeQuoteCtx({ quote: { status: "RFQ" } });
     await run(ctx, intent, fields);
-    expect(vi.mocked(ctx.deps.quotes.update).mock.calls[0]).toEqual([
-      7,
-      { status: "Draft" },
-      ctx.actor,
-    ]);
+    expect(ctx.deps.quotes.startDraft).toHaveBeenCalledWith(7, ctx.actor);
+    expect(ctx.deps.quotes.startDraft).toHaveBeenCalledBefore(vi.mocked(ctx.deps.quotes.update));
   });
 
   it("leaves a Draft alone", async () => {

@@ -53,6 +53,7 @@ export function fakeQuoteDeps(): QuoteDeps {
   return {
     quotes: {
       update: vi.fn(async () => ({})),
+      startDraft: vi.fn(async () => ({})),
       archive: vi.fn(async () => true),
       restore: vi.fn(async () => true),
       convertToOrder: vi.fn(async () => ({ success: true, orderNumber: "25Z00001" })),

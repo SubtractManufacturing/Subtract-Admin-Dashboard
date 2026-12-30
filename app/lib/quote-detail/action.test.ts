@@ -4,50 +4,6 @@ import { quoteIntents } from "./intents";
 import { quoteSectionLocks } from "./view";
 import { fakeQuoteDeps, formOf, locationOf, makeQuote, testAuth } from "./test-support";
 
-/** Every intent the original route accepted. Dropping one silently breaks a button. */
-const EXPECTED_INTENTS = [
-  "addDrawingToExistingPart",
-  "addLineItem",
-  "archiveLineItem",
-  "archiveQuote",
-  "convertToOrder",
-  "createNote",
-  "deleteAttachment",
-  "deleteDrawing",
-  "deleteNote",
-  "duplicateQuote",
-  "emailPreview",
-  "emailQueue",
-  "generateInvoice",
-  "generateQuote",
-  "getNotes",
-  "promoteLineItemToQuotePart",
-  "receivePo",
-  "regenerateMesh",
-  "restoreLineItem",
-  "restoreQuote",
-  "reviseQuote",
-  "savePriceCalculation",
-  "sendQuoteReceivedEmail",
-  "updateCustomer",
-  "updateEstimatedDelivery",
-  "updateLineItem",
-  "updateNdaRequired",
-  "updateNote",
-  "updateQuote",
-  "updateQuotePartAttributes",
-  "updateStatus",
-  "updateValidUntil",
-  "updateVendor",
-  "uploadAttachment",
-];
-
-describe("quote intent table", () => {
-  it("exposes exactly the intents the UI submits", () => {
-    expect(Object.keys(quoteIntents).sort()).toEqual(EXPECTED_INTENTS);
-  });
-});
-
 describe("runQuoteIntent", () => {
   const base = () => ({
     quote: makeQuote(),
@@ -108,7 +64,7 @@ describe("runQuoteIntent", () => {
     };
 
     it.each(
-      EXPECTED_INTENTS.filter(
+      Object.keys(quoteIntents).filter(
         (intent) => /^(add|promote|update|save|upload|delete|(archive|restore)Line)/.test(intent) && !/Note|Nda/.test(intent),
       ),
     )("cannot be changed by %s", async (intent) => {

@@ -3,6 +3,7 @@
  * Handles conversion of CAD files on customer parts (used in orders)
  */
 
+import { createHash } from "node:crypto";
 import { db } from "./db/index.js";
 import { parts } from "./db/schema";
 import { and, eq, sql } from "drizzle-orm";
@@ -146,11 +147,7 @@ export async function convertPartToMesh(
       };
     }
 
-    // Upload to S3 - sanitize filename
-    const sanitizedFilename = result.filename
-      .replace(/\s+/g, '-')
-      .replace(/[^a-zA-Z0-9._-]/g, '');
-    const meshKey = `parts/${partId}/mesh/${sanitizedFilename}`;
+    const meshKey = meshStorageKey(`parts/${partId}`, brepFileUrl, result.filename);
 
     const meshUrl = await uploadToS3(
       result.buffer,
@@ -178,7 +175,10 @@ export async function convertPartToMesh(
       })
       .where(and(eq(parts.id, partId), eq(parts.partFileUrl, brepFileUrl)))
       .returning({ id: parts.id });
-    if (applied.length === 0) return superseded;
+    if (applied.length === 0) {
+      await discardStoredFile(meshUrl);
+      return superseded;
+    }
 
     return {
       success: true,
@@ -194,6 +194,16 @@ export async function convertPartToMesh(
       error: errorMessage,
     };
   }
+}
+
+/**
+ * Where to keep the mesh made from this CAD file. Every CAD file has its own
+ * folder, so a slow conversion cannot overwrite the mesh of a newer revision.
+ */
+export function meshStorageKey(folder: string, cadUrl: string, meshName: string): string {
+  const cad = createHash("sha256").update(extractS3Key(cadUrl)).digest("hex").slice(0, 12);
+  const name = meshName.replace(/\s+/g, "-").replace(/[^a-zA-Z0-9._-]/g, "");
+  return `${folder}/mesh/${cad}/${name}`;
 }
 
 type ConversionStatus = "pending" | "queued" | "in_progress" | "completed" | "failed" | "skipped";

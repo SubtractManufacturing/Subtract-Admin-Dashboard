@@ -117,6 +117,17 @@ describe("planQuoteLineItemEdit", () => {
     });
   });
 
+  it("saves a percentage that only changes the exact total, not the rounded unit price", () => {
+    const lines = [
+      line({ quantity: 1, unitPrice: "1234.50", totalPrice: "1234.50" }),
+      line({ id: 2, quotePartId: null, quantity: 1000, unitPrice: "-0.12", totalPrice: "-120.00" }),
+    ];
+    expect(planQuoteLineItemEdit(lines, 2, "unitPrice", "10%")).toMatchObject({
+      kind: "save",
+      patch: { unitPrice: "-0.12", totalPrice: "-123.45" },
+    });
+  });
+
   it("says why a percentage or negative price is refused on a part-linked line", () => {
     const percent = {
       kind: "reject",

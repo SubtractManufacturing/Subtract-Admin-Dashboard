@@ -34,6 +34,8 @@ export type ConversionResult = {
 export type QuotesPort = {
   /** Null when nothing was saved, for example because the quote was just accepted. */
   update(id: number, updates: Partial<QuoteInput>, actor: Actor): Promise<unknown>;
+  /** RFQ to Draft; does nothing when the quote was, for example, sent meanwhile. */
+  startDraft(id: number, actor: Actor): Promise<unknown>;
   archive(id: number, actor: Actor): Promise<unknown>;
   restore(id: number, actor: Actor): Promise<unknown>;
   convertToOrder(

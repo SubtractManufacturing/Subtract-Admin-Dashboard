@@ -30,7 +30,7 @@ import {
   type PlaceholderPartUrls,
 } from "./quote-part-assets.server";
 import { createEvent } from "./events";
-import { queueCadConversion } from "./part-mesh-converter.server";
+import { meshStorageKey, queueCadConversion } from "./part-mesh-converter.server";
 
 export interface QuotePartMeshConversionResult {
   success: boolean;
@@ -157,11 +157,7 @@ export async function convertQuotePartToMesh(
       };
     }
 
-    // Upload to S3 - sanitize filename to remove spaces and special characters
-    const sanitizedFilename = result.filename
-      .replace(/\s+/g, '-')  // Replace spaces with hyphens
-      .replace(/[^a-zA-Z0-9._-]/g, '');  // Remove any other special characters
-    const meshKey = `quote-parts/${quotePartId}/mesh/${sanitizedFilename}`;
+    const meshKey = meshStorageKey(`quote-parts/${quotePartId}`, brepFileUrl, result.filename);
 
     const meshUrl = await uploadToS3(
       result.buffer,
@@ -189,7 +185,10 @@ export async function convertQuotePartToMesh(
       })
       .where(and(eq(quoteParts.id, quotePartId), eq(quoteParts.partFileUrl, brepFileUrl)))
       .returning({ id: quoteParts.id });
-    if (applied.length === 0) return superseded;
+    if (applied.length === 0) {
+      await discardStoredFile(meshUrl);
+      return superseded;
+    }
 
     console.log(`Successfully converted quote part ${quotePartId} to mesh`);
     return {

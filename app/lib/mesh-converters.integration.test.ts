@@ -98,7 +98,7 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     expect(result).toMatchObject({ success: true });
     const state = await cadState(kind, id);
     expect(state).toMatchObject({ status: "completed", error: null, cad: cadKey, mesh: result.meshUrl, jobId: result.jobId });
-    expect(extractS3Key(state.mesh!)).toBe(`${folder}/${id}/mesh/part.glb`);
+    expect(extractS3Key(state.mesh!)).toMatch(new RegExp(`^${folder}/${id}/mesh/\\w+/part\\.glb$`));
     expect((await downloadFromS3(state.mesh!)).toString()).toBe("glTF-test-mesh");
     expect((await getFileInfo(extractS3Key(state.mesh!))).contentType).toBe("model/gltf-binary");
     expect(services.calls("conversion", "convert")[0].body).toMatchObject({ file: { file: "1700-bracket.step", size: 13 } });
@@ -153,7 +153,7 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     const { id, cadKey } = await withCad();
     oddName();
     const { meshUrl } = await run(id, cadKey);
-    expect(extractS3Key(meshUrl!)).toBe(`${folder}/${id}/mesh/....rev-2final.glb`);
+    expect(extractS3Key(meshUrl!)).toMatch(new RegExp(`^${folder}/${id}/mesh/\\w+/\\.{4}rev-2final\\.glb$`));
     expect((await downloadFromS3(meshUrl!)).toString()).toBe("mesh");
   });
 
@@ -170,6 +170,27 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     const state = await cadState(kind, id);
     expect(state.cad).toBe(revision);
     expect(state.mesh).toBeNull();
+  });
+
+  it("keeps the revision's mesh when the older conversion is stored last", async () => {
+    const { id, cadKey } = await withCad();
+    const revision = await putObject(`${folder}/${id}/source/v2/bracket.step`, "rev 2");
+    services.use(
+      http.get(
+        `${CONVERSION_TEST_URL}/download/:id`,
+        async () => {
+          await reviseCad(kind, id, revision);
+          await run(id, revision);
+          return HttpResponse.arrayBuffer(new TextEncoder().encode("old mesh").buffer, {
+            headers: { "content-disposition": 'attachment; filename="part.glb"' },
+          });
+        },
+        { once: true },
+      ),
+    );
+    expect(await run(id, cadKey)).toMatchObject({ success: false });
+    const state = await cadState(kind, id);
+    expect((await downloadFromS3(state.mesh!)).toString()).toBe("glTF-test-mesh");
   });
 });
 

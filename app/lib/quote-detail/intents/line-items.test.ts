@@ -50,7 +50,7 @@ describe("addLineItem (standalone)", () => {
   it("promotes an RFQ to Draft", async () => {
     const ctx = makeQuoteCtx({ quote: { status: "RFQ" } });
     await run(ctx, "addLineItem", fields);
-    expect(ctx.deps.quotes.update).toHaveBeenCalledWith(7, { status: "Draft" }, ctx.actor);
+    expect(ctx.deps.quotes.startDraft).toHaveBeenCalledWith(7, ctx.actor);
   });
 
   it("requires name, quantity and price", async () => {
@@ -289,6 +289,15 @@ describe("promoteLineItemToQuotePart", () => {
         metadata: { lineItemId: 5, quotePartId: "qp-3" },
       }),
     );
+    expect(locationOf(res)).toBe("/quotes/7");
+  });
+
+  it("keeps the linked part when the history entry cannot be written", async () => {
+    const ctx = makeQuoteCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(line());
+    vi.mocked(ctx.deps.events.create).mockRejectedValue(new Error("connection lost"));
+    const res = await run(ctx, "promoteLineItemToQuotePart", { ...fields, file: file("a.step") });
+    expect(ctx.deps.parts.archive).not.toHaveBeenCalled();
     expect(locationOf(res)).toBe("/quotes/7");
   });
 });

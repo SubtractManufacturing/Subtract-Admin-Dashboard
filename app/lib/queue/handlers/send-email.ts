@@ -2,19 +2,26 @@ import type { Job, JobWithMetadata } from "pg-boss";
 import type { SendEmailPayload } from "../types";
 import { db } from "../../db";
 import { sentEmails, type SentEmail } from "../../db/schema";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, gte, inArray, lt } from "drizzle-orm";
 import { sendOutboundEmail } from "../../email/send-outbound.server";
 import type { PostmarkSendError } from "../../email/postmark.server";
 import { isOutboundEmailEnabled } from "../../featureFlags";
-import { isEmailContextKey } from "../../email/email-context-registry";
+import { EMAIL_CONTEXT, isEmailContextKey } from "../../email/email-context-registry";
 import { getEmailSendHandler } from "../../email/email-send-context-registry.server";
 import { trafficOpen } from "../../organizations/gate.server";
+import { IN_FLIGHT_MS } from "../../sent-emails.server";
 
 /** Longer than any live attempt takes: Postmark gets 60 seconds, the rest is reading files. */
 const SENDING_LEASE_MS = 5 * 60_000;
 
 const DELIVERY_UNKNOWN_MESSAGE =
   "We could not confirm whether this email was delivered. Check in Postmark or with the customer before sending it again.";
+
+const TOO_OLD_MESSAGE =
+  "Not sent: this email waited more than two days, so the quote may have changed. Check the quote and send it again.";
+
+const NOT_MARKED_SENT_MESSAGE =
+  "The customer has this email, but the quote could not be marked Sent. Mark it Sent before changing it.";
 
 /** Retry counts are present when the worker asks pg-boss for metadata. */
 type SendEmailJob = Job<SendEmailPayload> &
@@ -38,6 +45,11 @@ async function sendQueuedEmail(job: SendEmailJob) {
     .limit(1);
   if (!row) throw new Error(`sent_emails row ${sentEmailId} not found`);
 
+  if (row.status === "sending" && row.sentAt) {
+    // Postmark has it; only the follow-up on the quote is left to do.
+    await finishAccepted(row, isLastAttempt);
+    return;
+  }
   if (row.status === "sending") {
     // An earlier attempt claimed the message and has not reported back. It may still
     // be busy; once it cannot be, nobody knows whether Postmark got the message, so
@@ -60,14 +72,36 @@ async function sendQueuedEmail(job: SendEmailJob) {
     }
 
     // Atomic claim: only proceed if we transition queued -> sending
+    const holdsPrices = row.contextKey === EMAIL_CONTEXT.QUOTE_SEND;
+    const oldest = new Date(Date.now() - IN_FLIGHT_MS);
     const claimed = await db
       .update(sentEmails)
       .set({ status: "sending", updatedAt: new Date() })
       .where(
-        and(eq(sentEmails.id, sentEmailId), eq(sentEmails.status, "queued")),
+        and(
+          eq(sentEmails.id, sentEmailId),
+          eq(sentEmails.status, "queued"),
+          holdsPrices ? gte(sentEmails.updatedAt, oldest) : undefined,
+        ),
       )
       .returning({ id: sentEmails.id });
-    if (claimed.length === 0) return; // another worker instance claimed it
+    if (claimed.length === 0) {
+      // Another worker instance claimed it, or it waited so long that the quote
+      // may have changed since.
+      if (holdsPrices) {
+        await db
+          .update(sentEmails)
+          .set({ status: "failed", errorMessage: TOO_OLD_MESSAGE, updatedAt: new Date() })
+          .where(
+            and(
+              eq(sentEmails.id, sentEmailId),
+              eq(sentEmails.status, "queued"),
+              lt(sentEmails.updatedAt, oldest),
+            ),
+          );
+      }
+      return;
+    }
 
     if (!(await isOutboundEmailEnabled())) {
       await markUnsent(
@@ -110,15 +144,15 @@ async function sendQueuedEmail(job: SendEmailJob) {
     throw error; // pg-boss retries with backoff
   }
 
-  // Postmark has the message. From here on nothing may put it back in the queue.
-  await followUp("afterAccepted", row);
-  const sentAt = new Date();
-  let sentRow: SentEmail | undefined;
+  // Postmark has the message. From here on nothing may put it back in the queue:
+  // "sending" with a sentAt means accepted.
+  let accepted: SentEmail | undefined;
   try {
-    [sentRow] = await db
+    const sentAt = new Date();
+    [accepted] = await db
       .update(sentEmails)
       .set({
-        status: "sent",
+        status: "sending",
         providerMessageId: messageId,
         errorMessage: null,
         sentAt,
@@ -134,8 +168,45 @@ async function sendQueuedEmail(job: SendEmailJob) {
     );
     throw err;
   }
+  if (accepted) await finishAccepted(accepted, isLastAttempt);
+}
 
-  await followUp("afterSent", sentRow ?? row);
+/**
+ * Bring the quote or order up to date, then mark the message sent. A retry
+ * comes back here, and never to sending, until the quote is safe to unlock.
+ */
+async function finishAccepted(row: SentEmail, isLastAttempt: boolean) {
+  const handler = isEmailContextKey(row.contextKey)
+    ? getEmailSendHandler(row.contextKey)
+    : undefined;
+  const logFailure = (step: string, err: unknown) =>
+    console.error(
+      `[Worker:${step}] context=${row.contextKey} sentEmailId=${row.id}`,
+      err,
+    );
+
+  let errorMessage: string | null = null;
+  try {
+    await handler?.afterAccepted?.(row);
+  } catch (err: unknown) {
+    logFailure("afterAccepted", err);
+    if (!isLastAttempt) throw err;
+    errorMessage = NOT_MARKED_SENT_MESSAGE;
+  }
+
+  const [sentRow] = await db
+    .update(sentEmails)
+    .set({ status: "sent", errorMessage, updatedAt: new Date() })
+    .where(and(eq(sentEmails.id, row.id), eq(sentEmails.status, "sending")))
+    .returning();
+  if (!sentRow) return; // another worker instance finished it
+
+  // The customer has the email, so a missing timeline entry is only logged.
+  try {
+    await handler?.afterSent(sentRow);
+  } catch (err: unknown) {
+    logFailure("afterSent", err);
+  }
 }
 
 async function markUnsent(
@@ -152,19 +223,4 @@ async function markUnsent(
         inArray(sentEmails.status, ["queued", "sending"]),
       ),
     );
-}
-
-/** Follow-up on the quote or order. The customer has the email, so failures are only logged. */
-async function followUp(step: "afterAccepted" | "afterSent", row: SentEmail) {
-  try {
-    if (!isEmailContextKey(row.contextKey)) {
-      throw new Error(`invalid contextKey: ${row.contextKey}`);
-    }
-    await getEmailSendHandler(row.contextKey)[step]?.(row);
-  } catch (err: unknown) {
-    console.error(
-      `[Worker:${step}] context=${row.contextKey} sentEmailId=${row.id}`,
-      err,
-    );
-  }
 }

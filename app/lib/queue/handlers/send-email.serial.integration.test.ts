@@ -11,8 +11,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/lib/db";
 import { eventLogs, quotes, sentEmailAttachments } from "~/lib/db/schema";
 import { enqueueOutboundUserEmail } from "~/lib/email/enqueue-outbound-email.server";
+import { quoteSendEmailHandler } from "~/lib/email/handlers/quote-send-email.server";
 import * as gate from "~/lib/organizations/gate.server";
 import { uploadFile } from "~/lib/s3.server";
+import { quoteEmailLockReason } from "~/lib/sent-emails.server";
 import { emailEntities, emailsFor, ownEmailConfig, reloadEmail, seedSender } from "~/test/email-fixtures";
 import { mockServices } from "~/test/mocks/server";
 import { backendPid, waitUntilBlocking } from "~/test/quotes-fixtures";
@@ -190,6 +192,33 @@ describe("exactly one email", () => {
     await running;
     expect((await reloadEmail(email.id)).status).toBe("sent");
     expect((await db.select().from(quotes).where(eq(quotes.id, quote.id)))[0].status).toBe("Sent");
+  });
+
+  it("marks the quote Sent on a retry, without a second email, when the first try fails", async () => {
+    const quote = await seed.quote();
+    const email = await seed.email({ contextKey: "quote_send", entityType: "quote", entityId: quote.entityId, quoteId: quote.id });
+    await sendEmailJob({ sentEmailId: email.id });
+    vi.spyOn(quoteSendEmailHandler, "afterAccepted").mockRejectedValueOnce(new Error("connection lost"));
+    expect((await runDue())?.error?.message).toBe("connection lost");
+    expect(await quoteEmailLockReason(quote.id)).toMatch(/about to be sent/);
+
+    await runUntilIdle();
+    expect(sent()).toHaveLength(1);
+    expect((await reloadEmail(email.id)).status).toBe("sent");
+    expect((await db.select().from(quotes).where(eq(quotes.id, quote.id)))[0].status).toBe("Sent");
+  });
+
+  it("does not send a quote email that no longer holds the quote's prices", async () => {
+    const quote = await seed.quote();
+    const email = await seed.email({
+      contextKey: "quote_send", entityType: "quote", entityId: quote.entityId, quoteId: quote.id,
+      updatedAt: new Date(Date.now() - 49 * 60 * 60_000),
+    });
+    expect(await quoteEmailLockReason(quote.id)).toBeNull();
+    await sendEmailJob({ sentEmailId: email.id });
+    await runUntilIdle();
+    expect(sent()).toHaveLength(0);
+    expect(await reloadEmail(email.id)).toMatchObject({ status: "failed", errorMessage: expect.stringMatching(/Not sent/) });
   });
 
   it("keeps the message sent when updating the quote afterwards fails", async () => {

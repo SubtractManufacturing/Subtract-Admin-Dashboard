@@ -158,6 +158,12 @@ describe("status changes", () => {
     expect((await row(quote.id))[stamp]).toEqual(first);
   });
 
+  it("does not put a quote back to Draft when it was sent after the editor loaded it", async () => {
+    const quote = await world.quote({ status: "Sent", sentAt: new Date() });
+    expect(await updateQuote(quote.id, { status: "Draft" }, undefined, "RFQ")).toBeNull();
+    expect((await row(quote.id)).status).toBe("Sent");
+  });
+
   it("returns null for a quote that does not exist", async () => {
     expect(await updateQuote(2_000_000_000, { status: "Sent" })).toBeNull();
   });

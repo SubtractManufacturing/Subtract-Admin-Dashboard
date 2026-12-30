@@ -39,8 +39,9 @@ export async function hasBlockingOrderContextSend(
 /**
  * No email is still on its way after this long: the longest delay staff can set
  * is a day, and retries add a few hours. Older releases left some rows behind.
+ * The worker refuses to send a quote after it, because its prices are unlocked by then.
  */
-const IN_FLIGHT_MS = 48 * 60 * 60_000;
+export const IN_FLIGHT_MS = 48 * 60 * 60_000;
 
 /**
  * Why this quote's prices cannot change while an email offering them has yet to
