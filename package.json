@@ -19,6 +19,7 @@
     "start:worker": "node build/worker.js",
     "prestart": "drizzle-kit migrate && node build/cutover-startup.js",
     "prestart:worker": "node build/cutover-startup.js",
+    "test:e2e:portal": "playwright test --config playwright.portal.config.ts",
     "typecheck": "tsc && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run --exclude \"**/*.integration.test.ts\"",
     "test:watch": "vitest --exclude \"**/*.integration.test.ts\"",
@@ -91,6 +92,7 @@
   },
   "devDependencies": {
     "@babel/traverse": "^7.28.0",
+    "@playwright/test": "^1.66.1",
     "@remix-run/dev": "^2.17.5",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",

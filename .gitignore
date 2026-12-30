@@ -57,6 +57,7 @@ yarn-debug.log*
 yarn-error.log*
 
 # Unit test / coverage reports
+/e2e/portal/.run/
 htmlcov/
 coverage/
 .tox/
