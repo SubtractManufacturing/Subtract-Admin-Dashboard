@@ -41,7 +41,8 @@ export async function validateQuoteCanBeSent(
 /** Creates or reuses an active Stripe payment link without changing quote status (e.g. before rendering send-email). */
 export async function ensureQuoteStripePaymentLink(
   quoteId: number,
-  eventContext: QuoteEventContext
+  eventContext: QuoteEventContext,
+  isRetry = false
 ): Promise<TransitionResult & { linkTotal?: string | null }> {
   const stripeOn = await isStripePaymentLinksEnabled();
   if (!stripeOn) {
@@ -88,7 +89,9 @@ export async function ensureQuoteStripePaymentLink(
         error: `Could not verify the existing payment link: ${msg}`,
       };
     }
-    await updateQuote(quoteId, { stripePaymentLinkActive: false }, eventContext);
+    await updateQuote(quoteId, { stripePaymentLinkActive: false }, eventContext, {
+      stripePaymentLinkId: quote.stripePaymentLinkId,
+    });
   }
 
   let paymentLink: { url: string; id: string };
@@ -121,14 +124,8 @@ export async function ensureQuoteStripePaymentLink(
     await deactivateQuotePaymentLink(paymentLink.id).catch((error) =>
       console.error(`Could not retire unused payment link ${paymentLink.id}:`, error),
     );
-    const now = await getQuote(quoteId);
-    if (
-      now?.total === quote.total &&
-      now.stripePaymentLinkActive &&
-      now.stripePaymentLinkId !== quote.stripePaymentLinkId
-    ) {
-      return { success: true, linkTotal: quote.total };
-    }
+    // Start over once: that checks what the stored link charges.
+    if (!isRetry) return ensureQuoteStripePaymentLink(quoteId, eventContext, true);
     return { success: false, error: "Failed to save payment link" };
   }
   return { success: true, linkTotal: quote.total };

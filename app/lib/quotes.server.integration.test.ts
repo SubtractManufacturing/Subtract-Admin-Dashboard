@@ -80,34 +80,53 @@ describe("sending a quote with Stripe on", () => {
     expect((await row(quote.id)).status).toBe("Draft");
   });
 
-  it("does not store a link for the old total when the quote was repriced meanwhile", async () => {
+  it("ends up with a link for the new total when the quote was repriced meanwhile", async () => {
     const quote = await world.quote({ total: "100.00" });
     services.use(
       http.post("https://api.stripe.com/v1/payment_links", async () => {
         await db.update(quotes).set({ total: "150.00" }).where(eq(quotes.id, quote.id));
         return HttpResponse.json({ id: "plink_old", url: "https://buy.stripe.com/plink_old" });
-      }),
+      }, { once: true }),
     );
-    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toMatchObject({ success: false });
-    expect(await transitionQuoteToSent(quote.id, {})).toEqual({ success: true }); // Now for the new total.
-    expect(await row(quote.id)).toMatchObject({ status: "Sent", total: "150.00" });
+    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toEqual({ success: true, linkTotal: "150.00" });
+    expect(chargedCents()).toEqual(["15000"]); // The first request is answered above, so it is not listed.
+    expect((await row(quote.id)).stripePaymentLinkId).not.toBe("plink_old");
   });
 
   it("keeps the link another request stored first and switches its own off", async () => {
     const quote = await world.quote({ total: "100.00" });
+    let first: string | null = null;
     services.use(
       http.post("https://api.stripe.com/v1/payment_links", async () => {
-        await db.update(quotes)
-          .set({ stripePaymentLinkId: "plink_emailed", stripePaymentLinkUrl: "https://buy.stripe.com/plink_emailed", stripePaymentLinkActive: true })
-          .where(eq(quotes.id, quote.id));
+        await ensureQuoteStripePaymentLink(quote.id, {});
+        first = (await row(quote.id)).stripePaymentLinkId;
         return HttpResponse.json({ id: "plink_late", url: "https://buy.stripe.com/plink_late" });
-      }),
+      }, { once: true }),
     );
-    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toMatchObject({ success: true });
-    expect((await row(quote.id)).stripePaymentLinkId).toBe("plink_emailed");
+    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toEqual({ success: true, linkTotal: "100.00" });
+    expect(first).toBeTruthy();
+    expect(await row(quote.id)).toMatchObject({ stripePaymentLinkId: first, stripePaymentLinkActive: true });
     expect(services.calls("stripe", "paymentLinks.update")).toMatchObject([
       { url: expect.stringContaining("plink_late"), body: { active: "false" } },
     ]);
+  });
+
+  it("does not record another request's new link as switched off when both replace an old one", async () => {
+    const quote = await world.quote({ total: "100.00" });
+    await ensureQuoteStripePaymentLink(quote.id, {});
+    const { stripePaymentLinkId: old } = await row(quote.id);
+    await db.update(quotes).set({ total: "150.00" }).where(eq(quotes.id, quote.id));
+    let first: string | null = null;
+    services.use(
+      http.post(`https://api.stripe.com/v1/payment_links/${old}`, async () => {
+        await ensureQuoteStripePaymentLink(quote.id, {});
+        first = (await row(quote.id)).stripePaymentLinkId;
+        return HttpResponse.json({ id: old, active: false });
+      }, { once: true }),
+    );
+    await ensureQuoteStripePaymentLink(quote.id, {});
+    expect(first).not.toBe(old);
+    expect(await row(quote.id)).toMatchObject({ stripePaymentLinkId: first, stripePaymentLinkActive: true });
   });
 
   it("is not marked Sent when it was repriced after its payment link was checked", async () => {

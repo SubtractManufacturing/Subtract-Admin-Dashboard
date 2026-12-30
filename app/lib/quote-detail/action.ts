@@ -85,6 +85,11 @@ export async function runQuoteIntent(input: {
     const reason = pricingLockReason(quote) ?? (await deps.quotes.emailLockReason(quote.id));
     if (reason) return badRequest(reason);
   }
+  if (intent === "updateQuote") {
+    // How long the quote is valid, which a waiting email already says.
+    const reason = await deps.quotes.emailLockReason(quote.id);
+    if (reason) return badRequest(reason);
+  }
   if (isLockedByAcceptance(quote, intent, formData)) {
     return badRequest(ACCEPTED_QUOTE_ERROR);
   }

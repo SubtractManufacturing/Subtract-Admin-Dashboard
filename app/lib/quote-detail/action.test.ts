@@ -105,6 +105,14 @@ describe("runQuoteIntent", () => {
     });
   });
 
+  it("keeps the validity that a waiting email already says", async () => {
+    const input = base();
+    vi.mocked(input.deps.quotes.emailLockReason).mockResolvedValue("An email is about to be sent");
+    const res = await runQuoteIntent({ ...input, formData: formOf({ expirationDays: "5" }), intent: "updateQuote" });
+    expect(res.status).toBe(400);
+    expect(input.deps.quotes.update).not.toHaveBeenCalled();
+  });
+
   it("a sent quote still takes a new expiry date and an NDA", async () => {
     const edits: Record<string, string>[] = [
       { intent: "updateValidUntil", validUntil: "2026-05-01" },

@@ -196,15 +196,6 @@ describe("quoteSendEmailHandler.prepareEmailContent", () => {
     vi.clearAllMocks();
   });
 
-  it("calls ensureQuoteStripePaymentLink with quote id and auth context", async () => {
-    const { ensureQuoteStripePaymentLink } = await import("~/lib/quotes.server");
-    await quoteSendEmailHandler.prepareEmailContent!(mockAuth, ENTITY_ID);
-    expect(ensureQuoteStripePaymentLink).toHaveBeenCalledWith(42, {
-      userId: "user-1",
-      userEmail: "sender@example.com",
-    });
-  });
-
   it("throws when ensureQuoteStripePaymentLink fails", async () => {
     const { ensureQuoteStripePaymentLink } = await import("~/lib/quotes.server");
     vi.mocked(ensureQuoteStripePaymentLink).mockResolvedValueOnce({

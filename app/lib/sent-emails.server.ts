@@ -73,8 +73,8 @@ export async function quoteEmailLockReason(
     );
   if (waiting.length === 0) return null;
   return waiting.some((email) => email.status === "pending_approval")
-    ? "An email with this quote is waiting for approval, so its line items and prices are locked. Reject that email first."
-    : "An email with this quote is about to be sent, so its line items and prices are locked. Wait until it has gone out, then choose Actions > Revise Quote.";
+    ? "An email with this quote is waiting for approval, so its line items, prices and validity are locked. Reject that email first."
+    : "An email with this quote is about to be sent, so its line items, prices and validity are locked. Wait until it has gone out, then choose Actions > Revise Quote.";
 }
 
 type SentEmailListItemBase = Pick<

@@ -69,6 +69,7 @@ describe("ensureQuoteStripePaymentLink", () => {
       7,
       { stripePaymentLinkActive: false },
       {},
+      { stripePaymentLinkId: "plink_old" },
     );
     expect(createQuotePaymentLink).toHaveBeenCalledWith(
       expect.objectContaining({ totalDollars: "200.00" }),
