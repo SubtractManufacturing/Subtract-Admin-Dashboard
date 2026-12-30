@@ -177,6 +177,18 @@ describe("editing prices", () => {
     expect(active.map(({ id }) => id)).toEqual([part.id]);
   });
 
+  it("gives a line one part when two people add one at the same time", async () => {
+    const { quote } = await priced();
+    const service = await records.quoteLine(quote.id, { name: "Milling" });
+    const add = (name: string) => post(quote.id, {
+      intent: "promoteLineItemToQuotePart", lineItemId: String(service.id), name, quantity: "1", unitPrice: "10", file: file("solid", `${name}.step`),
+    });
+    await Promise.all([add("one"), add("two")]);
+    const active = await db.select().from(quoteParts).where(and(eq(quoteParts.quoteId, quote.id), eq(quoteParts.isArchived, false)));
+    const linked = (await lines(quote.id)).map((line) => line.quotePartId);
+    expect(active.map(({ id }) => id).sort()).toEqual(linked.sort());
+  });
+
   it("does not reprice a sent quote, until it is revised", async () => {
     const { quote, line } = await priced();
     const dropped = await records.quoteLine(quote.id, { name: "Tooling", isArchived: true });

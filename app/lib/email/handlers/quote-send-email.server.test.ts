@@ -46,6 +46,8 @@ vi.mock("~/lib/email/templates.server", () => ({
 // Import after mocks
 import { quoteSendEmailHandler } from "./quote-send-email.server";
 import type { EmailEnqueueAuth } from "./quote-send-email.server";
+import type { SentEmail } from "~/lib/db/schema";
+import { getQuote } from "~/lib/quotes";
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -213,4 +215,11 @@ describe("quoteSendEmailHandler.prepareEmailContent", () => {
       quoteSendEmailHandler.prepareEmailContent!(mockAuth, ENTITY_ID),
     ).rejects.toThrow(/Quote total must be greater than \$0/);
   });
+});
+
+it("reports a quote it could not read after sending, so that marking it Sent is retried", async () => {
+  vi.mocked(getQuote).mockResolvedValue(null); // Also what a database error gives.
+  await expect(
+    quoteSendEmailHandler.afterAccepted!({ quoteId: 42, entityId: ENTITY_ID } as SentEmail),
+  ).rejects.toThrow(/could not be read/);
 });

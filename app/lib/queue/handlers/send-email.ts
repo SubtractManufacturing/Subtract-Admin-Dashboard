@@ -2,7 +2,7 @@ import type { Job, JobWithMetadata } from "pg-boss";
 import type { SendEmailPayload } from "../types";
 import { db } from "../../db";
 import { sentEmails, type SentEmail } from "../../db/schema";
-import { eq, and, gte, inArray, lt } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { sendOutboundEmail } from "../../email/send-outbound.server";
 import type { PostmarkSendError } from "../../email/postmark.server";
 import { isOutboundEmailEnabled } from "../../featureFlags";
@@ -71,37 +71,25 @@ async function sendQueuedEmail(job: SendEmailJob) {
       throw new Error("Maintenance in progress. Email is paused.");
     }
 
+    // After this long the quote is no longer locked, so its prices may have changed.
+    const queuedAt = row.approvedAt ?? row.createdAt;
+    if (
+      row.contextKey === EMAIL_CONTEXT.QUOTE_SEND &&
+      queuedAt.getTime() < Date.now() - IN_FLIGHT_MS
+    ) {
+      await markUnsent(sentEmailId, "failed", TOO_OLD_MESSAGE);
+      return;
+    }
+
     // Atomic claim: only proceed if we transition queued -> sending
-    const holdsPrices = row.contextKey === EMAIL_CONTEXT.QUOTE_SEND;
-    const oldest = new Date(Date.now() - IN_FLIGHT_MS);
     const claimed = await db
       .update(sentEmails)
       .set({ status: "sending", updatedAt: new Date() })
       .where(
-        and(
-          eq(sentEmails.id, sentEmailId),
-          eq(sentEmails.status, "queued"),
-          holdsPrices ? gte(sentEmails.updatedAt, oldest) : undefined,
-        ),
+        and(eq(sentEmails.id, sentEmailId), eq(sentEmails.status, "queued")),
       )
       .returning({ id: sentEmails.id });
-    if (claimed.length === 0) {
-      // Another worker instance claimed it, or it waited so long that the quote
-      // may have changed since.
-      if (holdsPrices) {
-        await db
-          .update(sentEmails)
-          .set({ status: "failed", errorMessage: TOO_OLD_MESSAGE, updatedAt: new Date() })
-          .where(
-            and(
-              eq(sentEmails.id, sentEmailId),
-              eq(sentEmails.status, "queued"),
-              lt(sentEmails.updatedAt, oldest),
-            ),
-          );
-      }
-      return;
-    }
+    if (claimed.length === 0) return; // another worker instance claimed it
 
     if (!(await isOutboundEmailEnabled())) {
       await markUnsent(

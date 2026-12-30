@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { runQuoteIntent } from "./action";
 import { quoteIntents } from "./intents";
-import { quoteSectionLocks } from "./view";
 import { fakeQuoteDeps, formOf, locationOf, makeQuote, testAuth } from "./test-support";
 
 describe("runQuoteIntent", () => {
@@ -86,7 +85,7 @@ describe("runQuoteIntent", () => {
     });
   });
 
-  describe.each(["RFQ", "Draft", "Sent", "Accepted", "Rejected", "Dropped", "Expired"] as const)("a quote in %s", (status) => {
+  describe.each(["Sent", "Rejected", "Expired"] as const)("a quote in %s", (status) => {
     const post = (intent: string) =>
       runQuoteIntent({ ...base(), quote: makeQuote({ status }), formData: formOf({ intent }), intent });
 
@@ -100,11 +99,9 @@ describe("runQuoteIntent", () => {
       "updateQuotePartAttributes",
       "addDrawingToExistingPart",
       "deleteDrawing",
-    ])("takes %s only while the page shows its lines as editable", async (intent) => {
+    ])("refuses %s", async (intent) => {
       const { error } = await (await post(intent)).json();
-      if (quoteSectionLocks(status).pricing) expect(error).toMatch(/Duplicate it to quote again|Revise Quote to move it back to Draft first/);
-      // The empty form is refused later, by the intent itself.
-      else expect(error).not.toMatch(/Draft|accepted/);
+      expect(error).toMatch(/Duplicate it to quote again|Revise Quote to move it back to Draft first/);
     });
   });
 

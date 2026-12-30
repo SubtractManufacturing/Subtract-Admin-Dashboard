@@ -51,6 +51,7 @@ export async function quoteEmailLockReason(
   quoteId: number,
   executor: Pick<typeof db, "select"> = db,
 ): Promise<string | null> {
+  const oldest = new Date(Date.now() - IN_FLIGHT_MS);
   const waiting = await executor
     .select({ status: sentEmails.status })
     .from(sentEmails)
@@ -61,10 +62,12 @@ export async function quoteEmailLockReason(
         eq(sentEmails.contextKey, EMAIL_CONTEXT.QUOTE_SEND),
         or(
           eq(sentEmails.status, "pending_approval"),
+          // Retries refresh updatedAt, so a waiting email's age counts from its queueing.
           and(
-            inArray(sentEmails.status, ["queued", "sending"]),
-            gte(sentEmails.updatedAt, new Date(Date.now() - IN_FLIGHT_MS)),
+            eq(sentEmails.status, "queued"),
+            or(gte(sentEmails.createdAt, oldest), gte(sentEmails.approvedAt, oldest)),
           ),
+          and(eq(sentEmails.status, "sending"), gte(sentEmails.updatedAt, oldest)),
         ),
       ),
     );

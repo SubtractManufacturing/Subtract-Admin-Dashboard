@@ -192,8 +192,9 @@ export const quoteSendEmailHandler: EmailSendContextHandler = {
   async afterAccepted(row) {
     const quoteId = row.quoteId ?? quoteIdFromEntityId(row.entityId);
     const quote = await getQuote(quoteId);
+    if (!quote) throw new Error(`Quote ${quoteId} could not be read`);
     // Already Sent when the message waited for approval.
-    if (quote?.status !== "RFQ" && quote?.status !== "Draft") return;
+    if (quote.status !== "RFQ" && quote.status !== "Draft") return;
     // The customer has the offer and its payment link, so nothing may refuse this.
     const sent = await updateQuote(
       quoteId,

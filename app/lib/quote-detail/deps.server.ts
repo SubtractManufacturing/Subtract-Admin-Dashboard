@@ -4,7 +4,7 @@
  * nowhere else.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { startOfTodayInAppTz } from "~/lib/business-days";
 import { db } from "~/lib/db";
 import {
@@ -127,10 +127,19 @@ export function createQuoteDeps(): QuoteDeps {
       async linkToPart(id, quoteId, patch) {
         await db.transaction(async (tx) => {
           await lockEditableQuote(tx, quoteId);
-          await tx
+          const linked = await tx
             .update(quoteLineItems)
             .set({ ...patch, updatedAt: new Date() })
-            .where(eq(quoteLineItems.id, id));
+            .where(
+              and(
+                eq(quoteLineItems.id, id),
+                eq(quoteLineItems.quoteId, quoteId),
+                eq(quoteLineItems.isArchived, false),
+                isNull(quoteLineItems.quotePartId),
+              ),
+            )
+            .returning({ id: quoteLineItems.id });
+          if (linked.length === 0) throw new Error(`Line item ${id} already has a part or was removed`);
           await recalculateQuoteTotals(tx, quoteId);
         });
       },

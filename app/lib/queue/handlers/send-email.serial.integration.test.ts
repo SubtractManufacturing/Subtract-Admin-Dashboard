@@ -212,10 +212,13 @@ describe("exactly one email", () => {
     const quote = await seed.quote();
     const email = await seed.email({
       contextKey: "quote_send", entityType: "quote", entityId: quote.entityId, quoteId: quote.id,
-      updatedAt: new Date(Date.now() - 49 * 60 * 60_000),
+      createdAt: new Date(Date.now() - 49 * 60 * 60_000),
     });
-    expect(await quoteEmailLockReason(quote.id)).toBeNull();
+    // Waiting out maintenance must not make it look new.
+    vi.spyOn(gate, "trafficOpen").mockResolvedValueOnce(false);
     await sendEmailJob({ sentEmailId: email.id });
+    await runDue();
+    expect(await quoteEmailLockReason(quote.id)).toBeNull();
     await runUntilIdle();
     expect(sent()).toHaveLength(0);
     expect(await reloadEmail(email.id)).toMatchObject({ status: "failed", errorMessage: expect.stringMatching(/Not sent/) });

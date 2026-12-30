@@ -157,7 +157,7 @@ export async function convertQuotePartToMesh(
       };
     }
 
-    const meshKey = meshStorageKey(`quote-parts/${quotePartId}`, brepFileUrl, result.filename);
+    const meshKey = meshStorageKey(`quote-parts/${quotePartId}`, result.filename);
 
     const meshUrl = await uploadToS3(
       result.buffer,
