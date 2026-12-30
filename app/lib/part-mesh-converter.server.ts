@@ -251,7 +251,7 @@ async function updatePartConversionStatus(
     updates.meshConversionCompletedAt = new Date();
   }
 
-  await db
+  const updated = await db
     .update(parts)
     .set(updates)
     .where(
@@ -261,7 +261,9 @@ async function updatePartConversionStatus(
           ? undefined
           : sql`${parts.partFileUrl} is not distinct from ${onlyForCad}`,
       ),
-    );
+    )
+    .returning({ id: parts.id });
+  return updated.length > 0;
 }
 
 /**
@@ -300,6 +302,8 @@ export async function queueCadConversion(payload: CadConversionPayload): Promise
 export async function triggerPartMeshConversion(
   partId: string,
   fileUrl: string,
+  /** Do nothing when the part has other CAD by now. */
+  onlyForCad?: string,
 ) {
   if (!isConversionEnabled()) {
     return;
@@ -309,11 +313,11 @@ export async function triggerPartMeshConversion(
   const format = detectFileFormat(filename);
 
   if (format !== "brep") {
-    await updatePartConversionStatus(partId, "skipped");
+    await updatePartConversionStatus(partId, "skipped", undefined, undefined, onlyForCad);
     return;
   }
 
-  await updatePartConversionStatus(partId, "queued");
+  if (!(await updatePartConversionStatus(partId, "queued", undefined, undefined, onlyForCad))) return;
 
   const jobId = await queueCadConversion({
     entityType: "part",
@@ -332,6 +336,8 @@ export async function triggerPartMeshConversion(
       partId,
       "failed",
       "Failed to enqueue conversion job",
+      undefined,
+      onlyForCad,
     );
   }
 }
@@ -450,7 +456,7 @@ export async function remakeMeshForNewCad(
       updatedAt: new Date(),
     })
     .where(and(eq(parts.id, partId), eq(parts.partFileUrl, cadKey)));
-  await triggerPartMeshConversion(partId, cadKey);
+  await triggerPartMeshConversion(partId, cadKey, cadKey);
 }
 
 /**

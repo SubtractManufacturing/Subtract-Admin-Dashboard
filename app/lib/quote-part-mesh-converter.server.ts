@@ -253,7 +253,7 @@ async function updateQuotePartConversionStatus(
     updates.meshConversionCompletedAt = new Date();
   }
 
-  await db
+  const updated = await db
     .update(quoteParts)
     .set(updates)
     .where(
@@ -263,7 +263,9 @@ async function updateQuotePartConversionStatus(
           ? undefined
           : sql`${quoteParts.partFileUrl} is not distinct from ${onlyForCad}`,
       ),
-    );
+    )
+    .returning({ id: quoteParts.id });
+  return updated.length > 0;
 }
 
 /**
@@ -292,6 +294,8 @@ function getMimeTypeForMesh(filename: string): string {
 export async function triggerQuotePartMeshConversion(
   quotePartId: string,
   fileUrl: string,
+  /** Do nothing when the part has other CAD by now. */
+  onlyForCad?: string,
 ) {
   if (!isConversionEnabled()) {
     return;
@@ -301,11 +305,11 @@ export async function triggerQuotePartMeshConversion(
   const format = detectFileFormat(filename);
 
   if (format !== "brep") {
-    await updateQuotePartConversionStatus(quotePartId, "skipped");
+    await updateQuotePartConversionStatus(quotePartId, "skipped", undefined, undefined, onlyForCad);
     return;
   }
 
-  await updateQuotePartConversionStatus(quotePartId, "queued");
+  if (!(await updateQuotePartConversionStatus(quotePartId, "queued", undefined, undefined, onlyForCad))) return;
 
   const jobId = await queueCadConversion({
     entityType: "quote_part",
@@ -324,6 +328,8 @@ export async function triggerQuotePartMeshConversion(
       quotePartId,
       "failed",
       "Failed to enqueue conversion job",
+      undefined,
+      onlyForCad,
     );
   }
 }
@@ -529,7 +535,7 @@ export async function remakeMeshForNewCad(
       updatedAt: new Date(),
     })
     .where(and(eq(quoteParts.id, quotePartId), eq(quoteParts.partFileUrl, cadKey)));
-  await triggerQuotePartMeshConversion(quotePartId, cadKey);
+  await triggerQuotePartMeshConversion(quotePartId, cadKey, cadKey);
 }
 
 /**

@@ -70,7 +70,7 @@ describe("sending a quote with Stripe on", () => {
     expect((await row(quote.id)).stripePaymentLinkId).toBe(first.stripePaymentLinkId);
     await db.update(quotes).set({ total: "150.00" }).where(eq(quotes.id, quote.id));
 
-    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toEqual({ success: true });
+    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toMatchObject({ success: true });
 
     expect(chargedCents()).toEqual(["10000", "15000"]);
     const [off] = services.calls("stripe", "paymentLinks.update");
@@ -93,6 +93,14 @@ describe("sending a quote with Stripe on", () => {
     expect(await row(quote.id)).toMatchObject({ status: "Sent", total: "150.00" });
   });
 
+  it("is not marked Sent when it was repriced after its payment link was checked", async () => {
+    const quote = await world.quote({ total: "100.00" });
+    const checked = await ensureQuoteStripePaymentLink(quote.id, {});
+    await db.update(quotes).set({ total: "200.00" }).where(eq(quotes.id, quote.id));
+    expect(await transitionQuoteToSent(quote.id, {}, checked.linkTotal)).toMatchObject({ success: false });
+    expect((await row(quote.id)).status).toBe("Draft");
+  });
+
   it("reports a Stripe refusal and leaves the quote without a link", async () => {
     services.use(
       http.post("https://api.stripe.com/v1/payment_links", () =>
@@ -109,7 +117,7 @@ describe("sending a quote with Stripe off", () => {
   it("sends without a link, whatever the total", async () => {
     flags.stripe = false;
     const quote = await world.quote({ total: null });
-    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toEqual({ success: true });
+    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toMatchObject({ success: true });
     expect(await transitionQuoteToSent(quote.id, {})).toEqual({ success: true });
     expect(await row(quote.id)).toMatchObject({ status: "Sent", stripePaymentLinkId: null });
     expect(services.calls("stripe")).toEqual([]);

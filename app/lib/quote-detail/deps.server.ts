@@ -81,7 +81,7 @@ export function createQuoteDeps(): QuoteDeps {
       async transitionToSent(id, actor) {
         const ensured = await ensureQuoteStripePaymentLink(id, actor);
         if (!ensured.success) return ensured;
-        return transitionQuoteToSent(id, actor);
+        return transitionQuoteToSent(id, actor, ensured.linkTotal);
       },
       async resetToDraftForRevision(id) {
         await db.transaction(async (tx) => {

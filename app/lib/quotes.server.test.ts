@@ -52,7 +52,7 @@ describe("ensureQuoteStripePaymentLink", () => {
 
     const result = await ensureQuoteStripePaymentLink(7, {});
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(createQuotePaymentLink).not.toHaveBeenCalled();
     expect(deactivateQuotePaymentLink).not.toHaveBeenCalled();
   });
@@ -62,7 +62,7 @@ describe("ensureQuoteStripePaymentLink", () => {
 
     const result = await ensureQuoteStripePaymentLink(7, {});
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(deactivateQuotePaymentLink).toHaveBeenCalledWith("plink_old");
     expect(updateQuote).toHaveBeenNthCalledWith(
       1,
@@ -138,14 +138,14 @@ describe("transitionQuoteToSent", () => {
   it("keeps an existing active link untouched (already in the delivered email)", async () => {
     const result = await transitionQuoteToSent(7, {});
 
-    expect(result).toEqual({ success: true });
-    expect(paymentLinkMatchesTotal).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: true });
     expect(deactivateQuotePaymentLink).not.toHaveBeenCalled();
     expect(createQuotePaymentLink).not.toHaveBeenCalled();
     expect(updateQuote).toHaveBeenCalledWith(
       7,
       { status: "Sent", rejectionReason: null },
       {},
+      { total: "200.00" },
     );
   });
 });

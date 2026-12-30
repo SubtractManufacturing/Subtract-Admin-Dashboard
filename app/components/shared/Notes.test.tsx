@@ -95,7 +95,7 @@ describe("Notes", () => {
     expect(screen.getByText("Mine")).toBeVisible();
     await page.click("Edit");
     await page.user.type(screen.getByRole("textbox"), " now{Enter}");
-    expect(await screen.findByText("Mine now")).toBeVisible();
+    expect(await screen.findByText("Mine now", { ignore: "textarea" })).toBeVisible();
     expect(page.sent("updateNote")).toEqual([{ intent: "updateNote", noteId: "n1", content: "Mine now" }]);
   });
 

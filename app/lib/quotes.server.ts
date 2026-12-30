@@ -42,7 +42,7 @@ export async function validateQuoteCanBeSent(
 export async function ensureQuoteStripePaymentLink(
   quoteId: number,
   eventContext: QuoteEventContext
-): Promise<TransitionResult> {
+): Promise<TransitionResult & { linkTotal?: string | null }> {
   const stripeOn = await isStripePaymentLinksEnabled();
   if (!stripeOn) {
     return { success: true };
@@ -78,7 +78,7 @@ export async function ensureQuoteStripePaymentLink(
       if (
         await paymentLinkMatchesTotal(quote.stripePaymentLinkId, quote.total!)
       ) {
-        return { success: true };
+        return { success: true, linkTotal: quote.total };
       }
       await deactivateQuotePaymentLink(quote.stripePaymentLinkId);
     } catch (e) {
@@ -119,12 +119,14 @@ export async function ensureQuoteStripePaymentLink(
   if (!updated) {
     return { success: false, error: "Failed to save payment link" };
   }
-  return { success: true };
+  return { success: true, linkTotal: quote.total };
 }
 
 export async function transitionQuoteToSent(
   quoteId: number,
-  eventContext: QuoteEventContext
+  eventContext: QuoteEventContext,
+  /** What the quote's payment link charges: refuse when the total changed since. */
+  linkTotal?: string | null
 ): Promise<TransitionResult> {
   const preflight = await validateQuoteCanBeSent(quoteId);
   if (!preflight.success) {
@@ -160,7 +162,7 @@ export async function transitionQuoteToSent(
           rejectionReason: null,
         },
         eventContext,
-        { total: quote.total }
+        { total: linkTotal ?? quote.total }
       );
       return sent ? { success: true } : NOT_SENT;
     }
@@ -169,7 +171,8 @@ export async function transitionQuoteToSent(
   const sent = await updateQuote(
     quoteId,
     { status: "Sent", rejectionReason: null },
-    eventContext
+    eventContext,
+    { total: linkTotal ?? quote.total }
   );
   return sent ? { success: true } : NOT_SENT;
 }

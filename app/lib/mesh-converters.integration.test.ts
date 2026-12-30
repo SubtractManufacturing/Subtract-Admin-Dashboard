@@ -178,7 +178,9 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     await reviseCad(kind, id, revision);
     const { meshUrl } = await run(id, revision);
     await (kind === "part" ? deletePartMesh : deleteQuotePartMesh)(id, ...STAFF, "revision", cadKey);
-    expect((await cadState(kind, id)).mesh).toBe(meshUrl);
+    sendCadConversionJob.mockResolvedValue(null);
+    await (kind === "part" ? triggerPartMeshConversion : triggerQuotePartMeshConversion)(id, cadKey, cadKey);
+    expect(await cadState(kind, id)).toMatchObject({ mesh: meshUrl, status: "completed" });
     expect((await downloadFromS3(meshUrl!)).toString()).toBe("glTF-test-mesh");
   });
 
