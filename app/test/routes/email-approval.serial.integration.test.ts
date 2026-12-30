@@ -135,9 +135,7 @@ describe("approving", () => {
     vi.spyOn(PgBoss.prototype, "send").mockRejectedValue(new Error("queue down"));
     const response = await review(admin, email.id, "approve");
     expect(await jobs()).toHaveLength(0);
-    // Any honest outcome will do: an error, or a message that can still be approved or seen as failed.
-    const { status } = await reloadEmail(email.id);
-    expect(response.status >= 500 || status !== "queued").toBe(true);
+    expect(response.status).toBe(503);
     expect(await reloadEmail(email.id)).toMatchObject({ status: "pending_approval", approvedByUserId: null });
     vi.restoreAllMocks();
     expect((await review(admin, email.id, "approve")).status).toBe(200);

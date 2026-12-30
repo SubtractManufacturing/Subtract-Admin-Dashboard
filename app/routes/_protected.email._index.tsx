@@ -320,18 +320,22 @@ export async function action({ request }: ActionFunctionArgs) {
         headers,
       );
     }
+    let warning: string | undefined;
     if (row.entityType === "quote" && row.quoteId != null) {
       try {
-        await revertQuoteAfterPendingEmailRejection(row.quoteId, sentEmailId, {
+        const reverted = await revertQuoteAfterPendingEmailRejection(row.quoteId, sentEmailId, {
           userId: user.id,
           userEmail: user.email ?? userDetails.email ?? undefined,
         });
+        if (!reverted.success) throw new Error(reverted.error);
       } catch (e) {
         console.error("[reviewOutboundEmail:reject] revertQuote", e);
+        warning =
+          "The email was rejected, but its quote is still marked Sent. Open the quote and choose Actions > Revise Quote.";
       }
     }
     return withAuthHeaders(
-      json({ success: true, result: "rejected" as const }),
+      json({ success: true, result: "rejected" as const, warning }),
       headers,
     );
   }
@@ -659,6 +663,7 @@ function EmailRow({
     success?: boolean;
     error?: string;
     result?: string;
+    warning?: string;
   }>();
   const revalidator = useRevalidator();
   const lastRevalidatedKey = useRef<string | null>(null);
@@ -672,6 +677,7 @@ function EmailRow({
       return;
     }
     lastRevalidatedKey.current = key;
+    if (reviewFetcher.data.warning) alert(reviewFetcher.data.warning);
     revalidator.revalidate();
   }, [email.id, revalidator, reviewFetcher.data, reviewFetcher.state]);
 

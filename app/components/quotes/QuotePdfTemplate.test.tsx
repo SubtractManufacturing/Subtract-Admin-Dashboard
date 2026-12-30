@@ -143,6 +143,15 @@ it("never prints a line's internal notes", () => {
   expect(container.textContent).not.toContain("Vendor charges us $40");
 });
 
+it("prints what the customer wrote on the website, until staff change it", () => {
+  const parts = [{ ...housing, specifications: { notes: "Mask this face" } }];
+  const { container } = show({ parts, lineItems: [line({ quotePartId: "part-1", notes: "Mask this face" })] });
+  expect(container.querySelector(".part-description")?.textContent).toBe("From the drawing\nMask this face");
+  cleanup();
+  const edited = show({ parts, lineItems: [line({ quotePartId: "part-1", notes: "Mask this face (vendor: +$40)" })] });
+  expect(edited.container.textContent).not.toContain("Mask this face");
+});
+
 it("never prints the target price from a website request", () => {
   const { container } = show({ lineItems: [line({ quotePartId: "part-1", description: "Threads / features: 4-40\nTarget price: 12.5" })] });
   expect(container.querySelector(".part-description")?.textContent).toBe("Threads / features: 4-40");

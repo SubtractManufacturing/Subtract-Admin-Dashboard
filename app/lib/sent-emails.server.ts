@@ -2,7 +2,7 @@ import { db } from "./db";
 import { orders, sentEmails, users } from "./db/schema";
 import { and, asc, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { SentEmail } from "./db/schema";
-import type { EmailContextKey } from "./email/email-context-registry";
+import { EMAIL_CONTEXT, type EmailContextKey } from "./email/email-context-registry";
 
 /** Blocks a new send while one of these exists for (order, context). */
 export const ORDER_CONTEXT_BLOCKING_STATUSES = [
@@ -34,6 +34,31 @@ export async function hasBlockingOrderContextSend(
     )
     .limit(1);
   return row != null;
+}
+
+/**
+ * Why this quote's prices cannot change while an email offering them has yet to
+ * go out; null when none is waiting. The message was written when it was queued.
+ */
+export async function quoteEmailLockReason(
+  quoteId: number,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<string | null> {
+  const waiting = await executor
+    .select({ status: sentEmails.status })
+    .from(sentEmails)
+    .where(
+      and(
+        eq(sentEmails.entityType, "quote"),
+        eq(sentEmails.entityId, String(quoteId)),
+        eq(sentEmails.contextKey, EMAIL_CONTEXT.QUOTE_SEND),
+        inArray(sentEmails.status, ["queued", "sending", "pending_approval"]),
+      ),
+    );
+  if (waiting.length === 0) return null;
+  return waiting.some((email) => email.status === "pending_approval")
+    ? "An email with this quote is waiting for approval, so its line items and prices are locked. Reject that email first."
+    : "An email with this quote is about to be sent, so its line items and prices are locked. Wait until it has gone out, then choose Actions > Revise Quote.";
 }
 
 type SentEmailListItemBase = Pick<

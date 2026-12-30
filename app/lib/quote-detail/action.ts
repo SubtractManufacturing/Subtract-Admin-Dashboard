@@ -82,7 +82,7 @@ export async function runQuoteIntent(input: {
   };
 
   if (LOCKED_WITH_PRICING.has(intent)) {
-    const reason = pricingLockReason(quote);
+    const reason = pricingLockReason(quote) ?? (await deps.quotes.emailLockReason(quote.id));
     if (reason) return badRequest(reason);
   }
   if (isLockedByAcceptance(quote, intent, formData)) {

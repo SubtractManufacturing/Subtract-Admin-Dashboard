@@ -86,6 +86,15 @@ describe("order page", { timeout: 20_000 }, () => {
     expect(alert).toHaveBeenCalledWith("Failed to update order: Vendor pay is too large");
   });
 
+  it("does not open an empty Edit Order when the NDA change fails", async () => {
+    const alert = vi.fn();
+    vi.stubGlobal("alert", alert);
+    const page = setup(() => ({ error: "Database is busy" }));
+    await page.user.click(screen.getByRole("button", { name: "Mark NDA required" }));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith("Failed to update the NDA requirement: Database is busy"));
+    expect(screen.queryByText("Edit Order Information")).not.toBeInTheDocument();
+  });
+
   it("keeps the Add Line Item dialog open with the reason until the line is saved", async () => {
     let answer: unknown = { error: "Order total is too large" };
     const page = setup(() => answer);

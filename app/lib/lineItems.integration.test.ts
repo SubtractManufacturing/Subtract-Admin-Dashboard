@@ -190,6 +190,15 @@ describe("adding, editing and deleting a line", () => {
     ]);
   });
 
+  it("saves no line when the order total cannot hold it", async () => {
+    const order = await fixture.order({ totalPrice: "90000000.00" });
+    const line = await fixture.line(order.id, { quantity: 1, unitPrice: "90000000.00" });
+    await expect(createLineItem({ orderId: order.id, quantity: 1, unitPrice: "20000000.00" })).rejects.toThrow();
+    await expect(updateLineItem(line.id, { quantity: 2 })).rejects.toThrow();
+    expect(await getOrderLineItems(order.id)).toMatchObject([{ id: line.id, quantity: 1 }]);
+    expect(await total(order.id)).toBe("90000000.00");
+  });
+
   it("fails to edit a line that does not exist", async () => {
     await expect(updateLineItem(2_000_000_000, { quantity: 1 })).rejects.toThrow(/not found/);
   });

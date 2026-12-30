@@ -10,6 +10,7 @@ import {
 } from "~/lib/pdf-utils";
 import {
   addBusinessDays,
+  endOfAppCalendarDay,
   formatLeadTimeBusinessDays,
   startOfTodayInAppTz,
 } from "~/lib/business-days";
@@ -42,6 +43,20 @@ function getQuotePresetFields(
     default:
       return base;
   }
+}
+
+/**
+ * What the customer wrote about a part on the website, which the import keeps in
+ * the line's notes. Notes are internal otherwise, so once staff change them they
+ * are no longer the customer's words and do not print.
+ */
+function customerNotes(
+  item: { notes?: string | null },
+  quotePart?: { specifications?: unknown },
+): string {
+  const notes = item.notes?.trim();
+  const { notes: written } = (quotePart?.specifications ?? {}) as { notes?: unknown };
+  return notes && typeof written === "string" && written.trim() === notes ? notes : "";
 }
 
 /** Render typed-out plus/minus ("+/-", "+-", "-/+") as the ± symbol. */
@@ -220,9 +235,7 @@ export function QuotePdfTemplate({
     if (validUntil) return formatDate(validUntil);
 
     if (quote.expirationDays) {
-      const validUntilDate = new Date(issueDate);
-      validUntilDate.setDate(validUntilDate.getDate() + quote.expirationDays);
-      return formatDate(validUntilDate);
+      return formatDate(endOfAppCalendarDay(issueDate, quote.expirationDays));
     }
 
     return "14 days from Issue";
@@ -909,7 +922,10 @@ export function QuotePdfTemplate({
                     const quotePart = (quote.parts || []).find(
                       (p) => p.id === item.quotePartId
                     );
-                    const description = printedDescription(item.description, quotePart?.description);
+                    const description = [
+                      printedDescription(item.description, quotePart?.description),
+                      customerNotes(item, quotePart),
+                    ].filter(Boolean).join("\n");
                     const specs = [
                       { label: "Material", value: quotePart?.material },
                       {

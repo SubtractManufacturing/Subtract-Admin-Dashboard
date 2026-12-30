@@ -56,6 +56,7 @@ import {
   pricingLockReason,
 } from "./quote-detail/acceptance.js";
 import { createEvent } from "./events.js";
+import { quoteEmailLockReason } from "./sent-emails.server.js";
 import { isFeatureEnabled, FEATURE_FLAGS } from "./featureFlags.js";
 import { copyFile, deleteFile, extractS3Key, uploadFile } from "./s3.server.js";
 import { getEnv } from "./env.server.js";
@@ -172,10 +173,10 @@ export async function lockUnacceptedQuote(tx: Tx, quoteId: number): Promise<Quot
   return quote;
 }
 
-/** Like {@link lockUnacceptedQuote}, to change lines or prices: a sent quote must be revised first. */
+/** Like {@link lockUnacceptedQuote}, to change lines or prices: not once they were sent, or are about to be. */
 export async function lockEditableQuote(tx: Tx, quoteId: number): Promise<Quote> {
   const quote = await lockUnacceptedQuote(tx, quoteId);
-  const reason = pricingLockReason(quote);
+  const reason = pricingLockReason(quote) ?? (await quoteEmailLockReason(quoteId, tx));
   if (reason) throw new QuoteRefusal(reason);
   return quote;
 }
@@ -413,9 +414,7 @@ export async function updateQuote(
         if (!updateData.validUntil) {
           const expirationDays =
             updates.expirationDays || oldQuote.expirationDays || 14;
-          const validUntil = new Date();
-          validUntil.setDate(validUntil.getDate() + expirationDays);
-          updateData.validUntil = endOfAppCalendarDay(validUntil);
+          updateData.validUntil = endOfAppCalendarDay(new Date(), expirationDays);
         }
       }
 
@@ -466,113 +465,126 @@ export async function updateQuote(
       return { oldQuote, updatedQuote };
     });
 
-    // Log status change events
-    if (updates.status && updates.status !== oldQuote.status) {
-      await createEvent({
-        entityType: "quote",
-        entityId: id.toString(),
-        eventType: "quote_status_changed",
-        eventCategory: "status",
-        title: "Quote Status Updated",
-        description: `Quote status changed from ${oldQuote.status} to ${updates.status}`,
-        metadata: {
-          oldStatus: oldQuote.status,
-          newStatus: updates.status,
-          quoteNumber: oldQuote.quoteNumber,
-        },
-        userId: context?.userId,
-        userEmail: context?.userEmail,
-      });
-    }
-
-    // Log vendor change events
-    if (
-      updates.vendorAccountId !== undefined &&
-      updates.vendorAccountId !== oldQuote.vendorAccountId
-    ) {
-      // Fetch vendor names for the event
-      let oldVendorName = "None";
-      let newVendorName = "None";
-
-      if (oldQuote.vendorAccountId) {
-        const oldVendor = await loadAccountRecord("vendor", oldQuote.vendorAccountId);
-        if (oldVendor) {
-          oldVendorName = oldVendor.displayName;
-        }
-      }
-
-      if (updates.vendorAccountId) {
-        const newVendor = await loadAccountRecord("vendor", updates.vendorAccountId);
-        if (newVendor) {
-          newVendorName = newVendor.displayName;
-        }
-      }
-
-      await createEvent({
-        entityType: "quote",
-        entityId: id.toString(),
-        eventType: "quote_vendor_changed",
-        eventCategory: "system",
-        title: "Quote Vendor Updated",
-        description: `Quote vendor changed from ${oldVendorName} to ${newVendorName}`,
-        metadata: {
-          oldVendorId: oldQuote.vendorAccountId,
-          newVendorId: updates.vendorAccountId,
-          oldVendorName,
-          newVendorName,
-          quoteNumber: oldQuote.quoteNumber,
-        },
-        userId: context?.userId,
-        userEmail: context?.userEmail,
-      });
-    }
-
-    // Log customer change events
-    if (
-      updates.customerAccountId !== undefined &&
-      updates.customerAccountId !== oldQuote.customerAccountId
-    ) {
-      // Fetch customer names for the event
-      let oldCustomerName = "Unknown";
-      let newCustomerName = "Unknown";
-
-      if (oldQuote.customerAccountId) {
-        const oldCustomer = await loadAccountRecord("customer", oldQuote.customerAccountId);
-        if (oldCustomer) {
-          oldCustomerName = oldCustomer.displayName;
-        }
-      }
-
-      if (updates.customerAccountId) {
-        const newCustomer = await loadAccountRecord("customer", updates.customerAccountId);
-        if (newCustomer) {
-          newCustomerName = newCustomer.displayName;
-        }
-      }
-
-      await createEvent({
-        entityType: "quote",
-        entityId: id.toString(),
-        eventType: "quote_customer_changed",
-        eventCategory: "system",
-        title: "Quote Customer Updated",
-        description: `Quote customer changed from ${oldCustomerName} to ${newCustomerName}`,
-        metadata: {
-          oldCustomerId: oldQuote.customerAccountId,
-          newCustomerId: updates.customerAccountId,
-          oldCustomerName,
-          newCustomerName,
-          quoteNumber: oldQuote.quoteNumber,
-        },
-        userId: context?.userId,
-        userEmail: context?.userEmail,
-      });
-    }
+    // The change is saved: a missing history entry must not report it as refused.
+    await recordQuoteChanges(oldQuote, updates, context).catch((error) =>
+      console.error(`Error recording changes to quote ${id}:`, error),
+    );
 
     return updatedQuote;
   } catch (error) {
     console.error("Error updating quote:", error);
     return null;
+  }
+}
+
+/** The timeline entries for a new status, vendor or customer. */
+async function recordQuoteChanges(
+  oldQuote: Quote,
+  updates: Partial<QuoteInput>,
+  context?: QuoteEventContext
+): Promise<void> {
+  const { id } = oldQuote;
+  // Log status change events
+  if (updates.status && updates.status !== oldQuote.status) {
+    await createEvent({
+      entityType: "quote",
+      entityId: id.toString(),
+      eventType: "quote_status_changed",
+      eventCategory: "status",
+      title: "Quote Status Updated",
+      description: `Quote status changed from ${oldQuote.status} to ${updates.status}`,
+      metadata: {
+        oldStatus: oldQuote.status,
+        newStatus: updates.status,
+        quoteNumber: oldQuote.quoteNumber,
+      },
+      userId: context?.userId,
+      userEmail: context?.userEmail,
+    });
+  }
+
+  // Log vendor change events
+  if (
+    updates.vendorAccountId !== undefined &&
+    updates.vendorAccountId !== oldQuote.vendorAccountId
+  ) {
+    // Fetch vendor names for the event
+    let oldVendorName = "None";
+    let newVendorName = "None";
+
+    if (oldQuote.vendorAccountId) {
+      const oldVendor = await loadAccountRecord("vendor", oldQuote.vendorAccountId);
+      if (oldVendor) {
+        oldVendorName = oldVendor.displayName;
+      }
+    }
+
+    if (updates.vendorAccountId) {
+      const newVendor = await loadAccountRecord("vendor", updates.vendorAccountId);
+      if (newVendor) {
+        newVendorName = newVendor.displayName;
+      }
+    }
+
+    await createEvent({
+      entityType: "quote",
+      entityId: id.toString(),
+      eventType: "quote_vendor_changed",
+      eventCategory: "system",
+      title: "Quote Vendor Updated",
+      description: `Quote vendor changed from ${oldVendorName} to ${newVendorName}`,
+      metadata: {
+        oldVendorId: oldQuote.vendorAccountId,
+        newVendorId: updates.vendorAccountId,
+        oldVendorName,
+        newVendorName,
+        quoteNumber: oldQuote.quoteNumber,
+      },
+      userId: context?.userId,
+      userEmail: context?.userEmail,
+    });
+  }
+
+  // Log customer change events
+  if (
+    updates.customerAccountId !== undefined &&
+    updates.customerAccountId !== oldQuote.customerAccountId
+  ) {
+    // Fetch customer names for the event
+    let oldCustomerName = "Unknown";
+    let newCustomerName = "Unknown";
+
+    if (oldQuote.customerAccountId) {
+      const oldCustomer = await loadAccountRecord("customer", oldQuote.customerAccountId);
+      if (oldCustomer) {
+        oldCustomerName = oldCustomer.displayName;
+      }
+    }
+
+    if (updates.customerAccountId) {
+      const newCustomer = await loadAccountRecord("customer", updates.customerAccountId);
+      if (newCustomer) {
+        newCustomerName = newCustomer.displayName;
+      }
+    }
+
+    await createEvent({
+      entityType: "quote",
+      entityId: id.toString(),
+      eventType: "quote_customer_changed",
+      eventCategory: "system",
+      title: "Quote Customer Updated",
+      description: `Quote customer changed from ${oldCustomerName} to ${newCustomerName}`,
+      metadata: {
+        oldCustomerId: oldQuote.customerAccountId,
+        newCustomerId: updates.customerAccountId,
+        oldCustomerName,
+        newCustomerName,
+        quoteNumber: oldQuote.quoteNumber,
+      },
+      userId: context?.userId,
+      userEmail: context?.userEmail,
+    });
   }
 }
 

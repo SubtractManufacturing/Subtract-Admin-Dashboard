@@ -10,12 +10,15 @@ import postgres from "postgres";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/lib/db";
-import { emailTemplates, eventLogs, quotes, sentEmailAttachments } from "~/lib/db/schema";
+import { emailTemplates, eventLogs, quoteLineItems, quotes, sentEmailAttachments, sentEmails } from "~/lib/db/schema";
 import type { QuoteCreationMetadataV1 } from "~/lib/quotes/creation-metadata";
 import { QUEUES } from "~/lib/queue/types";
+import { createQuoteLineItem } from "~/lib/quotes";
+import { quoteEmailLockReason } from "~/lib/sent-emails.server";
 import { emailEntities, emailsFor, ownEmailConfig, seedSender } from "~/test/email-fixtures";
 import { mockServices } from "~/test/mocks/server";
 import { useQueue as testQueue } from "~/test/queue-harness";
+import { backendPid, waitUntilBlocking } from "~/test/quotes-fixtures";
 import {
   enqueueOutboundSystemEmail,
   enqueueOutboundUserEmail,
@@ -201,6 +204,33 @@ describe("queueing a quote email", () => {
     expect(await emailsFor("quote", quote.id)).toEqual([]);
   });
 
+  it("keeps the prices it offers until it has gone out or failed", async () => {
+    await config.createTemplate("quote_send");
+    const quote = await seed.quote();
+    const addLine = () => createQuoteLineItem(quote.id, { name: "Rush", quantity: 1, unitPrice: 100 });
+    expect(await enqueueOutboundUserEmail(await quoteInput(quote))).toMatchObject({ ok: true });
+    expect(await addLine()).toBeNull();
+    expect(await quoteEmailLockReason(quote.id)).toMatch(/about to be sent/);
+
+    await db.update(sentEmails).set({ status: "failed" }).where(eq(sentEmails.entityId, quote.entityId));
+    expect(await addLine()).not.toBeNull();
+    await db.delete(quoteLineItems).where(eq(quoteLineItems.quoteId, quote.id));
+  });
+
+  it("is refused when the price changes while it is being written", async () => {
+    await config.createTemplate("quote_send");
+    const quote = await seed.quote();
+    const input = await quoteInput(quote);
+    let sending!: ReturnType<typeof enqueueOutboundUserEmail>;
+    await db.transaction(async (tx) => {
+      await tx.update(quotes).set({ total: "200.00" }).where(eq(quotes.id, quote.id));
+      sending = enqueueOutboundUserEmail(input);
+      await waitUntilBlocking(await backendPid(tx));
+    });
+    expect(await sending).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/prices changed/) });
+    expect(await queuedIds()).toEqual([]);
+  });
+
   it("asks staff to configure a template when there is none", async () => {
     const quote = await seed.quote();
     await expect(enqueueOutboundUserEmail(await quoteInput(quote))).resolves.toMatchObject({
@@ -330,7 +360,8 @@ describe("one click, one email", () => {
     await config.createTemplate("quote_send");
     const quote = await seed.quote();
     const input = await quoteInput(quote);
-    const results = await whileInsertsCollide(2, () =>
+    // The other one waits for the quote.
+    const results = await whileInsertsCollide(1, () =>
       Promise.allSettled([enqueueOutboundUserEmail(input), enqueueOutboundUserEmail(input)]),
     );
     expect(results.filter((result) => result.status === "fulfilled" && result.value.ok)).toHaveLength(1);
@@ -390,7 +421,7 @@ describe("one click, one email", () => {
     await config.createTemplate("quote_send");
     const quote = await seed.quote();
     const inputs = [await quoteInput(quote), await quoteInput(quote)];
-    const results = await whileInsertsCollide(2, () => Promise.all(inputs.map((input) => enqueueOutboundUserEmail(input))));
+    const results = await whileInsertsCollide(1, () => Promise.all(inputs.map((input) => enqueueOutboundUserEmail(input))));
     expect(results.filter((result) => !result.ok)).toMatchObject([{ status: 429 }]);
     expect(await emailsFor("quote", quote.id)).toHaveLength(1);
   });

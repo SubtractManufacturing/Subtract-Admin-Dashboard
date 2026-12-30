@@ -69,6 +69,7 @@ vi.mock("~/lib/db", () => {
       from: vi.fn(() => chain),
       where: vi.fn(() => chain),
       limit: vi.fn(() => p),
+      for: vi.fn(() => p),
       then: p.then.bind(p),
       catch: p.catch.bind(p),
       finally: p.finally.bind(p),

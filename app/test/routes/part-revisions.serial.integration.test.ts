@@ -15,6 +15,7 @@ import * as quoteRestore from "~/routes/_protected.quote-parts.$quotePartId.rest
 import * as quoteRevise from "~/routes/_protected.quote-parts.$quotePartId.revise";
 import * as quoteVersions from "~/routes/_protected.quote-parts.$quotePartId.versions";
 import { mockServices } from "~/test/mocks/server";
+import { backendPid, waitUntilBlocking } from "~/test/quotes-fixtures";
 import { callAction, callLoader, seedStaff } from "~/test/route-harness";
 import { fetchSigned, routeRecords, storedText, storeText } from "~/test/route-records";
 
@@ -116,6 +117,21 @@ it("an accepted quote's CAD can be neither revised nor rolled back", async () =>
   }
   expect(await kind.read(id)).toEqual(before);
   expect(await routes.versions(id)).toHaveLength(2);
+});
+
+it("a CAD upload that is still running when the quote is accepted changes nothing", async () => {
+  const kind = kinds["quote part"];
+  const routes = using(kind);
+  const { id } = await routes.withCad();
+  const before = await kind.read(id);
+  let revising!: ReturnType<typeof routes.revise>;
+  await db.transaction(async (tx) => {
+    await tx.update(quotes).set({ status: "Accepted" }).where(eq(quotes.id, Number(before.page.id)));
+    revising = routes.revise(id, file("rev B", "bracket.step"));
+    await waitUntilBlocking(await backendPid(tx));
+  });
+  expect((await revising).status).toBe(400);
+  expect(await kind.read(id)).toEqual(before);
 });
 
 describe.each(Object.entries(kinds))("CAD revisions of an %s", (_name, kind) => {

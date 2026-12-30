@@ -5,6 +5,7 @@ import {
   sentEmails,
   sentEmailAttachments,
   type SentEmailEntityType,
+  quotes,
 } from "~/lib/db/schema";
 import { isUniqueViolation } from "~/lib/db/unique-violation";
 import { getEmailSettings } from "~/lib/email/templates.server";
@@ -154,6 +155,8 @@ async function storeAndQueue(input: {
   attachmentIds: string[];
   settings: Awaited<ReturnType<typeof getEmailSettings>>;
   content: Extract<BuildEmailContentResult, { ok: true }>;
+  /** The quote total the content was written for, when it offers one. */
+  quotedTotal?: string | null;
 }): Promise<EnqueueOutboundEmailResult> {
   const {
     source,
@@ -167,6 +170,7 @@ async function storeAndQueue(input: {
     attachmentIds,
     settings,
     content,
+    quotedTotal,
   } = input;
 
   const quoteIdForRow =
@@ -199,6 +203,20 @@ async function storeAndQueue(input: {
   let sentEmailId: number;
   try {
     sentEmailId = await db.transaction(async (tx) => {
+      if (contextKey === EMAIL_CONTEXT.QUOTE_SEND && quoteIdForRow !== null) {
+        // From here on the waiting email locks the prices (quoteEmailLockReason).
+        const [quote] = await tx
+          .select({ total: quotes.total })
+          .from(quotes)
+          .where(eq(quotes.id, quoteIdForRow))
+          .for("update");
+        if (quote?.total !== quotedTotal) {
+          throw new EnqueueRefusedError(
+            409,
+            "The quote's prices changed while this email was being prepared. Check the quote and send it again.",
+          );
+        }
+      }
       const [row] = await tx
         .insert(sentEmails)
         .values(message)
@@ -429,6 +447,17 @@ export async function enqueueOutboundUserEmail(
 
   const settings = await getEmailSettings();
 
+  // Read before the content is written, so a change in between shows.
+  const quotedTotal =
+    contextKey === EMAIL_CONTEXT.QUOTE_SEND
+      ? (
+          await db
+            .select({ total: quotes.total })
+            .from(quotes)
+            .where(eq(quotes.id, Number.parseInt(entityId, 10)))
+        )[0]?.total
+      : undefined;
+
   const contentResult = await buildEmailContent({
     auth,
     contextKey,
@@ -442,6 +471,7 @@ export async function enqueueOutboundUserEmail(
   }
 
   return storeAndQueue({
+    quotedTotal,
     source: "user",
     auth,
     handler,

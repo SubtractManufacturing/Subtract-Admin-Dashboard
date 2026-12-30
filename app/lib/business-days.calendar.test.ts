@@ -10,12 +10,10 @@ import {
   formatLeadTimeBusinessDays,
   fromAppCalendarDate,
   getAppCalendarParts,
-  getNextBusinessDay,
   isBusinessDay,
   leadTimeOptionToBusinessDays,
   parseAppCalendarDateString,
   parseAppInstant,
-  signedBusinessDaysBetween,
   startOfTodayInAppTz,
   toAppCalendarDate,
   toAppCalendarDateIsoString,
@@ -106,6 +104,11 @@ describe("calendar days in New York", () => {
   });
 });
 
+it("ends a validity window on the right day when the clocks change in between", () => {
+  // 11:30 pm on March 7 in New York; the clocks change on the 8th.
+  expect(endOfAppCalendarDay("2026-03-08T04:30:00Z", 1).toISOString()).toBe("2026-03-09T03:59:59.999Z");
+});
+
 describe("working days", () => {
   // OPM federal holidays for 2026.
   it.each([
@@ -147,7 +150,7 @@ describe("working days", () => {
   it("counts from the ET day an order was placed, whatever the hour", () => {
     // 11:30 pm Monday in New York is already Tuesday in UTC.
     expect(iso(addBusinessDays("2026-06-09T03:30:00Z", 1))).toBe("2026-06-09");
-    expect(iso(getNextBusinessDay("2026-06-13T03:30:00Z"))).toBe("2026-06-15");
+    expect(() => addBusinessDays("2026-06-09T03:30:00Z", -1)).toThrow();
   });
 
   it.each([
@@ -185,11 +188,6 @@ describe("working days", () => {
     );
   });
 
-  it("signedBusinessDaysBetween counts backwards for past dates", () => {
-    expect(signedBusinessDaysBetween(day("2026-06-10"), day("2026-06-11"))).toBe(1);
-    expect(signedBusinessDaysBetween(day("2026-06-11"), day("2026-06-10"))).toBe(-1);
-  });
-
   describe("until a delivery date", () => {
     beforeEach(() => vi.useFakeTimers());
     it.each([
@@ -215,6 +213,7 @@ describe("lead time text", () => {
   });
 
   it("maps the calculator's choices, using the longest for anything unknown", () => {
+    expect(leadTimeOptionToBusinessDays("3-5 Days")).toEqual({ min: 3, max: 5 });
     expect(leadTimeOptionToBusinessDays("5-7 Days")).toEqual({ min: 5, max: 7 });
     expect(leadTimeOptionToBusinessDays("whenever")).toEqual({ min: 7, max: 12 });
   });

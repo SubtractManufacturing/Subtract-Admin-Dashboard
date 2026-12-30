@@ -138,7 +138,10 @@ async function addOrPromoteLineItem(
         },
         ctx.actor,
       );
-      if (!created) return badRequest(NOT_SAVED);
+      if (!created) {
+        if (quotePartId) await ctx.deps.parts.archive(quotePartId);
+        return badRequest(NOT_SAVED);
+      }
     }
 
     await ctx.deps.quotes.recalculateTotals(ctx.quote.id);

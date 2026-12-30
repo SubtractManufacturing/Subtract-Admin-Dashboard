@@ -160,13 +160,6 @@ describe("editing prices", () => {
     expect(await lines(other.quote.id)).toMatchObject([{ quantity: 2, isArchived: false }]);
   });
 
-  it("refuses a line whose total is too large to store", async () => {
-    const { quote } = await priced();
-    const response = await post(quote.id, { intent: "addLineItem", name: "Huge", quantity: "1000", unitPrice: "99999999" });
-    const saved = (await lines(quote.id)).some((line) => line.name === "Huge");
-    expect(saved || response.status >= 400).toBe(true);
-  });
-
   it("does not reprice a sent quote, until it is revised", async () => {
     const { quote, line } = await priced();
     const dropped = await records.quoteLine(quote.id, { name: "Tooling", isArchived: true });

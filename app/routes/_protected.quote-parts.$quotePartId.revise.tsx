@@ -10,6 +10,7 @@ import { canUserUploadCadRevision } from "~/lib/featureFlags";
 import { createCadVersion, getLatestVersionNumber, backfillExistingCadFile } from "~/lib/cadVersions";
 import { handleCadRevision } from "~/lib/quote-part-mesh-converter.server";
 import { extractS3Key, uploadFile } from "~/lib/s3.server";
+import { deleteUnreferencedFile } from "~/lib/attachments";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
 import { quoteParts, quotes } from "~/lib/db/schema";
@@ -56,6 +57,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
   }
 
+  let uploadedKey: string | null = null;
   try {
     // Parse multipart form data
     const uploadHandler = unstable_createMemoryUploadHandler({
@@ -110,6 +112,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       contentType: file.type || "application/octet-stream",
       fileName: sanitizedFileName,
     });
+    uploadedKey = s3Key;
 
     // Create version record
     const version = await createCadVersion(
@@ -192,6 +195,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
       versionId: version.id,
     });
   } catch (error) {
+    if (error instanceof Error && error.message === ACCEPTED_QUOTE_ERROR) {
+      // Accepted while this request ran.
+      await deleteUnreferencedFile(uploadedKey);
+      return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
+    }
     console.error("Error uploading CAD revision:", error);
     return json({
       error: error instanceof Error ? error.message : "Failed to upload revision",

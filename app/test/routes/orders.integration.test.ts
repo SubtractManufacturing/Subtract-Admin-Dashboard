@@ -206,13 +206,9 @@ describe("order lines", () => {
     const { order, number, customer } = await placed();
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     const realTransaction = db.transaction.bind(db);
-    const insert = db.insert.bind(db);
     const stored: string[] = [];
-    // The line is written last; by then the file, the part and the drawing exist.
-    const spy = vi.spyOn(db, "insert").mockImplementation(((table: Parameters<typeof insert>[0]) => {
-      if (table === orderLineItems) throw new Error("connection lost");
-      return insert(table);
-    }) as typeof db.insert);
+    // The line is written last, and refused because the order total cannot hold it.
+    // By then the file, the part and the drawing exist.
     const seen = vi.spyOn(db, "transaction").mockImplementation((async (run: Parameters<typeof realTransaction>[0]) => {
       if (stored.length === 0) {
         const made = (await db.select().from(parts).where(eq(parts.customerAccountId, customer.id))).filter((entry) => entry.partName === "Plate");
@@ -224,10 +220,10 @@ describe("order lines", () => {
       return realTransaction(run);
     }) as typeof db.transaction);
     const response = await post(number, {
-      intent: "createLineItemWithUpload", name: "Plate", quantity: "1", unitPrice: "10", file: file("solid", "undo.step"),
+      intent: "createLineItemWithUpload", name: "Plate", quantity: "1", unitPrice: "99999999.99", file: file("solid", "undo.step"),
       drawingCount: "1", drawing_0: file("dwg", "undo.png", "image/png"),
     });
-    for (const mock of [spy, seen, quiet]) mock.mockRestore();
+    for (const mock of [seen, quiet]) mock.mockRestore();
 
     expect(response.status).toBe(500);
     expect(stored).toHaveLength(2);

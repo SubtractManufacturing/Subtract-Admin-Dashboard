@@ -129,6 +129,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       restoredVersion: versionToRestore.version,
     });
   } catch (error) {
+    if (error instanceof Error && error.message === ACCEPTED_QUOTE_ERROR) {
+      // Accepted while this request ran.
+      return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
+    }
     console.error("Error restoring CAD version:", error);
     return json({
       error: error instanceof Error ? error.message : "Failed to restore version",

@@ -170,6 +170,7 @@ export default function OrderDetailPage() {
     useState<number | null>(null);
   const notesFetcher = useFetcher();
   const orderEditFetcher = useFetcher();
+  const ndaFetcher = useFetcher();
   const trackingFetcher = useFetcher<OrderTrackingActionData>();
   const drawingFetcher = useFetcher();
   const drawingDeleteFetcher = useFetcher();
@@ -320,6 +321,12 @@ export default function OrderDetailPage() {
     if (!error) return;
     alert(`Failed to update order: ${error}`);
     setEditOrderModalOpen(true);
+  });
+
+  // Its own fetcher: a failure must not open Edit Order, which was never filled in.
+  useFetcherResult(ndaFetcher, (result) => {
+    const { error } = result as { error?: string };
+    if (error) alert(`Failed to update the NDA requirement: ${error}`);
   });
 
   const handleDrawingUpload = useCallback(
@@ -1098,13 +1105,13 @@ export default function OrderDetailPage() {
         <div className="px-4 sm:px-6 lg:px-10 py-6 space-y-6">
           <div className="flex flex-col gap-3">
             <NdaRequiredBanner required={order.ndaRequired} />
-            <orderEditFetcher.Form method="post">
+            <ndaFetcher.Form method="post">
               <input type="hidden" name="intent" value="updateNdaRequired" />
               <input type="hidden" name="ndaRequired" value={String(!order.ndaRequired)} />
               <button type="submit" className="text-sm font-medium text-blue-600 hover:text-blue-800 dark:text-blue-400">
                 {order.ndaRequired ? "Remove NDA requirement" : "Mark NDA required"}
               </button>
-            </orderEditFetcher.Form>
+            </ndaFetcher.Form>
           </div>
           {/* Archived Notice Bar */}
           {order.status === "Archived" && (

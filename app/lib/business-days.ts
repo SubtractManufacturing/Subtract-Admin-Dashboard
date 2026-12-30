@@ -149,14 +149,6 @@ export function isBusinessDay(date: AppInstantInput): boolean {
   );
 }
 
-export function getNextBusinessDay(date: AppInstantInput): Date {
-  let current = toAppCalendarDate(date);
-  do {
-    current = addCalendarDays(current, 1);
-  } while (!isBusinessDay(current));
-  return current;
-}
-
 function addCalendarDays(instant: Date, days: number): Date {
   const { year, month, day } = getEtParts(instant);
   const base = new Date(Date.UTC(year, month - 1, day + days, 12, 0, 0, 0));
@@ -164,8 +156,8 @@ function addCalendarDays(instant: Date, days: number): Date {
 }
 
 /** The last instant of an ET calendar day, for "valid until" dates that include that day. */
-export function endOfAppCalendarDay(instant: AppInstantInput): Date {
-  return new Date(addCalendarDays(toAppCalendarDate(instant), 1).getTime() - 1);
+export function endOfAppCalendarDay(instant: AppInstantInput, daysLater = 0): Date {
+  return new Date(addCalendarDays(toAppCalendarDate(instant), daysLater + 1).getTime() - 1);
 }
 
 export function startOfTodayInAppTz(): Date {
@@ -220,7 +212,6 @@ export function businessDaysFrom(
 }
 
 /** Signed business days from start to end (negative when end is before start). */
-export const signedBusinessDaysBetween = businessDaysFrom;
 
 /** Business days from today (ET) to target; negative if target is in the past. */
 export function businessDaysUntil(target: AppInstantInput): number {

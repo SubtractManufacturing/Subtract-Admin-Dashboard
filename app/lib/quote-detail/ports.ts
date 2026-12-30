@@ -55,6 +55,8 @@ export type QuotesPort = {
   ): Promise<{ success: boolean; error?: string }>;
   /** Revision: back to Draft and forget the Stripe payment link. */
   resetToDraftForRevision(id: number): Promise<void>;
+  /** Why a waiting email keeps the prices as they are; null when none does. */
+  emailLockReason(id: number): Promise<string | null>;
   recalculateTotals(id: number): Promise<unknown>;
   savePriceCalculation(
     data: Record<string, unknown>,
@@ -150,6 +152,8 @@ export type QuotePartsPort = {
     tolerance: string | null;
     finish: string | null;
   }): Promise<{ id: string }>;
+  /** Take a part without a line off the quote, which could not be accepted with it. */
+  archive(id: string): Promise<void>;
   /** Make a drawing-only part viewable (placeholder CAD/mesh from the primary drawing). */
   ensureDrawingOnlyAssets(
     quotePartId: string,

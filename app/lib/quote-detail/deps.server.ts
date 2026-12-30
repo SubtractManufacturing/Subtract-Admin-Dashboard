@@ -48,6 +48,7 @@ import {
   ensureQuoteStripePaymentLink,
   transitionQuoteToSent,
 } from "~/lib/quotes.server";
+import { quoteEmailLockReason } from "~/lib/sent-emails.server";
 import { createPriceCalculation } from "~/lib/quotePriceCalculations";
 import {
   ensureDrawingOnlyQuotePartAssets,
@@ -96,6 +97,7 @@ export function createQuoteDeps(): QuoteDeps {
             .where(eq(quotesTable.id, id));
         });
       },
+      emailLockReason: (id) => quoteEmailLockReason(id),
       recalculateTotals: calculateQuoteTotals,
       savePriceCalculation: (data, userId) =>
         createPriceCalculation(data as NewPriceCalculation, userId as string),
@@ -162,6 +164,13 @@ export function createQuoteDeps(): QuoteDeps {
           })
           .returning();
         return row;
+      },
+      async archive(id) {
+        const now = new Date();
+        await db
+          .update(quoteParts)
+          .set({ isArchived: true, archivedAt: now, updatedAt: now })
+          .where(eq(quoteParts.id, id));
       },
       ensureDrawingOnlyAssets: (quotePartId, primary) =>
         ensureDrawingOnlyQuotePartAssets(quotePartId, {
