@@ -1,5 +1,14 @@
 import type { EventLog } from "~/lib/events";
 
+/** Who did it, keeping portal members apart from staff using the Dev preview. */
+export function eventSource(
+  event: Pick<EventLog, "portalUserId" | "metadata">,
+): string | null {
+  if (event.portalUserId) return "Vendor portal";
+  const { source } = (event.metadata ?? {}) as { source?: unknown };
+  return source === "staff" ? "Dev preview" : null;
+}
+
 /**
  * Transforms event titles and descriptions for the timeline component
  * to be more concise and contextual since the timeline is already scoped

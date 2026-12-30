@@ -1,5 +1,5 @@
 import { Link, useLocation } from "@remix-run/react";
-import { ListChecks } from "lucide-react";
+import { History, ListChecks } from "lucide-react";
 
 interface AdminNavItem {
   to: string;
@@ -47,6 +47,11 @@ const adminNavItems: AdminNavItem[] = [
         />
       </svg>
     ),
+  },
+  {
+    to: "/admin/access-history",
+    label: "Access History",
+    icon: <History size={20} strokeWidth={1.5} aria-hidden />,
   },
   {
     to: "/admin/rfq-intake",
@@ -189,7 +194,7 @@ export default function AdminSidebar({ stripeEnabled, outboundEmailEnabled }: Ad
   if (outboundEmailEnabled) navItems.push(emailNavItem);
 
   return (
-    <aside className="fixed left-0 top-0 z-50 flex h-screen w-64 flex-col border-r border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+    <aside className="z-50 border-b border-gray-200 bg-white md:fixed md:left-0 md:top-0 md:flex md:h-screen md:w-64 md:flex-col md:border-b-0 md:border-r dark:border-slate-700 dark:bg-slate-900">
       {/* Back to app */}
       <div className="flex h-14 items-center border-b border-gray-200 px-4 dark:border-slate-700">
         <Link
@@ -214,13 +219,14 @@ export default function AdminSidebar({ stripeEnabled, outboundEmailEnabled }: Ad
       </div>
 
       {/* Nav */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4">
-        <ul className="space-y-0.5">
+      <nav className="overflow-x-auto px-3 py-2 md:flex-1 md:overflow-y-auto md:py-4">
+        <ul className="flex gap-1 md:block md:space-y-0.5">
           {navItems.map((item) => (
             <li key={item.to}>
               <Link
                 to={item.to}
-                className={`relative flex items-center gap-3 rounded-md px-3 py-2 text-sm no-underline transition-colors ${
+                aria-current={isActive(item.to, item.end) ? "page" : undefined}
+                className={`relative flex items-center gap-3 whitespace-nowrap rounded-md px-3 py-2 text-sm no-underline transition-colors ${
                   isActive(item.to, item.end)
                     ? "font-medium text-gray-900 dark:text-white"
                     : "font-normal text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"

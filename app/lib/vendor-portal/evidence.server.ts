@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "~/lib/db";
-import { attachments, orderAttachments, eventLogs } from "~/lib/db/schema";
+import {
+  attachments,
+  orderAttachments,
+  eventLogs,
+  portalOrderChanges,
+} from "~/lib/db/schema";
 import { complete, evidenceFields, stages, type Evidence } from "./stages";
 
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -55,6 +60,11 @@ export async function jobEvidence(
         sql`not exists (select 1 from event_logs later where later.entity_type='order'
        and later.entity_id=${eventLogs.entityId} and later.event_type in ('status_change','vendor_assigned')
        and later.created_at > ${eventLogs.createdAt})`,
+        // The portal role can't read those events, only this view of them. The
+        // view is empty for staff, so the Dev preview relies on the check above.
+        sql`not exists (select 1 from ${portalOrderChanges} where ${portalOrderChanges.entityId}=${eventLogs.entityId}
+       and ${portalOrderChanges.eventType} in ('status_change','vendor_assigned')
+       and ${portalOrderChanges.createdAt} > ${eventLogs.createdAt})`,
       ),
     )
     .orderBy(desc(eventLogs.createdAt));

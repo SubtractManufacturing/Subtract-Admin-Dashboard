@@ -1,9 +1,11 @@
 import { LoaderFunctionArgs, redirect } from "@remix-run/node";
 import { createServerClient } from "~/lib/supabase.server";
 import { withAuthHeaders } from "~/lib/auth.server";
+import { refusePortalHost } from "~/lib/portal/origin.server";
 import { getSafeRedirectUrl, isAllowedAuthRedirect } from "~/lib/url-validator";
 
 export async function loader({ request }: LoaderFunctionArgs) {
+  refusePortalHost(request);
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const token_hash = url.searchParams.get("token_hash");

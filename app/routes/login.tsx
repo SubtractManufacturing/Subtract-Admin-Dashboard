@@ -7,8 +7,10 @@ import { styles } from "~/utils/tw-styles";
 import { loginRateLimiter } from "~/lib/rate-limiter";
 import { createLoginAuditLog } from "~/lib/audit-log";
 import { getSafeRedirectUrl } from "~/lib/url-validator";
+import { refusePortalHost } from "~/lib/portal/origin.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
+  refusePortalHost(request);
   const url = new URL(request.url);
   const error = url.searchParams.get("error");
   const next = url.searchParams.get("next");
@@ -16,6 +18,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
+  refusePortalHost(request);
   const formData = await request.formData();
   const email = formData.get("email") as string;
   const password = formData.get("password") as string;

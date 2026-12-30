@@ -1,3 +1,4 @@
+import { Link } from "@remix-run/react";
 import { useState } from "react";
 
 import { MergeDirectionArrow } from "~/components/customers/MergeDirectionArrow";
@@ -20,6 +21,30 @@ type Props = {
 
 const plural = (count: number, singular: string, pluralForm = `${singular}s`) =>
   `${count} ${count === 1 ? singular : pluralForm}`;
+
+const WARNING_CLASSES =
+  "rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100 [overflow-wrap:anywhere]";
+
+const MAX_ORDER_LINKS = 10;
+
+function OrderLinks({ label, numbers }: { label: string; numbers: string[] }) {
+  if (numbers.length === 0) return null;
+  const hidden = numbers.length - MAX_ORDER_LINKS;
+  return (
+    <li>
+      {label}:{" "}
+      {numbers.slice(0, MAX_ORDER_LINKS).map((number, index) => (
+        <span key={number}>
+          {index > 0 && ", "}
+          <Link to={`/orders/${number}`} target="_blank" rel="noreferrer" className="underline">
+            {number}
+          </Link>
+        </span>
+      ))}
+      {hidden > 0 && ` and ${hidden} more`}
+    </li>
+  );
+}
 
 const CELL_CLASSES =
   "block h-full rounded-md border border-gray-200 bg-white pl-8 pr-2 py-2 text-sm text-gray-900 transition-colors hover:bg-gray-50 " +
@@ -146,7 +171,7 @@ export function CustomerMergeReview({
         />
       </div>
 
-      <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100 [overflow-wrap:anywhere]">
+      <p className={WARNING_CLASSES}>
         <strong>{identify(preview.merged)}</strong> will be merged into{" "}
         <strong>{identify(preview.survivor)}</strong> and archived. This cannot be
         undone from the app.
@@ -157,6 +182,60 @@ export function CustomerMergeReview({
             <li key={line}>{line}</li>
           ))}
         </ul>
+      )}
+
+      {preview.strandedVendorWork && (
+        <div role="note" aria-label="Open vendor work" className={WARNING_CLASSES}>
+          <p className="font-semibold">Resolve open vendor work before merging</p>
+          <ul className="mt-1 list-disc pl-5">
+            <OrderLinks label="Pending Dibs" numbers={preview.strandedVendorWork.holds} />
+            <OrderLinks label="Unanswered reports" numbers={preview.strandedVendorWork.reports} />
+            <OrderLinks label="Unfinished Orders" numbers={preview.strandedVendorWork.orders} />
+          </ul>
+          <p className="mt-1">
+            Unfinished Orders move to {identify(preview.survivor)}. Dibs, reports, notices, and
+            the shop&apos;s uploaded documents, evidence and packing slips stay with{" "}
+            {identify(preview.merged)}&apos;s archived account, where{" "}
+            {identify(preview.survivor)} can&apos;t see them in the portal. Decide Dibs, answer
+            reports and finish these Orders first where you can.
+          </p>
+        </div>
+      )}
+
+      {!!preview.portalAccessLost?.length && (
+        <div
+          role="note"
+          aria-label="Portal access"
+          className={WARNING_CLASSES}
+        >
+          <p className="font-semibold">This merge ends portal access</p>
+          <ul className="mt-1 list-disc pl-5">
+            {preview.portalAccessLost.map(({ accountId, type, people, invitations }) => (
+              <li key={accountId}>
+                {identify(preview.merged)}&apos;s {type === "customer" ? "Customer" : "Vendor"} account:{" "}
+                {[
+                  people > 0 && plural(people, "person", "people"),
+                  invitations > 0 && plural(invitations, "pending invitation"),
+                ]
+                  .filter(Boolean)
+                  .join(" and ")}
+                .{" "}
+                <Link
+                  to={`/admin/users/portal/${accountId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  Review access
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">
+            Access does not move to {identify(preview.survivor)}. Invite anyone who still
+            needs it after merging. Their access history is kept.
+          </p>
+        </div>
       )}
 
       {preview.conflicts.length > 0 && (

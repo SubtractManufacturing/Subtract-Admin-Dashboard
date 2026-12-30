@@ -31,6 +31,7 @@ import {
   contactEmailAliases,
   contacts,
   eventLogs,
+  jobReservations,
   notes,
   orders,
   organizationAttachments,
@@ -41,6 +42,7 @@ import {
   quotes,
   users,
   vendorJobFeedback,
+  vendorJobUpdates,
 } from "./db/schema";
 import {
   addAddress,
@@ -230,6 +232,42 @@ describe("Organization merge", () => {
     expect(result.counts.vendorFeedback).toBe(1);
     const [moved] = await db.select().from(vendorJobFeedback).where(eq(vendorJobFeedback.id, entry.id));
     expect(moved).toEqual({ ...entry, vendorAccountId: survivor.id });
+  });
+
+  it("warns about open vendor work a fold strands, and still merges without rewriting it", async () => {
+    const survivor = await vendor({ name: `Keep Shop ${tag}` });
+    const merged = await vendor({ name: `Fold Shop ${tag}` });
+    const buyer = await customer({ name: `Work Buyer ${tag}` });
+    const plain = await customer({ name: `No Shop ${tag}` });
+    const pair = { survivorId: survivor.organizationId, mergedId: merged.organizationId };
+    const [held, reported, answered, making, shipped] = [
+      await orderFor(buyer), await orderFor(buyer), await orderFor(buyer), await orderFor(buyer), await orderFor(buyer),
+    ];
+    const numberOf = async (id: number) =>
+      (await db.select({ n: orders.orderNumber }).from(orders).where(eq(orders.id, id)))[0].n;
+    await db.update(orders).set({ vendorAccountId: merged.id, status: "Shipped" }).where(eq(orders.id, shipped));
+    const report = { vendorAccountId: merged.id, kind: "problem" as const, message: "Broken tool", userId: adminId };
+    await db.insert(vendorJobUpdates).values([
+      { ...report, orderId: answered, reply: "Fixed", repliedAt: new Date(), repliedBy: adminId },
+      { vendorAccountId: merged.id, orderId: answered, kind: "approved" },
+    ]);
+    expect(await previewMerge(pair)).not.toHaveProperty("strandedVendorWork");
+
+    await db.update(orders).set({ vendorAccountId: merged.id, status: "In_Production" }).where(eq(orders.id, making));
+    await db.insert(jobReservations).values({ orderId: held, vendorAccountId: merged.id, userId: adminId });
+    await db.insert(vendorJobUpdates).values([{ ...report, orderId: reported }, { ...report, orderId: reported }]);
+    expect((await previewMerge(pair)).strandedVendorWork).toEqual({
+      holds: [await numberOf(held)],
+      reports: [await numberOf(reported)],
+      orders: [await numberOf(making)],
+    });
+    // The account keeps its id when the survivor has no Vendor account, so nothing is stranded.
+    expect(await previewMerge({ ...pair, survivorId: plain.organizationId })).not.toHaveProperty("strandedVendorWork");
+
+    await previewThenMerge(survivor, merged);
+    const [hold] = await db.select().from(jobReservations).where(eq(jobReservations.orderId, held));
+    const updates = await db.select().from(vendorJobUpdates).where(eq(vendorJobUpdates.orderId, reported));
+    expect([hold, ...updates].map((row) => row.vendorAccountId)).toEqual([merged.id, merged.id, merged.id]);
   });
 
   it("makes two people at one company one Customer with two Contacts", async () => {

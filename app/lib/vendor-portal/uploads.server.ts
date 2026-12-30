@@ -8,7 +8,6 @@ import { and, eq } from "drizzle-orm";
 import { authorize } from "~/lib/authorization/authorize";
 import { db } from "~/lib/db";
 import { attachments, orderAttachments, orders } from "~/lib/db/schema";
-import { createEvent } from "~/lib/events";
 import { deleteFile, uploadFile, type UploadResult } from "~/lib/s3.server";
 import {
   checkDocuments,
@@ -18,6 +17,12 @@ import {
   maxFiles,
   maxFileSize,
 } from "./documents";
+import {
+  changeInShop,
+  inShop,
+  recordShopEvent,
+  uploader,
+} from "./access.server";
 import { notFound, type VendorActor } from "./gate.server";
 import { assignedCurrentOrders } from "./jobs.server";
 
@@ -108,18 +113,18 @@ export async function uploadJobDocuments(
   request: Request,
   headers: Headers,
 ) {
-  const scope = and(
-    assignedCurrentOrders(actor),
-    eq(orders.orderNumber, orderNumber),
+  const scope = () =>
+    and(assignedCurrentOrders(actor), eq(orders.orderNumber, orderNumber));
+  const rows = await inShop(actor, () =>
+    db
+      .select({
+        id: orders.id,
+        vendorAccountId: orders.vendorAccountId,
+        status: orders.status,
+      })
+      .from(orders)
+      .where(scope()),
   );
-  const rows = await db
-    .select({
-      id: orders.id,
-      vendorAccountId: orders.vendorAccountId,
-      status: orders.status,
-    })
-    .from(orders)
-    .where(scope);
   const order = rows[0];
   if (
     rows.length !== 1 ||
@@ -168,49 +173,47 @@ export async function uploadJobDocuments(
       });
       uploaded.push({ stored, originalFileName: file.name, tags, proof });
     }
-    // Storage can be slow. Recheck the assignment under lock before publishing the batch.
-    await db.transaction(async (tx) => {
+    // Storage can be slow. Recheck access and the assignment under lock before
+    // publishing the batch.
+    await changeInShop(actor, async (tx) => {
       const [current] = await tx
         .select({ id: orders.id })
         .from(orders)
         .where(
-          and(scope, eq(orders.id, order.id), eq(orders.status, order.status)),
+          and(
+            scope(),
+            eq(orders.id, order.id),
+            eq(orders.status, order.status),
+          ),
         )
         .for("update");
       if (!current) notFound(headers);
       for (const { stored, originalFileName, tags, proof } of uploaded) {
-        const [file] = await tx
-          .insert(attachments)
-          .values({
-            s3Bucket: stored.bucket,
-            s3Key: stored.key,
-            fileName: stored.fileName,
-            contentType: stored.contentType,
-            fileSize: stored.size,
-            source: "user_upload",
-          })
-          .returning({ id: attachments.id });
+        const attachmentId = crypto.randomUUID();
+        await tx.insert(attachments).values({
+          id: attachmentId,
+          s3Bucket: stored.bucket,
+          s3Key: stored.key,
+          fileName: stored.fileName,
+          contentType: stored.contentType,
+          fileSize: stored.size,
+          source: "user_upload",
+          ...uploader(actor),
+        });
         await tx
           .insert(orderAttachments)
-          .values({ orderId: order.id, attachmentId: file.id });
-        await createEvent(
+          .values({ orderId: order.id, attachmentId });
+        await recordShopEvent(
+          tx,
+          actor,
+          order.id,
           {
-            entityType: "order",
-            entityId: String(order.id),
             eventCategory: "document",
             eventType: "vendor_document_uploaded",
             title: "Vendor uploaded " + stored.fileName,
             description: tags.join(", "),
-            userId: actor.userId,
-            metadata: {
-              vendorAccountId: actor.vendorAccountId,
-              attachmentId: file.id,
-              originalFileName,
-              tags,
-              proof,
-            },
           },
-          tx,
+          { attachmentId, originalFileName, tags, proof },
         );
       }
     });

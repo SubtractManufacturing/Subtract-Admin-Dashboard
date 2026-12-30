@@ -14,12 +14,13 @@ import {
 } from "~/components/vendor-portal/shell";
 import { JobCard } from "~/components/vendor-portal/JobCard";
 import { Button } from "~/components/ui/button";
-import { isSameOriginPost } from "~/lib/route-actions/origin.server";
+import { inShop } from "~/lib/vendor-portal/access.server";
 import { requireVendorPortal, notFound } from "~/lib/vendor-portal/gate.server";
 import { loadJobs } from "~/lib/vendor-portal/jobs.server";
 import { loadJobDetails } from "~/lib/vendor-portal/details.server";
 import { advanceJob } from "~/lib/vendor-portal/progress.server";
 import { uploadJobDocuments } from "~/lib/vendor-portal/uploads.server";
+import { isShopPost } from "~/lib/vendor-portal/write-origin.server";
 import { reserveJob } from "~/lib/job-board/reservations.server";
 import { reportJob, unreadCount } from "~/lib/vendor-portal/updates.server";
 export {
@@ -33,7 +34,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     request,
     params.accountId,
   );
-  if (!isSameOriginPost(request) || !params.orderNumber) notFound(headers);
+  if (!isShopPost(request) || !params.orderNumber) notFound(headers);
   if (
     request.headers
       .get("Content-Type")
@@ -56,32 +57,40 @@ export async function action({ request, params }: ActionFunctionArgs) {
 }
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
-  const { actor, vendor, profile, headers } = await requireVendorPortal(
+  const { actor, vendor, source, profile, headers } = await requireVendorPortal(
     request,
     params.accountId,
   );
-  if (!params.orderNumber) notFound(headers);
-  const jobs = await loadJobs(actor, { orderNumber: params.orderNumber });
+  const { orderNumber } = params;
+  if (!orderNumber) notFound(headers);
+  const [jobs, unread] = await inShop(actor, () =>
+    Promise.all([loadJobs(actor, { orderNumber }), unreadCount(actor)]),
+  );
   if (jobs.length !== 1) notFound(headers);
   const job = jobs[0];
   const details =
     job.view === "board" || job.reserved
       ? null
-      : await loadJobDetails(actor, params.orderNumber, headers);
-  return json(
-    { vendor, profile, job, details, unread: await unreadCount(actor) },
-    { headers },
-  );
+      : await loadJobDetails(actor, orderNumber, headers);
+  return json({ vendor, source, profile, job, details, unread }, { headers });
 }
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: (data?.job.orderNumber ?? "Unavailable") + " · Subtract" },
 ];
 export default function VendorJobPage() {
-  const { vendor, profile, job, details, unread } =
+  const { vendor, source, profile, job, details, unread } =
     useLoaderData<typeof loader>();
-  useReservationRefresh(job.view === "board" || !!job.reserved);
+  useReservationRefresh(
+    source === "portal" || job.view === "board" || !!job.reserved,
+  );
   return (
-    <Shell vendor={vendor} profile={profile} view={job.view} unread={unread}>
+    <Shell
+      vendor={vendor}
+      source={source}
+      profile={profile}
+      view={job.view}
+      unread={unread}
+    >
       <Button variant="link" asChild className="my-3 px-0">
         <Link to={"/v/" + vendor.id + "/" + job.view}>
           <ArrowLeft size={16} />

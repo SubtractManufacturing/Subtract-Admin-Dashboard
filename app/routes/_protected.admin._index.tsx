@@ -1,6 +1,6 @@
 import { json, redirect, type LoaderFunctionArgs } from "@remix-run/node";
 import { Link, useLoaderData } from "@remix-run/react";
-import { ListChecks } from "lucide-react";
+import { History, ListChecks } from "lucide-react";
 import { getAppConfig } from "~/lib/config.server";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getAllUsers } from "~/lib/users";
@@ -72,8 +72,19 @@ export default function AdminDashboard() {
             Users
           </h2>
           <p className="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
-            Manage accounts and invitations
+            Manage staff, portal users and invitations
           </p>
+        </Link>
+
+        <Link
+          to="/admin/access-history"
+          className="group rounded-xl border border-gray-200 bg-white p-5 no-underline transition hover:border-gray-300 hover:shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600"
+        >
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-[#840606]/[0.07] text-[#840606] dark:bg-red-400/10 dark:text-red-400">
+            <History size={20} strokeWidth={1.5} aria-hidden />
+          </div>
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Access History</h2>
+          <p className="mt-0.5 text-sm text-gray-500 dark:text-gray-400">Review staff sign-ins and portal file requests</p>
         </Link>
 
         {stripeEnabled && (

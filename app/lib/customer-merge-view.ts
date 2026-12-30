@@ -87,6 +87,27 @@ export type AccountMoveView = {
   mode: "fold" | "move" | "none";
 };
 
+/** An account that is archived by the merge, and how many people can use it in the portal. */
+export type PortalAccessLossView = {
+  type: "customer" | "vendor";
+  accountId: string;
+  people: number;
+  invitations: number;
+};
+
+/**
+ * Open work of a Vendor account the merge archives, as Order numbers. These
+ * records keep the archived account, so the surviving shop cannot see them.
+ */
+export type StrandedVendorWorkView = {
+  /** Dibs waiting for a decision. */
+  holds: string[];
+  /** Orders with a shop report nobody has answered. */
+  reports: string[];
+  /** Unfinished Orders, whose shop uploads and packing slips stay behind. */
+  orders: string[];
+};
+
 export type MergePreviewView = {
   survivor: OrganizationSummaryView;
   merged: OrganizationSummaryView;
@@ -108,6 +129,10 @@ export type MergePreviewView = {
   contactsAlreadyLinked: number;
   attachmentsAlreadyLinked: number;
   accounts: AccountMoveView[];
+  /** Present only for staff who can manage portal access. */
+  portalAccessLost?: PortalAccessLossView[];
+  /** Absent when the merge strands no open vendor work. */
+  strandedVendorWork?: StrandedVendorWorkView;
   retainedEmails: string[];
   conflicts: FieldConflictView[];
   autoFills: Array<{ field: string; label: string; value: string }>;

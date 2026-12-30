@@ -1,12 +1,20 @@
 # Vendor portal
 
-The portal is a Dev preview of live Orders. Shops can leave feedback on open jobs. **Dibs, status changes and tracking updates write to real Orders.** With the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**. No separate sign-in is required.
+**Dibs, status changes and tracking updates write to real Orders**, including in Dev preview. Invited users sign in on the portal hostname at `/portal/login`. A person with multiple memberships can choose a business and account type. See [shared portal access](portal-access.md) for invitations, recovery and revocation.
+
+To preview a shop on the staff site with the Organizations cutover open, sign in as an active **Dev**, open **Vendors**, select a non-archived vendor, and choose **View as vendor**.
 
 Open the account chip in the header to see the Dev preview context. **My profile** shows the signed-in user's name and email. **Vendor record** shows only the selected shop's name, active status and account ID. **Exit preview** returns to the staff vendor page. **Log out** ends the signed-in session.
 
+Vendors see **My profile** and **Log out** in the same menu, with no preview controls. **Switch account** appears only for people with more than one active membership, counting both Vendor and Customer accounts.
+
 ## Access
 
-Each loader and action under `/v/:accountId` calls `requireVendorPortal`. It uses `requireStaff` for session refresh, staff status and the maintenance gate, then checks `vendor.simulate` and the active vendor account. The URL selects the shop. Queries restrict the Orders before applying the board and vendor policies to a vendor actor for that account. Other staff, invalid accounts and inaccessible jobs or files get 404.
+Each loader and action under `/v/:accountId` calls `requireVendorPortal`. On the staff host this requires staff authentication and the `vendor.simulate` permission. On the portal host it requires a verified portal session and an active Vendor membership for the selected Account. The portal rechecks membership in the transaction before performing shop operations under the restricted database role. Both entry points respect maintenance mode.
+
+Uploads and status changes check access again before they save. File, thumbnail and ZIP requests check again after reading storage: the membership, the job and each file. If access ends partway through, the request returns 403, saves nothing further and clears cached pages, but keeps the person signed in. If the job is reassigned, or a file is removed or replaced, it returns 404. A ZIP is refused if any file in it was revised while it was being built. Writes on the portal hostname must come from exactly `PORTAL_ORIGIN`. Open portal tabs refresh every 30 seconds and when focused.
+
+Dibs, updates, attachments and Order history store the portal member separately from staff. Staff see **Vendor portal** for actions by members and **Dev preview** for actions by a Dev.
 
 ## Dibs and staff approval
 
@@ -33,6 +41,7 @@ Each new Dibs request, vendor report, customer match review or RFQ import failur
 - Select a thumbnail on a job card or part row to open that part's model, specifications and available downloads. An image stands in for a missing model, and a cube opens a model that has no thumbnail.
 - Shop pay is `vendor_pay`. The delivery date is the customer deadline in the app calendar. Lead time in business days is the fallback. There is no closure date. Approximate dimensions use the converter's millimetre convention for GLB, glTF and STL only after loading the model.
 - Each row repeats the material, finish and tolerance. Drawing thumbnails appear beside the model, with a document icon when the preview is unavailable. Select a drawing to open the PDF or image with the same specifications. Switch views within the dialog or download individual files there.
+- Each model and drawing carries a `previewKey`, an opaque hash that changes when the file is revised. An open dialog can use it to reuse a view it already loaded. It reveals no storage location and grants no access. File requests are checked and logged as before.
 
 ## Assigned jobs
 
@@ -63,7 +72,7 @@ The Documents section shows the latest eligible purchase order generated for the
 
 The ZIP contains a single job folder with a README and a versioned `job.json` manifest. File paths are relative to the job folder. Each live order line gets a numbered folder, even when names repeat. Each folder contains the available current CAD (original as fallback), drawings, mesh and thumbnail. Lines without files get a JSON record. The manifest preserves the original display names and quantities, specifications, delivery terms, shop pay, status and NDA flag.
 
-Extra order attachments require exact server-recorded attachment IDs from the latest successful board post and a current link to the order. Legacy filenames and client-reported retries cannot authorize files. Protected or classified order documents, private notes, customer details, internal prices and storage keys are excluded. The packet uses live part data. **No file has per-revision release approval yet.**
+Extra order attachments require exact server-recorded attachment IDs from the latest successful board post and a current link to the order. Legacy filenames and client-reported retries cannot authorize files. Protected or classified order documents, private notes, customer details, internal prices and storage keys are excluded. The packet uses live part data. Staff handle customer revisions, update the current files and notify affected shops directly. The next download uses the current CAD revision and linked drawings.
 
 ## Shop feedback
 
@@ -73,20 +82,20 @@ Each submission adds a row with the current pay, delivery date and lead time. Th
 
 The `vendor_job_feedback` table has RLS in the schema.
 
+## Access History
+
+Open **Admin Console → Access History** as an Admin or Dev with console access. Filter portal file requests by job number or sign-in attempts by email. File history starts when logging is enabled for the database. The sign-in tab uses the existing application login records. It does not import historical Supabase events.
+
+File entries distinguish Dev preview activity from portal users. One packet entry lists the files included in that download and available version numbers. The log records authorized responses issued by the app. It cannot confirm that a person saved or opened the file. Automatic thumbnails and internal reads stay out of the log. If a log write fails, the download remains available and the server logs an error.
+
 ## Schema changes
 
-During development, edit `app/lib/db/schema.ts` and keep vendor portal migrations out of `drizzle/`. The `predev` hook for `npm run dev` automatically runs `drizzle-kit push` against the configured development database. Once the PR is ready to merge, run `npm run db:generate` and review one combined migration for all vendor portal changes.
+During development, edit `app/lib/db/schema.ts` and keep vendor portal migrations out of `drizzle/`. The `predev` hook for `npm run dev` automatically runs `drizzle-kit push` against the configured development database. Push leaves out the rules of portal policies, so a developer must [add them separately](portal-database.md#development-databases). Once the PR is ready to merge, run `npm run db:generate` and review one combined migration for all vendor portal changes.
 
 ## Before inviting vendors
 
-Verify hosted grants and RLS with an ordinary user token. Close direct Data API access or revoke inappropriate grants and enforce RLS across exposed tables. Disable public signup. Build vendor invitations separate from staff provisioning, a landing page for sign-in and account recovery, immediate revocation, maintenance enforcement and an audit trail for access and downloads.
+Complete the [manual walkthrough](portal-manual-review.md) and [isolation checks](portal-access.md#acceptance-tests-before-a-pilot). Verify hosted grants and RLS with an ordinary user token. Keep unused Data API access closed and public signup disabled.
 
-Require explicit approval for every file revision, including names, title blocks, metadata and derived previews. Provide dedicated vendor instructions. Decide the vendor deadline, whether pay is an offer or an agreed amount, publishing rules, and access after reassignment, merge or archive.
+Review file names, title blocks, metadata and derived previews when updating a job. Provide dedicated vendor instructions. Decide the vendor deadline, whether pay is an offer or an agreed amount, publishing rules, and access after reassignment, merge or archive.
 
-Future tables should have RLS from creation, as the existing `job_reservations` table does.
-
-| Table | Proposed data |
-| --- | --- |
-| `vendor_memberships` | Supabase user and vendor account (unique pair), status, inviter, activation and revocation timestamps |
-| `vendor_jobs` | Order, vendor account, due date, instructions, publication time and approver |
-| `vendor_job_files` | Job, exact attachment or CAD revision, approved display name, releaser and release time |
+Enable RLS on future tables from creation. Add permissions for the restricted role only when a portal feature needs them.

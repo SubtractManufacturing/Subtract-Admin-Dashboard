@@ -1,0 +1,146 @@
+.vp .drawing-viewer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.vp .drawing-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 4px 12px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--edge);
+}
+.vp .drawing-tools > div {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.vp .drawing-tools button {
+  min-width: 36px;
+  height: 36px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.vp .drawing-tools button:hover {
+  color: var(--ink);
+}
+.vp .drawing-tools [aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--link);
+}
+.vp .drawing-value {
+  min-width: 48px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 550;
+}
+.vp .drawing-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: #e3e8ee;
+}
+.dark .vp .drawing-frame {
+  background: #0b121d;
+}
+.vp .drawing-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  /* Dragging and pinching are handled in DrawingViewer. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.vp .drawing-scroll:active {
+  cursor: grabbing;
+}
+.vp .drawing-scroll:focus-visible {
+  outline-offset: -3px;
+}
+.vp .drawing-center {
+  display: grid;
+  place-items: center;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 8px;
+}
+.vp .drawing-paper {
+  position: relative;
+  background: white;
+  box-shadow: 0 1px 6px #09132533;
+}
+.vp .drawing-paper > img {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+.vp .drawing-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.vp .drawing-layer canvas {
+  position: absolute;
+  max-width: none;
+}
+.vp .drawing-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #536378;
+  pointer-events: none;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .vp .drawing-tools button {
+    min-width: 44px;
+    height: 44px;
+  }
+}
+@media (max-width: 560px) {
+  .vp .drawing-tools {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .vp .drawing-tools button {
+    padding-inline: 0;
+  }
+  .vp .drawing-tools button span {
+    display: none;
+  }
+  .vp .drawing-value {
+    min-width: 40px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 380px) {
+  .vp .drawing-tools {
+    padding-inline: 4px;
+  }
+  .vp .drawing-tools > div {
+    gap: 0;
+    min-width: 0;
+  }
+  /* Buttons give up some width when page controls or long counts need it. */
+  .vp .drawing-tools button {
+    width: 40px;
+    min-width: 32px;
+  }
+  .vp .drawing-value {
+    flex: none;
+    min-width: 36px;
+    white-space: nowrap;
+  }
+}

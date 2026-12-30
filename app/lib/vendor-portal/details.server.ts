@@ -9,9 +9,15 @@ import {
 } from "~/lib/db/schema";
 import { JOB_BOARD_EVENT_TYPES } from "~/lib/job-board/types";
 import { isUuid } from "~/lib/organizations/types";
+import { inShop } from "./access.server";
 import { notFound, type VendorActor } from "./gate.server";
 import { canAccess, jobAccessColumns, visibleOrders } from "./jobs.server";
 import { readBytes } from "./files.server";
+import {
+  fileDetail,
+  logPortalAccess,
+  type PortalFileContext,
+} from "./access-audit.server";
 import { jobEvidence } from "./evidence.server";
 import { loadShipTo } from "./shipping.server";
 import type { JobDetails } from "./types";
@@ -163,26 +169,29 @@ export async function loadJobDetails(
   orderNumber: string,
   headers: Headers,
 ): Promise<JobDetails> {
-  const order = await assignedOrder(actor, orderNumber, headers);
-  const [files, tracking] = await Promise.all([
-    documents(order, actor.vendorAccountId),
-    db
-      .select({
-        carrier: orderTrackingNumbers.carrier,
-        number: orderTrackingNumbers.trackingNumber,
-        name: sql<
-          string | null
-        >`${orderTrackingNumbers.carrierDetails}->>'name'`,
-      })
-      .from(orderTrackingNumbers)
-      .where(eq(orderTrackingNumbers.orderId, order.id))
-      .orderBy(orderTrackingNumbers.id),
-  ]);
+  const { order, files, tracking } = await inShop(actor, async () => {
+    const order = await assignedOrder(actor, orderNumber, headers);
+    const [files, tracking] = await Promise.all([
+      documents(order, actor.vendorAccountId),
+      db
+        .select({
+          carrier: orderTrackingNumbers.carrier,
+          number: orderTrackingNumbers.trackingNumber,
+          name: sql<
+            string | null
+          >`${orderTrackingNumbers.carrierDetails}->>'name'`,
+        })
+        .from(orderTrackingNumbers)
+        .where(eq(orderTrackingNumbers.orderId, order.id))
+        .orderBy(orderTrackingNumbers.id),
+    ]);
+    return { order, files, tracking };
+  });
   return {
     shipTo:
       order.status === "In_Inspection" &&
       files.some((file) => "kind" in file && file.kind === "packing_slip")
-        ? await loadShipTo(actor, orderNumber)
+        ? ((await loadShipTo(actor, orderNumber))?.destination ?? null)
         : undefined,
     documents: files.map(({ id, name, isPO, previewable, tags }) => ({
       id,
@@ -196,19 +205,34 @@ export async function loadJobDetails(
 }
 
 export async function jobDocument(
-  actor: VendorActor,
-  headers: Headers,
+  context: PortalFileContext,
   orderNumber: string,
   id: string,
   view: boolean,
 ) {
+  const { actor, headers } = context;
   if (!isUuid(id)) notFound(headers);
-  const order = await assignedOrder(actor, orderNumber, headers);
-  const file = (await documents(order, actor.vendorAccountId)).find(
-    (f) => f.id === id,
-  );
-  if (!file || (view && !file.previewable)) notFound(headers);
+  // Runs again before sending, so a document withdrawn meanwhile is refused.
+  const locate = async () => {
+    const files = await documents(
+      await assignedOrder(actor, orderNumber, headers),
+      actor.vendorAccountId,
+    );
+    const file = files.find((f) => f.id === id);
+    if (!file || (view && !file.previewable)) notFound(headers);
+    return file;
+  };
+  const file = await inShop(actor, locate);
   const bytes = await readBytes(file.key, headers);
+  await logPortalAccess(
+    context,
+    orderNumber,
+    view ? "preview" : "download",
+    [fileDetail("document-" + file.id, file.name)],
+    async () => {
+      if ((await locate()).key !== file.key) notFound(headers);
+    },
+  );
   const name = encodeURIComponent(file.name.replace(/[\\/\r\n]/g, "_")).replace(
     /'/g,
     "%27",

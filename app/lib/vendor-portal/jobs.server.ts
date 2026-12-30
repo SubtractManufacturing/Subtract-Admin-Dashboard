@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { toAppCalendarDateIsoString } from "~/lib/business-days";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { authorize } from "~/lib/authorization/authorize";
@@ -13,6 +14,7 @@ import {
   attachments,
 } from "~/lib/db/schema";
 import { boardFeedback } from "./board-feedback.server";
+import { assertInShop } from "./access.server";
 import type { VendorActor } from "./gate.server";
 import type { VendorJob, VendorJobPart, View } from "./types";
 import { jobEvidence, type Transaction } from "./evidence.server";
@@ -40,12 +42,14 @@ function assignedStatuses(labels: typeof current | typeof past) {
 }
 // A pending reservation appears under Current jobs but grants no write access.
 export function assignedCurrentOrders(actor: VendorActor) {
+  assertInShop(actor);
   return and(
     eq(orders.vendorAccountId, actor.vendorAccountId),
     assignedStatuses(current),
   );
 }
 export function visibleOrders(actor: VendorActor, scope: Scope) {
+  assertInShop(actor);
   const unassigned = and(
     eq(orders.status, "Waiting_For_Shop_Selection"),
     isNull(orders.vendorAccountId),
@@ -103,6 +107,16 @@ export const currentCad = and(
   eq(cad.entityType, "part"),
   eq(cad.isCurrentVersion, true),
 );
+
+/**
+ * Lets an open dialog tell a revised file from an unchanged one. The inputs
+ * include storage locators, so only this hash may leave the server.
+ */
+function previewKey(fileId: string, ...revision: (string | number | null)[]) {
+  return createHash("sha256")
+    .update(JSON.stringify(["vendor-preview", fileId, ...revision]))
+    .digest("hex");
+}
 
 export async function loadJobs(
   actor: VendorActor,
@@ -191,6 +205,13 @@ export async function loadJobs(
       format: sql<
         string | null
       >`substring(lower(split_part(${parts.partMeshUrl}, '?', 1)) from '\\.(glb|gltf|obj|stl)$')`,
+      // Storage locators. Used only for previewKey, never returned.
+      meshUrl: parts.partMeshUrl,
+      fileUrl: parts.partFileUrl,
+      // A subquery, because a second current row must not repeat the line.
+      cadRevision: sql<
+        string | null
+      >`(select json_build_array(${cad.version}, ${cad.s3Key})::text from ${cad} where ${currentCad} order by ${cad.version} desc limit 1)`,
     })
     .from(lines)
     .leftJoin(
@@ -212,6 +233,8 @@ export async function loadJobs(
         .select({
           partId: partDrawings.partId,
           id: partDrawings.attachmentId,
+          version: partDrawings.version,
+          key: attachments.s3Key,
           thumbnail: sql<boolean>`nullif(${attachments.thumbnailS3Key}, '') is not null`,
         })
         .from(partDrawings)
@@ -228,6 +251,11 @@ export async function loadJobs(
       thumbnailId: drawing.thumbnail
         ? "drawing-thumbnail-" + drawing.id
         : undefined,
+      previewKey: previewKey(
+        "drawing-" + drawing.id,
+        drawing.key,
+        drawing.version,
+      ),
     });
     byPart.set(drawing.partId, list);
   }
@@ -241,7 +269,7 @@ export async function loadJobs(
     )
       continue;
     const files: VendorJobPart["files"] = [];
-    // Dev preview only. Require explicit per-revision release before vendor access.
+    // Staff notify shops of revisions directly. Resolve the current CAD at download.
     if (partId && item.hasCad) files.push({ kind: "cad", id: "cad-" + partId });
     if (partId) files.push(...(byPart.get(partId) ?? []));
     job.quantity += quantity;
@@ -259,7 +287,18 @@ export async function loadJobs(
           format === "gltf" ||
           format === "obj" ||
           format === "stl")
-          ? { id: "mesh-" + partId, format }
+          ? {
+              id: "mesh-" + partId,
+              format,
+              // A new conversion can overwrite the mesh at the same location,
+              // so the CAD it was made from counts too.
+              previewKey: previewKey(
+                "mesh-" + partId,
+                item.meshUrl,
+                item.fileUrl,
+                item.cadRevision,
+              ),
+            }
           : null,
     });
   }

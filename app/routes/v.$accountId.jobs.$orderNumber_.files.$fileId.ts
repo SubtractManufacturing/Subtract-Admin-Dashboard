@@ -1,21 +1,20 @@
 import type { LoaderFunctionArgs } from "@remix-run/node";
-import { requireVendorPortal } from "~/lib/vendor-portal/gate.server";
+import { notFound, requireVendorPortal } from "~/lib/vendor-portal/gate.server";
 import { jobFile } from "~/lib/vendor-portal/files.server";
 import { jobDocument } from "~/lib/vendor-portal/details.server";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
-  const { actor, headers } = await requireVendorPortal(
-    request,
-    params.accountId,
-  );
-  if (params.orderNumber && params.fileId?.startsWith("document-")) {
+  const context = await requireVendorPortal(request, params.accountId);
+  const { orderNumber, fileId } = params;
+  if (!orderNumber || !fileId) notFound(context.headers);
+  const view = new URL(request.url).searchParams.get("view") === "1";
+  if (fileId.startsWith("document-")) {
     return jobDocument(
-      actor,
-      headers,
-      params.orderNumber,
-      params.fileId.slice("document-".length),
-      new URL(request.url).searchParams.get("view") === "1",
+      context,
+      orderNumber,
+      fileId.slice("document-".length),
+      view,
     );
   }
-  return jobFile(actor, headers, params.orderNumber, params.fileId);
+  return jobFile(context, orderNumber, fileId, view);
 }

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import type { MergePreviewView } from "~/lib/customer-merge-view";
@@ -71,6 +72,46 @@ describe("CustomerMergeReview", () => {
     expect(within(moving).getByText(/2 Contacts/)).toBeVisible();
     expect(within(moving).getByText(/1 address$/)).toBeVisible();
     expect(screen.getByText(/Customer account: folded into Survivor's Customer account/)).toBeVisible();
+  });
+
+  it("warns when people lose portal access, and says nothing without the details", () => {
+    const show = (overrides?: Partial<MergePreviewView>) => (
+      <MemoryRouter>
+        <CustomerMergeReview preview={preview(overrides)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(show());
+    expect(screen.queryByText(/portal access/i)).toBeNull();
+    rerender(show({ portalAccessLost: [] }));
+    expect(screen.queryByText(/portal access/i)).toBeNull();
+    rerender(show({ portalAccessLost: [{ type: "vendor", accountId: testUuid(9), people: 2, invitations: 1 }] }));
+    const warning = within(screen.getByRole("note", { name: "Portal access" }));
+    expect(warning.getByText(/Merged's Vendor account: 2 people and 1 pending invitation\./)).toBeVisible();
+    expect(warning.getByText(/does not move to Survivor/)).toBeVisible();
+    expect(warning.getByRole("link", { name: "Review access" })).toHaveAttribute("href", `/admin/users/portal/${testUuid(9)}`);
+  });
+
+  it("recommends resolving open vendor work, without blocking the merge", () => {
+    const onConfirm = vi.fn();
+    const show = (overrides?: Partial<MergePreviewView>) => (
+      <MemoryRouter>
+        <CustomerMergeReview preview={preview(overrides)} onConfirm={onConfirm} onCancel={vi.fn()} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(show());
+    expect(screen.queryByRole("note", { name: "Open vendor work" })).toBeNull();
+    const many = Array.from({ length: 12 }, (_, n) => `26A000${10 + n}`);
+    rerender(show({ strandedVendorWork: { holds: ["26A00001"], reports: [], orders: many } }));
+    const warning = within(screen.getByRole("note", { name: "Open vendor work" }));
+    expect(warning.getByText(/before merging/)).toBeVisible();
+    expect(warning.getByText(/Pending Dibs/)).toBeVisible();
+    expect(warning.getByRole("link", { name: "26A00001" })).toHaveAttribute("href", "/orders/26A00001");
+    expect(warning.queryByText(/Unanswered reports/)).toBeNull();
+    expect(warning.getAllByRole("link")).toHaveLength(11);
+    expect(warning.getByText(/and 2 more/)).toBeVisible();
+    expect(warning.getByText(/packing slips stay with Merged's archived account/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 
   it("says when the merged Organization's account moves over as is", () => {

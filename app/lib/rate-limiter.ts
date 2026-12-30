@@ -100,10 +100,24 @@ export const passwordCheckRateLimiter = new RateLimiter({
   blockDurationMs: 10 * 60 * 1000 // 10 minutes
 });
 
+export const portalLoginRateLimiter = new RateLimiter({
+  maxAttempts: 10,
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  blockDurationMs: 15 * 60 * 1000 // 15 minutes
+});
+
+export const recoveryRateLimiter = new RateLimiter({
+  maxAttempts: 5,
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  blockDurationMs: 15 * 60 * 1000 // 15 minutes
+});
+
 // Cleanup old entries every hour
 if (typeof setInterval !== 'undefined') {
   setInterval(() => {
     loginRateLimiter.cleanup();
     passwordCheckRateLimiter.cleanup();
+    portalLoginRateLimiter.cleanup();
+    recoveryRateLimiter.cleanup();
   }, 60 * 60 * 1000);
 }

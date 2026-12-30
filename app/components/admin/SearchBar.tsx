@@ -10,8 +10,11 @@ interface SearchItem {
 
 const searchableItems: SearchItem[] = [
   { label: "Home", description: "Admin dashboard overview", path: "/admin" },
-  { label: "Users", description: "Manage user accounts and invitations", path: "/admin/users" },
-  { label: "Invite User", description: "Send a new user invitation", path: "/admin/users" },
+  { label: "Users", description: "Manage staff, portal users and invitations", path: "/admin/users" },
+  { label: "Invite staff", description: "Send a new user invitation to a staff member", path: "/admin/users" },
+  { label: "Portal users", description: "Portal access: invite, revoke and suspend vendor and customer sign-ins", path: "/admin/users/portal" },
+  { label: "Invitations", description: "Pending, expired and canceled portal invitations", path: "/admin/users/invitations" },
+  { label: "Access History", description: "Review staff sign-ins and portal file requests", path: "/admin/access-history" },
   { label: "RFQ Intake", description: "Monitor submissions, retries, and webhooks", path: "/admin/rfq-intake" },
   { label: "RFQ Webhook", description: "Configure outbound RFQ notifications", path: "/admin/rfq-intake" },
   { label: "Action Items", description: "Discord webhook for staff notifications", path: "/admin/action-items" },

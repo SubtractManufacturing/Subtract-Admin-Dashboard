@@ -3,6 +3,7 @@ import { createServerClient } from "./supabase.server";
 import { redirect } from "@remix-run/node";
 import { syncStaffUser } from "./users";
 import { assertAuthorized } from "./authorization/authorize";
+import { refusePortalHost } from "./portal/origin.server";
 import {
   resolveStaffActor,
   type StaffGateDenial,
@@ -21,6 +22,7 @@ const STAFF_GATE_MESSAGES: Record<StaffGateDenial, string> = {
  * active `public.users` row (see {@link resolveStaffActor}).
  */
 async function resolveStaffSession(request: Request) {
+  refusePortalHost(request);
   const { supabase, headers } = createServerClient(request);
 
   // Use getUser() for security - it validates the session with Supabase

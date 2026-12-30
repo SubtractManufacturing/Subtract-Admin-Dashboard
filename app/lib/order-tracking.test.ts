@@ -147,7 +147,9 @@ vi.mock("./events.js", () => ({
   createEvent: mocks.createEvent,
 }));
 
-vi.mock("drizzle-orm", () => ({
+// The schema builds views and policies from the real `sql`.
+vi.mock("drizzle-orm", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("drizzle-orm")>()),
   and: (...conditions: Condition[]) => ({ type: "and", conditions }),
   asc: (column: { name?: string }) => ({ type: "asc", column }),
   desc: (column: { name?: string }) => ({ type: "desc", column }),
@@ -161,7 +163,6 @@ vi.mock("drizzle-orm", () => ({
     column,
     values,
   }),
-  sql: vi.fn(),
 }));
 
 import {

@@ -19,19 +19,37 @@ import { expect, it, vi } from "vitest";
 import { ThemeProvider } from "~/contexts/ThemeContext";
 import type { VendorJob } from "~/lib/vendor-portal/types";
 import { JobCard } from "./JobCard";
-import { Shell, useReservationRefresh } from "./shell";
+import { ErrorBoundary, Shell, useReservationRefresh } from "./shell";
 
 vi.mock("./PartScene", () => ({
   default: ({ url }: { url: string }) => <div>{url}</div>,
 }));
+vi.mock("./drawing-pdf.client", () => ({
+  openPdf: () => {
+    const page = {
+      pageNumber: 1,
+      getViewport: () => ({ width: 800, height: 600 }),
+      render: () => ({ promise: Promise.resolve(), cancel() {} }),
+    };
+    return {
+      promise: Promise.resolve({ numPages: 1, getPage: async () => page }),
+      destroy: async () => {},
+    };
+  },
+}));
 
-function renderShell(unread = 0) {
+function renderShell(
+  unread = 0,
+  source: "staff" | "portal" = "staff",
+  canSwitchAccount?: boolean,
+) {
   render(
     <MemoryRouter>
       <ThemeProvider>
         <Shell
           vendor={{ id: "shop-a", name: "Shop A" }}
-          profile={{ name: "Lee", email: "lee@example.org" }}
+          source={source}
+          profile={{ name: "Lee", email: "lee@example.org", canSwitchAccount }}
           view="board"
           unread={unread}
         >
@@ -83,6 +101,60 @@ it("separates the signed-in profile, simulated shop, exit and logout", async () 
   await user.keyboard("{Escape}");
   expect(chip).toHaveFocus();
   expect(chip).toHaveAttribute("aria-expanded", "false");
+});
+
+it("shows a portal member account links and no preview controls", async () => {
+  const user = userEvent.setup();
+  const chip = renderShell(0, "portal", true);
+  expect(chip).toHaveAccessibleName("Account for Lee, Shop A");
+  await user.click(chip);
+  expect(screen.getByRole("link", { name: "My profile" })).toHaveAttribute(
+    "href",
+    "/portal/profile",
+  );
+  expect(screen.getByRole("link", { name: "Switch account" })).toHaveAttribute(
+    "href",
+    "/portal/accounts",
+  );
+  expect(
+    screen.getByRole("button", { name: "Log out" }).closest("form"),
+  ).toHaveAttribute("action", "/portal/logout");
+  expect(screen.queryByText(/preview|viewing as|shop-a/i)).toBeNull();
+});
+
+it("hides Switch account from a member with only one account", async () => {
+  const user = userEvent.setup();
+  await user.click(renderShell(0, "portal", false));
+  expect(screen.getByRole("link", { name: "My profile" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Log out" })).toBeVisible();
+  expect(screen.queryByText("Switch account")).toBeNull();
+});
+
+it("replaces a job with the account picker link when a refresh is refused", async () => {
+  let revoked = false;
+  function Page() {
+    useReservationRefresh(true);
+    return <p>{useLoaderData() as string}</p>;
+  }
+  const router = createMemoryRouter([
+    {
+      path: "/",
+      element: <Page />,
+      errorElement: <ErrorBoundary />,
+      loader: () => {
+        if (revoked) throw new Response("Access unavailable", { status: 403 });
+        return "Private job";
+      },
+    },
+  ]);
+  render(<RouterProvider router={router} />);
+  expect(await screen.findByText("Private job")).toBeVisible();
+  revoked = true;
+  fireEvent.focus(window);
+  expect(
+    await screen.findByRole("link", { name: "Choose another account" }),
+  ).toHaveAttribute("href", "/portal/accounts");
+  expect(screen.queryByText("Private job")).toBeNull();
 });
 
 const job: VendorJob = {
@@ -461,10 +533,6 @@ it("opens a read-only current job after Dibs", async () => {
 
 it("opens the print directly from its row and offers one ZIP for the job", async () => {
   const user = userEvent.setup();
-  // happy-dom cannot load a blob URL in an iframe.
-  const blobURL = vi
-    .spyOn(URL, "createObjectURL")
-    .mockReturnValue("about:blank");
   const fetchFile = vi.spyOn(globalThis, "fetch").mockResolvedValue(
     new Response("drawing", {
       headers: { "Content-Type": "application/pdf" },
@@ -503,9 +571,9 @@ it("opens the print directly from its row and offers one ZIP for the job", async
     expect(drawing.querySelector(".lucide-file-text")).toBeVisible();
     await user.click(drawing);
     const viewer = within(await screen.findByRole("dialog"));
-    expect(await viewer.findByTitle("Drawing for Bracket")).toBeVisible();
+    expect(await viewer.findByRole("img", { name: "Drawing for Bracket" })).toBeVisible();
     expect(fetchFile).toHaveBeenCalledWith(
-      "/v/shop-a/jobs/SO-42/files/drawing-b",
+      "/v/shop-a/jobs/SO-42/files/drawing-b?view=1",
       expect.anything(),
     );
     await user.click(viewer.getByRole("button", { name: "3D model" }));
@@ -514,7 +582,6 @@ it("opens the print directly from its row and offers one ZIP for the job", async
     ).toBeVisible();
   } finally {
     fetchFile.mockRestore();
-    blobURL.mockRestore();
   }
 });
 

@@ -65,6 +65,9 @@ RUN npm ci --omit=dev && \
 COPY --from=builder --chown=nodejs:nodejs /app/build ./build
 COPY --from=builder --chown=nodejs:nodejs /app/public ./public
 
+# This image has no tsx or scripts/, so run the bundled permission check instead
+RUN npm pkg set "scripts.db:verify-permissions=node build/verify-permissions.js"
+
 # Copy database schema and config files from builder stage
 COPY --from=builder --chown=nodejs:nodejs /app/app/lib/db ./app/lib/db
 COPY --from=builder --chown=nodejs:nodejs /app/app/lib/env.server.ts ./app/lib/env.server.ts

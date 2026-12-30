@@ -79,7 +79,8 @@ export function ShopFeedback({
             )}
             <p className="text-gray-600 dark:text-gray-300">
               {terms(row)}
-              {row.enteredBy && " · Entered by " + row.enteredBy}
+              {row.enteredBy && " · Dev preview by " + row.enteredBy}
+              {row.submittedBy && " · Submitted by " + row.submittedBy}
             </p>
           </li>
         ))}

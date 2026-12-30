@@ -26,6 +26,7 @@ import {
 import { CustomerMergeError } from "~/lib/customer-merge-error";
 import type { ContactMergeChoices, OrganizationMergeChoices } from "~/lib/customer-merge-fields";
 import { getCustomers } from "~/lib/customers";
+import { canUserAccessAdminConsole } from "~/lib/featureFlags";
 import { getVendors } from "~/lib/vendors";
 import {
   organizationHref,
@@ -105,7 +106,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
       const preview =
         previewKind === "contact"
           ? await previewContactMerge({ survivorId, mergedId })
-          : await previewMerge({ survivorId, mergedId });
+          : await previewMerge(
+              { survivorId, mergedId },
+              { portalAccess: await canUserAccessAdminConsole(actor.role) },
+            );
       return withAuthHeaders(json({ preview }), headers);
     } catch (error) {
       if (!(error instanceof CustomerMergeError)) throw error;

@@ -21,6 +21,7 @@ This is a Remix application for Subtract Manufacturing's admin dashboard.
 - `npm run db:push` - Push schema changes directly to the configured database, which may be remote
 - `npm run db:migrate` - **MANUAL ONLY**. Apply existing migrations to the configured database.
 - `npm run db:studio` - Open Drizzle Studio GUI
+- `npm run db:verify-permissions` - Read-only check of the portal role's permissions in the configured database. Exits with 1 if it finds a problem or cannot finish. Report problems to the developer. See `docs/portal-database.md`.
 
 ## Development Constraints & Rules
 - **SOFT DELETES**: All entities use `isArchived` (boolean).

@@ -23,6 +23,9 @@ if (!SERVER_TOKEN) {
   );
 }
 
+/** Whether this process can send at all. The token is read once, at startup. */
+export const hasPostmarkToken = () => !!SERVER_TOKEN?.trim();
+
 export interface PostmarkAttachment {
   Name: string;
   Content: string; // base64
@@ -45,6 +48,8 @@ export type PostmarkTransactionalPayload = {
   /** Hidden copy; does not change the primary To recipient. */
   globalBcc?: string | null;
   attachments?: PostmarkAttachment[];
+  /** Keep private links out of Postmark's click tracking. */
+  disableLinkTracking?: boolean;
 };
 
 /**
@@ -94,6 +99,7 @@ export async function sendPostmarkTransactionalEmail(
     ...(bccFinal ? { Bcc: bccFinal } : {}),
     ...(input.replyTo ? { ReplyTo: input.replyTo } : {}),
     ...(MESSAGE_STREAM ? { MessageStream: MESSAGE_STREAM } : {}),
+    ...(input.disableLinkTracking ? { TrackLinks: "None" } : {}),
     Subject: input.subject,
     HtmlBody: input.htmlBody,
     TextBody: input.textBody ?? "",

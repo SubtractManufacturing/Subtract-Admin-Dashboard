@@ -2,21 +2,26 @@ import { json } from "@remix-run/node";
 import { and, eq } from "drizzle-orm";
 import { authorize } from "~/lib/authorization/authorize";
 import { getCarrier } from "~/lib/carriers";
-import { db } from "~/lib/db";
 import {
   orders,
   orderTrackingNumbers,
   attachments,
   orderAttachments,
 } from "~/lib/db/schema";
-import { createEvent } from "~/lib/events";
+import {
+  changeInShop,
+  inShop,
+  recordShopEvent,
+  uploader,
+} from "./access.server";
 import { notFound, type VendorActor } from "./gate.server";
 import { assignedCurrentOrders, loadJobs } from "./jobs.server";
 import { jobEvidence } from "./evidence.server";
 import { stageFor, complete, stages } from "./stages";
 import { prepareSlip } from "./packing-slip.server";
-import { loadShipTo } from "./shipping.server";
+import { loadShipTo, shippingOrder } from "./shipping.server";
 import { deleteFile, type UploadResult } from "~/lib/s3.server";
+import type { ShippingDestination } from "~/lib/document-addresses";
 import type { VendorJob } from "./types";
 
 class TrackingConflict extends Error {}
@@ -69,6 +74,7 @@ export async function advanceJob(
     json({ error }, { status, headers });
   let slip: UploadResult | undefined;
   let preparedContents: string | undefined;
+  let destination: ShippingDestination | null = null;
   const contents = (
     job: VendorJob,
     shipTo: Awaited<ReturnType<typeof loadShipTo>>,
@@ -79,7 +85,7 @@ export async function advanceJob(
     ]);
   const slipScope = { orderNumber, packingSlip: true };
   if (form.get("next") === "Ready_for_shipping") {
-    const jobs = await loadJobs(actor, slipScope);
+    const jobs = await inShop(actor, () => loadJobs(actor, slipScope));
     if (
       jobs.length !== 1 ||
       jobs[0].view !== "current" ||
@@ -104,7 +110,7 @@ export async function advanceJob(
     const shipTo = await loadShipTo(actor, orderNumber);
     preparedContents = contents(job, shipTo);
     try {
-      slip = await prepareSlip(job, actor, shipTo);
+      slip = await prepareSlip(job, actor, shipTo?.destination ?? null);
     } catch {
       return fail(
         "Could not generate the packing slip. Your uploads are saved. Try again.",
@@ -114,158 +120,140 @@ export async function advanceJob(
   }
   let linked = false;
   try {
-    const response = await db
-      .transaction(async (tx) => {
-        const rows = await tx
-          .select({
-            id: orders.id,
-            status: orders.status,
-            vendorAccountId: orders.vendorAccountId,
-          })
-          .from(orders)
-          .where(
-            and(
-              assignedCurrentOrders(actor),
-              eq(orders.orderNumber, orderNumber),
-            ),
-          )
-          .for("update");
-        const job = rows[0];
-        if (
-          rows.length !== 1 ||
-          !job.vendorAccountId ||
-          !authorize(actor, "vendor.job.advance", {
-            type: "vendor-job",
-            id: orderNumber,
-            vendorAccountId: job.vendorAccountId,
-          }).allowed
+    // The recipient is a customer record, so read it before the shop's own
+    // transaction. The order's address is compared again under the lock.
+    if (slip)
+      destination = (await loadShipTo(actor, orderNumber))?.destination ?? null;
+    const response = await changeInShop(actor, async (tx) => {
+      const rows = await tx
+        .select({
+          id: orders.id,
+          status: orders.status,
+          vendorAccountId: orders.vendorAccountId,
+        })
+        .from(orders)
+        .where(
+          and(
+            assignedCurrentOrders(actor),
+            eq(orders.orderNumber, orderNumber),
+          ),
         )
-          notFound(headers);
+        .for("update");
+      const job = rows[0];
+      if (
+        rows.length !== 1 ||
+        !job.vendorAccountId ||
+        !authorize(actor, "vendor.job.advance", {
+          type: "vendor-job",
+          id: orderNumber,
+          vendorAccountId: job.vendorAccountId,
+        }).allowed
+      )
+        notFound(headers);
 
-        const proof = (
-          await jobEvidence([job.id], actor.vendorAccountId, tx)
-        ).get(job.id);
-        const stage =
-          job.status === "In_Inspection" && proof?.packingSlipId
-            ? stages[3]
-            : stageFor(job.status);
-        const next = stage?.next;
-        if (!stage || !next || form.get("next") !== next)
+      const proof = (
+        await jobEvidence([job.id], actor.vendorAccountId, tx)
+      ).get(job.id);
+      const stage =
+        job.status === "In_Inspection" && proof?.packingSlipId
+          ? stages[3]
+          : stageFor(job.status);
+      const next = stage?.next;
+      if (!stage || !next || form.get("next") !== next)
+        return fail(
+          "The job stage changed. Review the current stage before continuing.",
+          409,
+        );
+      const record = (
+        eventType: string,
+        title: string,
+        details: Record<string, unknown>,
+      ) =>
+        recordShopEvent(
+          tx,
+          actor,
+          job.id,
+          { eventType, eventCategory: "status", title },
+          { ...details, orderNumber },
+        );
+      if (!complete(stage.required, proof?.evidence))
+        return fail("Add the required files before continuing.");
+      if (next === "Ready_for_shipping") {
+        if (!slip) return fail("Generate a packing slip first.");
+        const [fresh] = await loadJobs(actor, slipScope, tx);
+        const order = await shippingOrder(actor, orderNumber, tx);
+        if (
+          !fresh ||
+          contents(fresh, order && { order, destination }) !== preparedContents
+        )
           return fail(
-            "The job stage changed. Review the current stage before continuing.",
+            "The parts or shipping destination changed. Please generate the packing slip again.",
             409,
           );
-        const event = {
-          entityType: "order",
-          entityId: String(job.id),
-          userId: actor.userId,
-          eventCategory: "status" as const,
-        };
-        const metadata = {
-          vendorAccountId: actor.vendorAccountId,
-          orderNumber,
-        };
-        if (!complete(stage.required, proof?.evidence))
-          return fail("Add the required files before continuing.");
-        if (next === "Ready_for_shipping") {
-          if (!slip) return fail("Generate a packing slip first.");
-          const [fresh] = await loadJobs(actor, slipScope, tx);
-          if (
-            !fresh ||
-            contents(fresh, await loadShipTo(actor, orderNumber, tx)) !==
-              preparedContents
-          )
-            return fail(
-              "The parts or shipping destination changed. Please generate the packing slip again.",
-              409,
-            );
-          const [file] = await tx
-            .insert(attachments)
-            .values({
-              s3Bucket: slip.bucket,
-              s3Key: slip.key,
-              fileName: slip.fileName,
-              contentType: "application/pdf",
-              fileSize: slip.size,
-              source: "generated",
-              documentKind: "packing_slip",
-            })
-            .returning({ id: attachments.id });
-          await tx
-            .insert(orderAttachments)
-            .values({ orderId: job.id, attachmentId: file.id });
-          await createEvent(
-            {
-              ...event,
-              eventType: "vendor_packing_slip",
-              title: "Ready for shipping · Packing slip generated",
-              metadata: {
-                ...metadata,
-                attachmentId: file.id,
-                evidence: proof?.evidence,
-              },
-            },
-            tx,
-          );
-          return json({ success: true }, { headers });
-        }
-        if (
-          next !== "In_Production" &&
-          next !== "In_Inspection" &&
-          next !== "Shipped"
-        )
-          notFound(headers);
-        if (next === "Shipped") {
-          const result = shipment(form);
-          if (!result.entries) return fail(result.error);
-          const entries = result.entries.map((entry) => ({
-            ...entry,
-            orderId: job.id,
-          }));
-          const saved = await tx
-            .insert(orderTrackingNumbers)
-            .values(entries)
-            .onConflictDoNothing()
-            .returning({ id: orderTrackingNumbers.id });
-          if (entries.length !== saved.length) throw new TrackingConflict();
-          await createEvent(
-            {
-              ...event,
-              eventType: "tracking_numbers_added",
-              title: "Vendor submitted tracking",
-              metadata: { ...metadata, trackingNumbers: result.entries },
-            },
-            tx,
-          );
-        }
+        const attachmentId = crypto.randomUUID();
+        await tx.insert(attachments).values({
+          id: attachmentId,
+          s3Bucket: slip.bucket,
+          s3Key: slip.key,
+          fileName: slip.fileName,
+          contentType: "application/pdf",
+          fileSize: slip.size,
+          source: "generated",
+          documentKind: "packing_slip",
+          ...uploader(actor),
+        });
         await tx
-          .update(orders)
-          .set({ status: next, updatedAt: new Date() })
-          .where(eq(orders.id, job.id));
-        await createEvent(
-          {
-            ...event,
-            eventType: "status_change",
-            title: "Vendor updated order to " + next.replaceAll("_", " "),
-            metadata: {
-              ...metadata,
-              evidence: proof?.evidence,
-              previousStatus: job.status,
-              newStatus: next,
-            },
-          },
-          tx,
+          .insert(orderAttachments)
+          .values({ orderId: job.id, attachmentId });
+        await record(
+          "vendor_packing_slip",
+          "Ready for shipping · Packing slip generated",
+          { attachmentId, evidence: proof?.evidence },
         );
         return json({ success: true }, { headers });
-      })
-      .catch((error) => {
-        if (error instanceof TrackingConflict)
-          return fail(
-            "This job already has one of those tracking numbers.",
-            409,
-          );
-        throw error;
-      });
+      }
+      if (
+        next !== "In_Production" &&
+        next !== "In_Inspection" &&
+        next !== "Shipped"
+      )
+        notFound(headers);
+      if (next === "Shipped") {
+        const result = shipment(form);
+        if (!result.entries) return fail(result.error);
+        const entries = result.entries.map((entry) => ({
+          ...entry,
+          orderId: job.id,
+        }));
+        const saved = await tx
+          .insert(orderTrackingNumbers)
+          .values(entries)
+          .onConflictDoNothing()
+          .returning({ id: orderTrackingNumbers.id });
+        if (entries.length !== saved.length) throw new TrackingConflict();
+        await record("tracking_numbers_added", "Vendor submitted tracking", {
+          trackingNumbers: result.entries,
+        });
+      }
+      await tx
+        .update(orders)
+        .set({ status: next, updatedAt: new Date() })
+        .where(eq(orders.id, job.id));
+      await record(
+        "status_change",
+        "Vendor updated order to " + next.replaceAll("_", " "),
+        {
+          evidence: proof?.evidence,
+          previousStatus: job.status,
+          newStatus: next,
+        },
+      );
+      return json({ success: true }, { headers });
+    }).catch((error) => {
+      if (error instanceof TrackingConflict)
+        return fail("This job already has one of those tracking numbers.", 409);
+      throw error;
+    });
     linked = response.ok;
     return response;
   } finally {

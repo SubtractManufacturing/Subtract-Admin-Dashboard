@@ -148,6 +148,67 @@
   margin-top: 4px;
   border-top: 1px solid var(--edge);
 }
+
+/* Motion */
+.vp .account-chip[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vp nav a,
+  .vp .notification-bell,
+  .vp .account-chip,
+  .vp .account-panel :is(summary, a, button),
+  .vp .sort button,
+  .vp .order-tools :is(button, a),
+  .vp .job-workspace button,
+  .vp button.vp-thumb,
+  .vp .thumb-badge {
+    transition: 140ms ease-out;
+    transition-property: color, background-color, border-color, box-shadow,
+      filter;
+  }
+  .vp .account-chip > svg,
+  .vp .account-panel summary svg:last-child,
+  .vp .order-tools > button > svg {
+    transition: transform 160ms ease-out;
+  }
+  .vp .account-panel {
+    animation: vp-panel-in 140ms ease-out;
+  }
+  /* Only lists with a toggle. Order pages start open and must not animate. */
+  .vp .order-tools:has(> button[aria-expanded]) + [data-state] {
+    overflow: clip;
+    animation: vp-parts-open 180ms ease-out;
+  }
+  .vp .order-tools:has(> button[aria-expanded]) + [data-state="closed"] {
+    animation: vp-parts-close 140ms ease-out;
+  }
+}
+@keyframes vp-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes vp-parts-open {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--radix-collapsible-content-height);
+  }
+}
+@keyframes vp-parts-close {
+  from {
+    height: var(--radix-collapsible-content-height);
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
 .vp .mast,
 .vp nav,
 .vp .bar,
@@ -386,23 +447,15 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 10px;
 }
 .vp .part-views button {
+  min-width: 92px;
   height: 34px;
   color: var(--muted);
 }
 .vp .part-views [aria-pressed="true"] {
   background: var(--bg);
   color: var(--link);
-}
-.vp.model-dialog .sku-files {
-  padding: 0 24px 12px;
-}
-.vp .model-specs {
-  display: flex;
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
 }
 .vp .sku-notes {
   background: var(--soft);
@@ -1013,39 +1066,84 @@
   }
 }
 .vp.model-dialog {
+  /* Centred without a transform so drawings stay on whole pixels. */
+  inset: 0;
+  margin: auto;
+  transform: none;
   display: flex;
   flex-direction: column;
   padding: 0;
   min-height: 0;
   background: var(--paper);
   border-radius: 14px;
-  width: min(920px, 94vw);
-  height: min(810px, 92dvh);
-  overflow: auto;
+  width: min(1160px, 88vw);
+  height: min(1040px, 88dvh);
+  overflow: hidden;
+}
+.vp.model-expanded {
+  width: 100vw;
+  height: 100dvh;
+  border-radius: 0;
 }
 .vp .model-title {
-  padding: 18px 58px 16px 24px;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 168px 8px 24px;
   overflow-wrap: anywhere;
 }
+.vp .model-heading {
+  flex: 1 1 260px;
+  min-width: 0;
+}
 .vp .model-title h2 {
-  font-size: 21px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 19px;
   font-weight: 650;
+  line-height: 1.3;
 }
 .vp .model-title p {
   color: var(--muted);
-  margin-bottom: 4px;
-  font-size: 15px;
+  font-size: 14px;
+}
+.vp .model-title .part-views {
+  align-self: flex-start;
+  margin-top: 5px;
+}
+.vp .model-expand {
+  position: absolute;
+  top: 8px;
+  right: 56px;
+  height: 44px;
+  padding-inline: 12px;
 }
 .vp .model-stage {
   position: relative;
-  flex: 1;
-  display: grid;
-  place-items: center;
-  min-height: 240px;
+  flex: 1 0 0;
+  min-height: min(240px, 40dvh);
+  overflow: hidden;
   background:
     radial-gradient(var(--edge) 1px, transparent 1px) center/18px 18px,
     var(--soft);
   border-block: 1px solid var(--edge);
+}
+.vp.model-expanded .model-stage {
+  border-bottom: 0;
+}
+.vp .model-view {
+  position: absolute;
+  inset: 0;
+}
+/* Hidden layers keep their size, so drawings and models hold their view. */
+.vp .model-layer {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
 }
 .vp .model-stage p {
   padding: 16px;
@@ -1059,14 +1157,93 @@
   border: 1px solid var(--edge);
   border-radius: 8px;
 }
+.vp .model-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 24px;
+  min-height: 0;
+  max-height: 30dvh;
+  overflow-y: auto;
+  padding: 8px 24px;
+}
 .vp .model-specs {
-  padding: 16px 24px;
-  gap: 10px 24px;
-  justify-content: space-between;
+  display: flex;
+  flex: 1 1 240px;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.vp .model-specs div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.vp .model-specs dt {
+  flex: none;
 }
 .vp .model-step {
-  padding: 12px 24px;
-  border-top: 1px solid var(--edge);
+  gap: 10px;
+  margin-left: auto;
+}
+@media (max-width: 900px) {
+  .vp .model-title {
+    padding-right: 108px;
+  }
+  .vp .model-expand,
+  .vp .model-step button {
+    width: 44px;
+    padding: 0;
+  }
+  .vp .model-step button {
+    position: relative;
+  }
+  .vp :is(.model-expand, .model-step button) span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 600px) {
+  .vp .model-title {
+    padding-right: 16px;
+  }
+  .vp .model-heading {
+    flex-basis: 100%;
+    padding-right: 92px;
+  }
+  .vp .model-title .part-views {
+    margin-top: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Marked while shown, so returning to an open view fades in again. */
+  .vp .model-layer[data-active],
+  .vp .model-layer :is(.drawing-viewer, .model-tools),
+  .vp .model-details {
+    animation: vp-view-in 160ms ease-out;
+  }
+  /* Files that load quickly never flash their loading message. */
+  .vp .model-layer > p {
+    animation: vp-view-in 160ms ease-out 160ms backwards;
+  }
+  /* Fades in the first render of a page or model, not later redraws. */
+  .vp .model-layer canvas,
+  .vp .drawing-paper > .drawing-layer {
+    transition: opacity 160ms ease-out;
+  }
+  .vp .model-layer:has(> [role="status"]) canvas,
+  .vp .drawing-frame:has(> .drawing-loading) .drawing-paper > .drawing-layer {
+    opacity: 0;
+  }
+}
+@keyframes vp-view-in {
+  from {
+    opacity: 0;
+  }
 }
 @media (min-width: 1080px) {
   .vp .order-facts {
@@ -1280,9 +1457,6 @@
   .vp .sku-spec dd {
     font-weight: 550;
   }
-  .vp.model-dialog .sku-files {
-    padding-inline: 16px;
-  }
   .vp.model-dialog {
     width: 100vw;
     height: 100dvh;
@@ -1291,16 +1465,8 @@
   .vp .model-title {
     padding-left: 16px;
   }
-  .vp .model-specs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    font-size: 15px;
-    gap: 8px 12px;
-    padding: 14px 16px;
-  }
-  .vp .model-step {
-    padding: 12px 16px;
-    gap: 6px;
+  .vp .model-details {
+    padding-inline: 16px;
   }
 }
 @media (max-width: 480px) {
@@ -1330,9 +1496,6 @@
   }
   .vp .model-tools button {
     width: 13vw;
-  }
-  .vp .model-step button {
-    padding-inline: 10px;
   }
 }
 

@@ -5,9 +5,10 @@ import {
 } from "@remix-run/node";
 import { Form, Link, useLoaderData } from "@remix-run/react";
 import { Shell, useReservationRefresh } from "~/components/vendor-portal/shell";
-import { isSameOriginPost } from "~/lib/route-actions/origin.server";
+import { inShop } from "~/lib/vendor-portal/access.server";
 import { notFound, requireVendorPortal } from "~/lib/vendor-portal/gate.server";
 import { listUpdates, markRead } from "~/lib/vendor-portal/updates.server";
+import { isShopPost } from "~/lib/vendor-portal/write-origin.server";
 export {
   links,
   headers,
@@ -17,14 +18,12 @@ export {
 export const meta = () => [{ title: "Notifications · Subtract" }];
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
-  const { actor, vendor, profile, headers } = await requireVendorPortal(
+  const { actor, vendor, source, profile, headers } = await requireVendorPortal(
     request,
     params.accountId,
   );
-  return json(
-    { vendor, profile, updates: await listUpdates(actor) },
-    { headers },
-  );
+  const updates = await inShop(actor, () => listUpdates(actor));
+  return json({ vendor, source, profile, updates }, { headers });
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -32,7 +31,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     request,
     params.accountId,
   );
-  if (!isSameOriginPost(request)) notFound(headers);
+  if (!isShopPost(request)) notFound(headers);
   const id = (await request.formData()).get("markRead");
   if (typeof id !== "string") notFound(headers);
   await markRead(actor, id);
@@ -48,11 +47,12 @@ const labels = {
 };
 
 export default function Notifications() {
-  const { vendor, profile, updates } = useLoaderData<typeof loader>();
+  const { vendor, source, profile, updates } = useLoaderData<typeof loader>();
   useReservationRefresh(true);
   return (
     <Shell
       vendor={vendor}
+      source={source}
       profile={profile}
       view="notifications"
       unread={updates.filter((item) => item.unread).length}

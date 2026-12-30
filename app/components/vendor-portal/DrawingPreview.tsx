@@ -1,53 +1,77 @@
 import { useEffect, useState } from "react";
+import { DrawingViewer, type Drawing } from "./DrawingViewer";
+import "./drawing-preview.css";
 
-export function DrawingPreview({ url, name }: { url: string; name: string }) {
-  const [preview, setPreview] = useState<{
-    src: string;
-    pdf: boolean;
-  } | null>();
+export function DrawingPreview({
+  url,
+  name,
+  onError,
+}: {
+  url: string;
+  name: string;
+  onError?: () => void;
+}) {
+  const [drawing, setDrawing] = useState<Drawing | null>();
   useEffect(() => {
     const controller = new AbortController();
-    let src: string | undefined;
+    const { signal } = controller;
+    let release: (() => void) | undefined;
     async function load() {
-      const response = await fetch(url, {
-        signal: controller.signal,
-        redirect: "error",
-      });
+      const response = await fetch(url, { signal, redirect: "error" });
       if (!response.ok) throw Error();
-      const file = await response.blob();
-      const pdf = file.type === "application/pdf";
-      if (!pdf && !/^image\/(png|jpeg|gif|webp|avif)$/.test(file.type))
+      const type = response.headers.get("Content-Type")?.split(";")[0].trim();
+      if (type === "application/pdf") {
+        const [{ openPdf }, data] = await Promise.all([
+          import("./drawing-pdf.client"),
+          response.arrayBuffer(),
+        ]);
+        if (signal.aborted) return;
+        const task = openPdf(data);
+        release = () => void task.destroy();
+        const document = await task.promise;
+        const page = await document.getPage(1);
+        if (!signal.aborted) setDrawing({ document, page });
+        return;
+      }
+      if (!type || !/^image\/(png|jpeg|gif|webp|avif)$/.test(type))
         throw Error();
-      if (controller.signal.aborted) return;
-      src = URL.createObjectURL(file);
-      setPreview({ src, pdf });
+      const file = await response.blob();
+      if (signal.aborted) return;
+      const src = URL.createObjectURL(file);
+      release = () => URL.revokeObjectURL(src);
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      if (!signal.aborted)
+        setDrawing({
+          src,
+          width: image.naturalWidth,
+          height: image.naturalHeight,
+        });
     }
+    setDrawing(undefined);
     load().catch(() => {
-      if (!controller.signal.aborted) setPreview(null);
+      if (!signal.aborted) setDrawing(null);
     });
     return () => {
       controller.abort();
-      if (src) URL.revokeObjectURL(src);
+      release?.();
     };
   }, [url]);
+  useEffect(() => {
+    if (drawing === null) onError?.();
+  }, [drawing, onError]);
 
-  if (preview === undefined) return <p role="status">Loading drawing…</p>;
-  if (!preview)
+  if (drawing === undefined) return <p role="status">Loading drawing…</p>;
+  if (!drawing)
     return (
-      <p role="status">Preview unavailable. Download the drawing below.</p>
+      <p role="status">Preview unavailable. Download the drawing to view it.</p>
     );
-  return preview.pdf ? (
-    <iframe
-      className="absolute inset-0 w-full h-full"
-      title={`Drawing for ${name}`}
-      src={preview.src + "#navpanes=0&view=Fit"}
-    />
-  ) : (
-    <img
-      className="absolute inset-0 w-full h-full object-contain bg-white"
-      alt={`Drawing for ${name}`}
-      src={preview.src}
-      onError={() => setPreview(null)}
+  return (
+    <DrawingViewer
+      drawing={drawing}
+      name={name}
+      onError={() => setDrawing(null)}
     />
   );
 }

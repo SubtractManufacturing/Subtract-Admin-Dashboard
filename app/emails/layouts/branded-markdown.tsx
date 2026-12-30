@@ -8,6 +8,8 @@ export type BrandedMarkdownBodyCopy = {
 
 export type BrandedMarkdownEmailProps = {
   logoUrl: string;
+  /** Displayed logo width in CSS pixels. The height follows the image. */
+  logoWidth?: number;
   copy: BrandedMarkdownBodyCopy;
 };
 
@@ -35,10 +37,15 @@ const bodyTextStyle = {
   fontSize: "16px",
   lineHeight: "1.65",
   color: "#333333",
+  // Long emails and URLs must break on narrow screens. word-wrap comes first as
+  // the fallback for clients that do not support overflow-wrap: anywhere.
+  wordWrap: "break-word",
+  overflowWrap: "anywhere",
 } as const;
 
 export const BrandedMarkdownEmail: React.FC<BrandedMarkdownEmailProps> = ({
   logoUrl,
+  logoWidth = 100,
   copy,
 }) => {
   const bodyHtml = renderEmailMarkdownToHtml(copy.body);
@@ -46,8 +53,8 @@ export const BrandedMarkdownEmail: React.FC<BrandedMarkdownEmailProps> = ({
     <div
       style={{
         margin: 0,
+        // No width: 100% here. It would add the padding on top and overflow.
         padding: "32px 16px",
-        width: "100%",
         backgroundColor: "#f7f7f5",
         fontFamily:
           "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
@@ -71,10 +78,10 @@ export const BrandedMarkdownEmail: React.FC<BrandedMarkdownEmailProps> = ({
           <img
             src={logoUrl}
             alt="Subtract Manufacturing"
-            width="100"
+            width={logoWidth}
             style={{
               display: "inline-block",
-              width: "100px",
+              width: `${logoWidth}px`,
               maxWidth: "100%",
               height: "auto",
               border: 0,

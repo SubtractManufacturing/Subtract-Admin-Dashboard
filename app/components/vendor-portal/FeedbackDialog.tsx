@@ -26,6 +26,10 @@ function useFeedback(url: string) {
     setErrors({});
     try {
       const response = await fetch(url + "/feedback", { method: "POST", body });
+      // Signed out or no longer a member. Reloading replaces the page.
+      const json = response.headers.get("Content-Type")?.includes("json");
+      if (response.redirected || (response.status === 403 && !json))
+        return window.location.reload();
       const data: FeedbackResult = await response.json();
       if ("errors" in data) setErrors(data.errors);
       else if ("error" in data) setErrors({ form: data.error });

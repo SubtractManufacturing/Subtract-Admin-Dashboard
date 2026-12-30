@@ -3,13 +3,25 @@ import { and, count, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { notifyNewActionItem } from "~/lib/action-item-discord.server";
 import { authorize } from "~/lib/authorization/authorize";
 import { db } from "~/lib/db";
-import { orders, vendorJobUpdates as updates } from "~/lib/db/schema";
+import {
+  orders,
+  portalNoticeOrders,
+  vendorJobUpdates as updates,
+} from "~/lib/db/schema";
 import { createEvent } from "~/lib/events";
 import { isUuid } from "~/lib/organizations/types";
+import {
+  actorColumns,
+  assertInShop,
+  changeInShop,
+  inShop,
+  recordShopEvent,
+} from "./access.server";
 import { notFound, type VendorActor } from "./gate.server";
 import { assignedCurrentOrders } from "./jobs.server";
 
 function unread(actor: VendorActor) {
+  assertInShop(actor);
   return and(
     eq(updates.vendorAccountId, actor.vendorAccountId),
     isNull(updates.vendorReadAt),
@@ -27,11 +39,18 @@ export async function unreadCount(actor: VendorActor) {
 
 export async function markRead(actor: VendorActor, id: string) {
   if (!isUuid(id)) return false;
-  const rows = await db
-    .update(updates)
-    .set({ vendorReadAt: new Date() })
-    .where(and(eq(updates.id, id), unread(actor)))
-    .returning({ id: updates.id });
+  const { userId, portalUserId } = actorColumns(actor);
+  const rows = await inShop(actor, () =>
+    db
+      .update(updates)
+      .set({
+        vendorReadAt: new Date(),
+        vendorReadBy: userId,
+        vendorReadByPortalUser: portalUserId,
+      })
+      .where(and(eq(updates.id, id), unread(actor)))
+      .returning({ id: updates.id }),
+  );
   return rows.length > 0;
 }
 
@@ -46,13 +65,19 @@ export function listUpdates(actor: VendorActor) {
       kind: updates.kind,
       message: updates.message,
       reply: updates.reply,
-      orderNumber: orders.orderNumber,
+      // A past job may now belong to another shop. Its members can still read
+      // their own notices, which need only the number.
+      orderNumber: sql<string>`coalesce(${orders.orderNumber}, ${portalNoticeOrders.orderNumber})`,
       time,
       unread: sql<boolean>`${unread(actor)}`,
       assigned: sql<boolean>`coalesce(${orders.vendorAccountId} = ${actor.vendorAccountId} and ${orders.status} <> 'Archived', false)`,
     })
     .from(updates)
-    .innerJoin(orders, eq(orders.id, updates.orderId))
+    .leftJoin(orders, eq(orders.id, updates.orderId))
+    .leftJoin(
+      portalNoticeOrders,
+      eq(portalNoticeOrders.orderId, updates.orderId),
+    )
     .where(eq(updates.vendorAccountId, actor.vendorAccountId))
     .orderBy(desc(time), desc(updates.id));
 }
@@ -77,7 +102,7 @@ export async function reportJob(
       },
       { status: 400, headers },
     );
-  const id = await db.transaction(async (tx) => {
+  const id = await changeInShop(actor, async (tx) => {
     const rows = await tx
       .select({ id: orders.id, vendorAccountId: orders.vendorAccountId })
       .from(orders)
@@ -103,23 +128,20 @@ export async function reportJob(
         message,
         orderId: job.id,
         vendorAccountId: actor.vendorAccountId,
+        ...actorColumns(actor),
       })
       .returning({ id: updates.id });
-    await createEvent(
+    await recordShopEvent(
+      tx,
+      actor,
+      job.id,
       {
-        entityType: "order",
-        entityId: String(job.id),
         eventType: "vendor_report",
         eventCategory: "manufacturing",
         title: "Vendor " + kind,
         description: message,
-        metadata: {
-          vendorAccountId: actor.vendorAccountId,
-          reportId: report.id,
-        },
-        userId: actor.userId,
       },
-      tx,
+      { reportId: report.id },
     );
     return report.id;
   });

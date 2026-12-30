@@ -5,6 +5,7 @@ import {
 } from '@supabase/ssr';
 import type { CookieOptions } from '@supabase/ssr';
 import { getEnv } from './env.server';
+import { refusePortalHost } from './portal/origin.server';
 
 const supabaseUrl =
   getEnv('SUPABASE_URL') || getEnv('NEXT_PUBLIC_SUPABASE_URL')!;
@@ -34,8 +35,9 @@ function clearCookieOptions(): CookieOptions {
   };
 }
 
-/** Server client for loader/action functions */
+/** Staff session client for loader/action functions. Never runs on the portal host. */
 export function createServerClient(request: Request) {
+  refusePortalHost(request);
   const cookieList = parseCookieHeader(request.headers.get('Cookie') ?? '');
   const cookies: Record<string, string> = {};
   for (const { name, value } of cookieList) {

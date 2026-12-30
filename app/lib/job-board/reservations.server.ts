@@ -7,10 +7,17 @@ import {
   jobReservations as holds,
   orders,
   organizations,
+  portalJobHolds,
   vendorJobUpdates,
 } from "~/lib/db/schema";
 import { createEvent } from "~/lib/events";
 import type { OrderEventContext, OrderInput } from "~/lib/orders";
+import { lockAccountOrganization } from "~/lib/organizations/account-lock.server";
+import {
+  actorColumns,
+  changeInShop,
+  recordShopEvent,
+} from "~/lib/vendor-portal/access.server";
 import type { VendorActor } from "~/lib/vendor-portal/gate.server";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -34,9 +41,53 @@ export async function orderReservation(
   return hold ?? null;
 }
 
+/**
+ * Whether any shop holds the job. Call after locking the order. A portal member
+ * can't read another shop's reservation, only that one exists.
+ */
+export async function isHeld(actor: VendorActor, orderId: number, tx: Tx) {
+  if (actor.source !== "portal") return !!(await orderReservation(orderId, tx));
+  const held = await tx
+    .select({ orderId: portalJobHolds.orderId })
+    .from(portalJobHolds)
+    .where(eq(portalJobHolds.orderId, orderId));
+  return held.length > 0;
+}
+
+/**
+ * The shop's name, or null if it is archived. Call before locking an order:
+ * merges lock organizations first and orders later. A portal member's access
+ * check already holds these locks.
+ */
+async function lockShop(actor: VendorActor, tx: Tx) {
+  const portal = actor.source === "portal";
+  const account = eq(accounts.id, actor.vendorAccountId);
+  const organizationId = portal
+    ? null
+    : await lockAccountOrganization(tx, account, "share");
+  if (!portal && !organizationId) return null;
+  const query = tx
+    .select({ name: organizations.name })
+    .from(accounts)
+    .innerJoin(organizations, eq(accounts.organizationId, organizations.id))
+    .where(
+      and(
+        account,
+        // A merge may have moved the account while this waited.
+        organizationId ? eq(organizations.id, organizationId) : undefined,
+        eq(accounts.type, "vendor"),
+        eq(accounts.isArchived, false),
+        eq(organizations.isArchived, false),
+      ),
+    );
+  const [shop] = await (portal ? query : query.for("share", { of: accounts }));
+  return shop ?? null;
+}
+
 export async function reserveJob(actor: VendorActor, orderNumber: string) {
-  const result = await db.transaction(async (tx) => {
-    // Lock the order first for every transition, including when no hold exists yet.
+  const result = await changeInShop(actor, async (tx) => {
+    const shop = await lockShop(actor, tx);
+    // Then lock the order for every transition, including when no hold exists yet.
     const rows = await tx
       .select({ id: orders.id })
       .from(orders)
@@ -62,40 +113,21 @@ export async function reserveJob(actor: VendorActor, orderNumber: string) {
     const orderId = rows[0].id;
     const existing = await orderReservation(orderId, tx);
     if (existing) return existing.vendorId === actor.vendorAccountId;
-    const [shop] = await tx
-      .select({ name: organizations.name })
-      .from(accounts)
-      .innerJoin(organizations, eq(accounts.organizationId, organizations.id))
-      .where(
-        and(
-          eq(accounts.id, actor.vendorAccountId),
-          eq(accounts.type, "vendor"),
-          eq(accounts.isArchived, false),
-          eq(organizations.isArchived, false),
-        ),
-      )
-      .for("share");
+    if (await isHeld(actor, orderId, tx)) return false;
     if (!shop) return false;
     const [reservation] = await tx
       .insert(holds)
       .values({
         orderId,
         vendorAccountId: actor.vendorAccountId,
-        userId: actor.userId,
+        ...actorColumns(actor),
       })
       .returning({ id: holds.id });
-    await createEvent(
-      {
-        entityType: "order",
-        entityId: String(orderId),
-        eventType: "job_reserved",
-        eventCategory: "manufacturing",
-        title: `Dibs pending approval for ${shop.name}`,
-        metadata: { vendorAccountId: actor.vendorAccountId },
-        userId: actor.userId,
-      },
-      tx,
-    );
+    await recordShopEvent(tx, actor, orderId, {
+      eventType: "job_reserved",
+      eventCategory: "manufacturing",
+      title: `Dibs pending approval for ${shop.name}`,
+    });
     return reservation.id;
   });
   if (typeof result === "boolean") return result;

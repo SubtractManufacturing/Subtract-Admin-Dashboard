@@ -1,4 +1,5 @@
 import { writeStage, unlockedWrite } from "./write-stage.server";
+import { lockAccountOrganization, lockOrganization } from "./account-lock.server";
 import { saveFormLocked } from "./form-save.server";
 import { customers, vendors } from "../db/schema";
 import { mapLegacyNames } from "./mapping";
@@ -374,6 +375,8 @@ export class AccountProfileError extends Error {
   }
 }
 
+const ACCOUNT_MOVED = "This account was just merged into another business. Reload and try again.";
+
 /**
  * Create an account. With `organizationId` it is added to an existing
  * Organization (a Customer becoming a Vendor too); otherwise a new
@@ -394,12 +397,14 @@ export async function createAccount(
     let organizationId = options.organizationId;
     if (options.fromCustomerId !== undefined) {
       if (type !== "vendor" || !isUuid(options.fromCustomerId)) throw new AccountProfileError("Choose a customer");
-      const [customer] = await tx.select({ organizationId: accounts.organizationId })
+      const locked = await lockAccountOrganization(tx, eq(accounts.id, options.fromCustomerId), "no key update");
+      const [customer] = locked === null ? [] : await tx.select({ organizationId: accounts.organizationId })
         .from(accounts)
         .innerJoin(organizations, eq(organizations.id, accounts.organizationId))
         .where(and(eq(accounts.id, options.fromCustomerId), eq(accounts.type, "customer"),
+          eq(accounts.organizationId, locked),
           eq(accounts.isArchived, false), eq(organizations.isArchived, false)))
-        .for("update");
+        .for("update", { of: accounts });
       if (!customer) throw new AccountProfileError("Customer is no longer active", 409);
       organizationId = customer.organizationId;
     }
@@ -532,8 +537,12 @@ export async function updateAccountProfile(
   const now = options.now ?? new Date();
   const run = async (tx: DbTransaction) => {
     if (await writeStage(tx) === "switch") return saveSwitchProfile(tx, type, accountId, input, false, options.source);
+    const locked = isUuid(accountId)
+      ? await lockAccountOrganization(tx, eq(accounts.id, accountId), "no key update")
+      : null;
     const current = await loadAccountRecord(type, accountId, tx);
     if (!current) throw new AccountProfileError(`${type === "customer" ? "Customer" : "Vendor"} not found`, 404);
+    if (current.organizationId !== locked) throw new AccountProfileError(ACCOUNT_MOVED, 409);
 
     const orgFields = organizationFieldsFromInput(input, { name: current.name, kind: current.kind });
     const extras = organizationExtras(input);
@@ -607,12 +616,14 @@ export async function archiveAccount(
       await saveSwitchProfile(tx, existing.type, accountId, {}, true, options.source);
       return;
     }
+    const locked = await lockAccountOrganization(tx, eq(accounts.id, accountId), "no key update");
+    if (locked === null) return;
     const [account] = await tx
       .update(accounts)
       .set({ isArchived: true, updatedAt: now })
-      .where(eq(accounts.id, accountId))
+      .where(and(eq(accounts.id, accountId), eq(accounts.organizationId, locked)))
       .returning({ organizationId: accounts.organizationId });
-    if (!account) return;
+    if (!account) throw new AccountProfileError(ACCOUNT_MOVED, 409);
     const [otherActive] = await tx
       .select({ id: accounts.id })
       .from(accounts)
@@ -721,6 +732,7 @@ export async function addContact(
   const now = options.now ?? new Date();
   const run = async (tx: DbTransaction) => {
     await unlockedWrite(tx);
+    await lockOrganization(tx, organizationId, "no key update");
     const fields = contactColumns(input);
     if (!fields.name && !fields.email && !fields.phone) {
       throw new AccountProfileError("A Contact needs a name, email or phone");
@@ -782,6 +794,7 @@ export async function updateContact(
   const now = options.now ?? new Date();
   await db.transaction(async (tx) => {
     await unlockedWrite(tx);
+    await lockOrganization(tx, organizationId, "no key update");
     const linkId = await assertMember(tx, organizationId, contactId);
     const fields = contactColumns(input);
     if (Object.keys(fields).length > 0) {
@@ -806,6 +819,7 @@ export async function setPrimaryContact(
   const now = options.now ?? new Date();
   await db.transaction(async (tx) => {
     await unlockedWrite(tx);
+    await lockOrganization(tx, organizationId, "no key update");
     const linkId = await assertMember(tx, organizationId, contactId);
     await clearPrimary(tx, organizationId, now);
     await tx
@@ -829,6 +843,7 @@ export async function removeContact(
   const now = options.now ?? new Date();
   await db.transaction(async (tx) => {
     await unlockedWrite(tx);
+    await lockOrganization(tx, organizationId, "no key update");
     const linkId = await assertMember(tx, organizationId, contactId);
     const [link] = await tx
       .select({ isPrimary: organizationContacts.isPrimary })
@@ -1106,6 +1121,7 @@ async function saveSwitchProfile(
   const { name, kind, website, organizationPhone, displayName, companyName, ...fields } = input;
   if (website || organizationPhone) throw new AccountProfileError("Organization details require Unlock");
   const table = type === "customer" ? customers : vendors;
+  if (id) await lockAccountOrganization(tx, eq(accounts.id, id), "no key update");
   const [account] = id ? await tx.select().from(accounts).where(and(eq(accounts.id, id), eq(accounts.type, type))).for("update") : [];
   const legacyId = account?.legacyCustomerId ?? account?.legacyVendorId ?? null;
   if (id && legacyId === null) throw new AccountProfileError("Missing legacy account");

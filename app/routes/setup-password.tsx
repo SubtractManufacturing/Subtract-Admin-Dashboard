@@ -12,6 +12,7 @@ import {
 } from "~/lib/password-policy";
 import { checkPasswordAgainstHibp } from "~/lib/password-security.server";
 import { passwordCheckRateLimiter } from "~/lib/rate-limiter";
+import { refusePortalHost } from "~/lib/portal/origin.server";
 
 interface PasswordCheckActionData {
   type: "password-check";
@@ -41,6 +42,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
+  refusePortalHost(request);
   const formData = await request.formData();
   const intent = (formData.get("intent") as string) || "submit";
   const accessToken = formData.get("access_token") as string;

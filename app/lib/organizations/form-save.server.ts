@@ -12,6 +12,7 @@ import {
   organizations,
   vendors,
 } from "../db/schema";
+import { lockAccountOrganization } from "./account-lock.server";
 import { computeChanges, type Snapshot } from "./differences";
 import type { LegacyType } from "./mapping";
 import type { Tx } from "./snapshot.server";
@@ -113,6 +114,7 @@ export async function saveFormLocked<T extends { id: number }>(
   if (id !== null) {
     const key =
       type === "customer" ? accounts.legacyCustomerId : accounts.legacyVendorId;
+    await lockAccountOrganization(tx, eq(key, id), "no key update");
     const [account] = await tx
       .select()
       .from(accounts)

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useFetcher, Link, useRevalidator, useNavigate } from "@remix-run/react";
 import type { EventLog } from "~/lib/events";
 import Button from "~/components/shared/Button";
-import { formatEventForTimeline } from "~/utils/eventFormatters";
+import { eventSource, formatEventForTimeline } from "~/utils/eventFormatters";
 
 interface EventTimelineProps {
   entityType: string;
@@ -319,11 +319,11 @@ export function EventTimeline({
                       <p className="text-xs text-gray-400 dark:text-gray-500">
                         {formatTimeAgo(event.createdAt)}
                       </p>
-                      {event.userEmail && (
+                      {(event.userEmail || eventSource(event)) && (
                         <>
                           <span className="text-xs text-gray-400 dark:text-gray-500">•</span>
                           <p className="text-xs text-gray-400 dark:text-gray-500">
-                            {event.userEmail.split('@')[0]}
+                            {[eventSource(event), event.userEmail?.split('@')[0]].filter(Boolean).join(' · ')}
                           </p>
                         </>
                       )}
@@ -441,10 +441,12 @@ export function EventTimeline({
                   </p>
                 </div>
 
-                {selectedEvent.userEmail && (
+                {(selectedEvent.userEmail || eventSource(selectedEvent)) && (
                   <div>
                     <h3 className="text-sm font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">User</h3>
-                    <p className="mt-1 text-base text-gray-900 dark:text-gray-100">{selectedEvent.userEmail}</p>
+                    <p className="mt-1 text-base text-gray-900 dark:text-gray-100">
+                      {[eventSource(selectedEvent), selectedEvent.userEmail].filter(Boolean).join(' · ')}
+                    </p>
                   </div>
                 )}
               </div>

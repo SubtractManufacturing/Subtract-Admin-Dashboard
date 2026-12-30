@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EventLog } from "~/lib/events";
-import { formatEventForTimeline } from "./eventFormatters";
+import { eventSource, formatEventForTimeline } from "./eventFormatters";
 
 function makeOrderUpdatedEvent(
   metadata: Record<string, unknown>
@@ -15,6 +15,7 @@ function makeOrderUpdatedEvent(
     description: null,
     metadata,
     userId: null,
+    portalUserId: null,
     userEmail: null,
     ipAddress: null,
     userAgent: null,
@@ -24,6 +25,15 @@ function makeOrderUpdatedEvent(
     createdAt: new Date(),
   };
 }
+
+it("tells a portal member's event from the Dev preview and staff work", () => {
+  const event = makeOrderUpdatedEvent({ source: "portal" });
+  expect(eventSource({ ...event, portalUserId: "member" })).toBe("Vendor portal");
+  expect(eventSource(makeOrderUpdatedEvent({ source: "staff" }))).toBe("Dev preview");
+  // Only the attribution column can claim a portal member.
+  expect(eventSource(event)).toBeNull();
+  expect(eventSource({ ...event, metadata: null })).toBeNull();
+});
 
 describe("formatEventForTimeline delivery date fields", () => {
   it("formats deliveryDate updates", () => {

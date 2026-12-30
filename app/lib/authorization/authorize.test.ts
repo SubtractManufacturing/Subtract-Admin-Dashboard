@@ -19,7 +19,9 @@ const staff = (role: "User" | "Admin" | "Dev"): Actor => ({
 const external: Actor = { kind: "external", userId: "ext-1" };
 const vendor: Actor = {
   kind: "vendor",
+  source: "portal",
   userId: "user-1",
+  email: "member@example.com",
   vendorAccountId: "a",
 };
 const vendorJob = {

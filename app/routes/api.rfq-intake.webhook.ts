@@ -1,6 +1,7 @@
 import { requireTraffic } from "~/lib/organizations/gate.server";
-import type { ActionFunctionArgs } from "@remix-run/node";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 
+import { refusePortalHost } from "~/lib/portal/origin.server";
 import { sendRfqImportJob } from "~/lib/queue/producer.server";
 import {
   getRfqWebhookSecret,
@@ -9,6 +10,7 @@ import {
 import { handleRfqWebhook } from "~/lib/rfq-intake/webhook.server";
 
 export async function action({ request }: ActionFunctionArgs) {
+  refusePortalHost(request);
   await requireTraffic();
   const enabled = isRfqIntakeEnabled();
   return handleRfqWebhook(request, {
@@ -23,6 +25,7 @@ export async function action({ request }: ActionFunctionArgs) {
   });
 }
 
-export function loader() {
+export function loader({ request }: LoaderFunctionArgs) {
+  refusePortalHost(request);
   return new Response("Method not allowed", { status: 405 });
 }

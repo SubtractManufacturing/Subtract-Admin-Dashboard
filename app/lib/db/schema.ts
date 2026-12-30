@@ -16,6 +16,9 @@ import {
   foreignKey,
   check,
   unique,
+  pgPolicy,
+  pgRole,
+  pgView,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
@@ -128,7 +131,7 @@ export const users = pgTable("users", {
   isArchived: boolean("is_archived").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 export const customers = pgTable(
   "customers",
@@ -179,7 +182,7 @@ export const customers = pgTable(
       .on(sql`lower(trim(${table.email}))`)
       .where(sql`${table.isArchived} = false and ${table.email} is not null`),
   })
-);
+).enableRLS();
 
 /**
  * Every normalized email a Customer is known by (see `normalizeEmail`). The
@@ -200,7 +203,7 @@ export const customerEmailAliases = pgTable(
     pk: primaryKey({ columns: [table.customerId, table.email] }),
     emailIdx: index("customer_email_aliases_email_idx").on(table.email),
   })
-);
+).enableRLS();
 
 export const vendors = pgTable(
   "vendors",
@@ -247,7 +250,7 @@ export const vendors = pgTable(
   (table) => ({
     companyNameIdx: index("vendors_company_name_idx").on(table.companyName),
   })
-);
+).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Organizations, Contacts and Accounts (ADR-0013)
@@ -421,6 +424,8 @@ export const accounts = pgTable(
     discordId: text("discord_id"),
     legacyAddress: text("legacy_address"),
     notes: text("notes"),
+    /** Blocks every portal member of this account until staff explicitly restore it. */
+    portalSuspendedAt: timestamp("portal_suspended_at"),
     /** The `customers.id` this account is the copy of. Not a foreign key: the old row may be deleted. */
     legacyCustomerId: integer("legacy_customer_id"),
     /** The `vendors.id` this account is the copy of. Not a foreign key. */
@@ -526,7 +531,7 @@ export const quotes = pgTable("quotes", {
   ),
   customerAccountIdx: index("quotes_customer_account_idx").on(table.customerAccountId),
   vendorAccountIdx: index("quotes_vendor_account_idx").on(table.vendorAccountId),
-}));
+})).enableRLS();
 
 export const orders = pgTable("orders", {
   ...transactionAddressColumns(),
@@ -571,17 +576,22 @@ export const orders = pgTable("orders", {
   vendorAccountTypeCheck: check("orders_vendor_account_type_check", sql`${table.vendorAccountType} = 'vendor'`),
   customerAccountIdx: index("orders_customer_account_idx").on(table.customerAccountId),
   vendorAccountIdx: index("orders_vendor_account_idx").on(table.vendorAccountId),
-}));
+})).enableRLS();
 
 // An exclusive hold is separate from assignment. The shop records production start.
 export const jobReservations = pgTable("job_reservations", {
   orderId: integer("order_id").primaryKey().references(() => orders.id, { onDelete: "cascade" }),
   id: uuid("id").defaultRandom().notNull(),
   vendorAccountId: uuid("vendor_account_id").notNull().references(() => accounts.id),
-  userId: text("user_id").notNull().references(() => users.id),
+  /** Staff acting through the Dev preview. Null when a portal member reserved the job. */
+  userId: text("user_id").references(() => users.id),
+  /** Supabase identity of the portal member. Portal members have no staff record. */
+  portalUserId: text("portal_user_id"),
   seenBy: text("seen_by").array().notNull().default(sql`ARRAY[]::text[]`),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-}).enableRLS();
+}, (table) => ({
+  actorCheck: check("job_reservations_actor_check", sql`num_nonnulls(${table.userId}, ${table.portalUserId}) = 1`),
+})).enableRLS();
 
 // Each decision or report stays with the shop even after reassignment.
 export const vendorJobUpdates = pgTable("vendor_job_updates", {
@@ -590,13 +600,21 @@ export const vendorJobUpdates = pgTable("vendor_job_updates", {
   vendorAccountId: uuid("vendor_account_id").notNull().references(() => accounts.id),
   kind: text("kind", { enum: ["approved", "denied", "delay", "problem", "question"] }).notNull(),
   message: text("message"),
+  /** Who sent the report: staff through the Dev preview, or a portal member. Null for staff decisions. */
+  userId: text("user_id").references(() => users.id),
+  portalUserId: text("portal_user_id"),
   reply: text("reply"),
   repliedAt: timestamp("replied_at"),
   repliedBy: text("replied_by").references(() => users.id),
   seenBy: text("seen_by").array().notNull().default(sql`ARRAY[]::text[]`),
   vendorReadAt: timestamp("vendor_read_at"),
+  /** Staff who cleared the notice through the Dev preview, or the portal member who did. */
+  vendorReadBy: text("vendor_read_by").references(() => users.id),
+  vendorReadByPortalUser: text("vendor_read_by_portal_user"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => ({
+  actorCheck: check("vendor_job_updates_actor_check", sql`num_nonnulls(${table.userId}, ${table.portalUserId}) <= 1`),
+  readerCheck: check("vendor_job_updates_reader_check", sql`num_nonnulls(${table.vendorReadBy}, ${table.vendorReadByPortalUser}) <= 1`),
   shop: index("vendor_job_updates_shop_idx").on(table.vendorAccountId, table.createdAt),
   pending: index("vendor_job_updates_pending_idx").on(table.orderId).where(sql`${table.message} is not null and ${table.repliedAt} is null`),
 })).enableRLS();
@@ -619,7 +637,7 @@ export const orderTrackingNumbers = pgTable(
       "order_tracking_numbers_order_tracking_number_unique_idx",
     ).on(table.orderId, table.trackingNumber),
   })
-);
+).enableRLS();
 
 export const meshConversionStatusEnum = pgEnum("mesh_conversion_status", [
   "pending",
@@ -660,7 +678,7 @@ export const parts = pgTable("parts", {
   }),
   customerAccountTypeCheck: check("parts_customer_account_type_check", sql`${table.customerAccountType} = 'customer'`),
   customerAccountIdx: index("parts_customer_account_idx").on(table.customerAccountId),
-}));
+})).enableRLS();
 
 export const attachments = pgTable("attachments", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -673,8 +691,13 @@ export const attachments = pgTable("attachments", {
   source: attachmentSourceEnum("source"), // NULL on pre-migration rows
   documentKind: attachmentDocumentKindEnum("document_kind"), // NULL for non-classified files (drawings, CAD, generic uploads)
   isProtected: boolean("is_protected").default(false).notNull(),
+  /** Set for files from the vendor pages: staff through the Dev preview, or a portal member. */
+  uploadedBy: text("uploaded_by").references(() => users.id),
+  uploadedByPortalUser: text("uploaded_by_portal_user"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (table) => ({
+  uploaderCheck: check("attachments_uploader_check", sql`num_nonnulls(${table.uploadedBy}, ${table.uploadedByPortalUser}) <= 1`),
+})).enableRLS();
 
 export const partDrawings = pgTable(
   "part_drawings",
@@ -691,7 +714,7 @@ export const partDrawings = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.partId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const quotePartDrawings = pgTable(
   "quote_part_drawings",
@@ -708,7 +731,7 @@ export const quotePartDrawings = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.quotePartId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const partModels = pgTable(
   "part_models",
@@ -725,7 +748,7 @@ export const partModels = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.partId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const orderLineItems = pgTable(
   "order_line_items",
@@ -750,7 +773,7 @@ export const orderLineItems = pgTable(
       table.hardDeleteAt,
     ),
   }),
-);
+).enableRLS();
 
 export const quoteParts = pgTable(
   "quote_parts",
@@ -795,7 +818,7 @@ export const quoteParts = pgTable(
       table.hardDeleteAt,
     ),
   }),
-);
+).enableRLS();
 
 export const quoteLineItems = pgTable(
   "quote_line_items",
@@ -827,7 +850,7 @@ export const quoteLineItems = pgTable(
       table.hardDeleteAt,
     ),
   }),
-);
+).enableRLS();
 
 export const orderAttachments = pgTable(
   "order_attachments",
@@ -843,7 +866,7 @@ export const orderAttachments = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.orderId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const quoteAttachments = pgTable(
   "quote_attachments",
@@ -859,7 +882,7 @@ export const quoteAttachments = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.quoteId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const customerAttachments = pgTable(
   "customer_attachments",
@@ -875,7 +898,7 @@ export const customerAttachments = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.customerId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const vendorAttachments = pgTable(
   "vendor_attachments",
@@ -891,10 +914,13 @@ export const vendorAttachments = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.vendorId, table.attachmentId] }),
   })
-);
+).enableRLS();
 
 export const loginAuditLogs = pgTable("login_audit_logs", {
   id: serial("id").primaryKey(),
+  // Staff and portal sign-ins use separate identity providers. User IDs are only
+  // meaningful together with the source.
+  source: text("source", { enum: ["staff", "portal"] }).default("staff").notNull(),
   email: text("email").notNull(),
   userId: text("user_id"),
   ipAddress: text("ip_address").notNull(),
@@ -902,7 +928,23 @@ export const loginAuditLogs = pgTable("login_audit_logs", {
   success: boolean("success").notNull(),
   failureReason: text("failure_reason"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}).enableRLS();
+
+// File responses issued by the portal, separate from staff business events.
+export const portalAccessLogs = pgTable("portal_access_logs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  userId: text("user_id").notNull(),
+  source: text("source", { enum: ["staff", "portal"] }).notNull(),
+  accountId: uuid("account_id").notNull(),
+  orderNumber: text("order_number").notNull(),
+  action: text("action", { enum: ["preview", "download", "packet"] }).notNull(),
+  fileName: text("file_name"),
+  details: jsonb("details").$type<{ id: string; name: string; version?: number }[]>().notNull(),
+}, (table) => ({
+  timeIdx: index("portal_access_logs_time_idx").on(table.createdAt, table.id),
+  orderIdx: index("portal_access_logs_order_idx").on(table.orderNumber, table.createdAt, table.id),
+})).enableRLS();
 
 export const notes = pgTable("notes", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -913,7 +955,7 @@ export const notes = pgTable("notes", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   isArchived: boolean("is_archived").default(false).notNull(),
-});
+}).enableRLS();
 
 export const customerCommunications = pgTable(
   "customer_communications",
@@ -940,7 +982,7 @@ export const customerCommunications = pgTable(
       table.createdAt,
     ),
   }),
-);
+).enableRLS();
 
 /**
  * Files of an Organization (NDAs, certificates), whichever role it acts in.
@@ -1146,7 +1188,7 @@ export const featureFlags = pgTable("feature_flags", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   updatedBy: text("updated_by"),
-});
+}).enableRLS();
 
 export const rfqImportLedger = pgTable(
   "rfq_import_ledger",
@@ -1251,6 +1293,8 @@ export const eventLogs = pgTable(
 
     // User tracking
     userId: text("user_id").references(() => users.id),
+    /** Supabase identity of a portal member. Never set together with a staff user. */
+    portalUserId: text("portal_user_id"),
     userEmail: text("user_email"),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
@@ -1270,8 +1314,9 @@ export const eventLogs = pgTable(
     ),
     timestampIdx: index("event_logs_timestamp_idx").on(table.createdAt),
     categoryIdx: index("event_logs_category_idx").on(table.eventCategory),
+    actorCheck: check("event_logs_actor_check", sql`num_nonnulls(${table.userId}, ${table.portalUserId}) <= 1`),
   })
-);
+).enableRLS();
 
 // CAD File Version tracking for quote parts and regular parts
 export const cadFileVersions = pgTable(
@@ -1317,7 +1362,7 @@ export const cadFileVersions = pgTable(
       table.version
     ),
   })
-);
+).enableRLS();
 
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
@@ -1472,7 +1517,7 @@ export const quotePriceCalculations = pgTable(
       name: "quote_calc_line_item_fk",
     }).onDelete("cascade"),
   })
-);
+).enableRLS();
 
 export const quotePriceCalculationTemplates = pgTable(
   "quote_price_calculation_templates",
@@ -1501,7 +1546,7 @@ export const quotePriceCalculationTemplates = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   }
-);
+).enableRLS();
 
 // Developer Settings for storing key-value configuration (e.g., banana model URLs)
 export const developerSettings = pgTable("developer_settings", {
@@ -1510,7 +1555,7 @@ export const developerSettings = pgTable("developer_settings", {
   value: text("value"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   updatedBy: text("updated_by"),
-});
+}).enableRLS();
 
 export const emailSettings = pgTable("email_settings", {
   id: serial("id").primaryKey(),
@@ -1519,7 +1564,7 @@ export const emailSettings = pgTable("email_settings", {
   kind: emailSettingKindEnum("kind").default("operational").notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   updatedBy: text("updated_by"),
-});
+}).enableRLS();
 
 export const emailIdentities = pgTable("email_identities", {
   id: serial("id").primaryKey(),
@@ -1531,7 +1576,7 @@ export const emailIdentities = pgTable("email_identities", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   updatedBy: text("updated_by"),
-});
+}).enableRLS();
 
 export const emailTemplates = pgTable("email_templates", {
   id: serial("id").primaryKey(),
@@ -1555,7 +1600,7 @@ export const emailTemplates = pgTable("email_templates", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   updatedBy: text("updated_by"),
-});
+}).enableRLS();
 
 export const sentEmails = pgTable(
   "sent_emails",
@@ -1614,7 +1659,7 @@ export const sentEmails = pgTable(
     ),
     contextIdx: index("sent_emails_context_idx").on(table.contextKey),
   })
-);
+).enableRLS();
 
 export const sentEmailAttachments = pgTable(
   "sent_email_attachments",
@@ -1630,7 +1675,7 @@ export const sentEmailAttachments = pgTable(
     pk: primaryKey({ columns: [table.sentEmailId, table.attachmentId] }),
     sentEmailIdx: index("sent_email_attachments_email_idx").on(table.sentEmailId),
   })
-);
+).enableRLS();
 
 export type SentEmail = typeof sentEmails.$inferSelect;
 export type NewSentEmail = typeof sentEmails.$inferInsert;
@@ -1703,3 +1748,369 @@ export const vendorJobFeedback = pgTable("vendor_job_feedback", {
   historyIdx: index("vendor_job_feedback_history_idx").on(table.vendorAccountId, table.orderId, table.id),
   orderIdx: index("vendor_job_feedback_order_idx").on(table.orderId),
 })).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Portal access. A portal user is a Supabase identity, never a `users` row.
+// ---------------------------------------------------------------------------
+
+/** One person's access to one Account. A new grant after revocation is a new row. */
+export const portalMemberships = pgTable("portal_memberships", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  /** Supabase auth.users.id. Portal users have no staff record to reference. */
+  userId: text("user_id").notNull(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  /** The verified email that accepted the invitation. */
+  email: text("email").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  revokedAt: timestamp("revoked_at"),
+}, (table) => ({
+  activeIdx: uniqueIndex("portal_memberships_active_idx")
+    .on(table.userId, table.accountId)
+    .where(sql`${table.revokedAt} is null`),
+  accountIdx: index("portal_memberships_account_idx").on(table.accountId),
+})).enableRLS();
+
+/** Holds only a hash of the emailed token. At most one open invitation per person and Account. */
+export const portalInvitations = pgTable("portal_invitations", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  email: text("email").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  /** When the email provider accepted the message. */
+  sentAt: timestamp("sent_at"),
+  acceptedAt: timestamp("accepted_at"),
+  canceledAt: timestamp("canceled_at"),
+}, (table) => ({
+  openIdx: uniqueIndex("portal_invitations_open_idx")
+    .on(table.accountId, table.email)
+    .where(sql`${table.acceptedAt} is null and ${table.canceledAt} is null`),
+})).enableRLS();
+
+/** Who changed portal access, when and what changed. Never store tokens here. */
+export const portalAccessChanges = pgTable("portal_access_changes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  action: text("action", {
+    enum: ["invited", "reissued", "canceled", "accepted", "revoked", "suspended", "restored"],
+  }).notNull(),
+  /** A staff user, or the portal user who accepted. */
+  actorId: text("actor_id").notNull(),
+  actorEmail: text("actor_email").notNull(),
+  /** The person whose access changed. Null when the whole Account changed. */
+  email: text("email"),
+  /** Unfinished work when access was removed. */
+  openOrders: text("open_orders").array(),
+}, (table) => ({
+  accountIdx: index("portal_access_changes_account_idx").on(table.accountId, table.createdAt),
+})).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Restricted portal role (docs/portal-database.md). Keep this section last.
+//
+// withPortalDatabase switches to this role and sets the two settings below for
+// one transaction. Every view and policy requires a live shop: a current
+// membership of a vendor Account that is not suspended or archived, in an
+// Organization that is not archived. Missing context matches no row.
+//
+// The views run as their owner, so each repeats that check and names its rows.
+// They also require this role, in case another role is ever granted them.
+//
+// PostgreSQL rejects policies that refer to each other in a circle. Policies
+// may only query views and tables declared above them here. Read policies use
+// IN with a self-contained subquery, which runs once per statement. EXISTS
+// would run for every row.
+// ---------------------------------------------------------------------------
+
+export const portalRole = pgRole("subtract_portal", { inherit: false });
+
+const portalUser = sql`nullif(current_setting('app.portal_user_id', true), '')`;
+const portalAccount = sql`nullif(current_setting('app.portal_account_id', true), '')::uuid`;
+
+const fromLiveShop = sql`from ${accounts}
+  inner join ${organizations} on ${organizations.id} = ${accounts.organizationId}
+  inner join ${portalMemberships} on ${portalMemberships.accountId} = ${accounts.id}
+  where current_user = 'subtract_portal'
+    and ${accounts.id} = ${portalAccount} and ${portalMemberships.userId} = ${portalUser}
+    and ${portalMemberships.revokedAt} is null and ${accounts.type} = 'vendor'
+    and not ${accounts.isArchived} and ${accounts.portalSuspendedAt} is null and not ${organizations.isArchived}`;
+
+/** The acting shop, or no row at all. */
+export const portalShop = pgView("portal_shop", {
+  accountId: uuid("account_id").notNull(),
+  organizationId: uuid("organization_id").notNull(),
+}).as(sql`select ${accounts.id} as account_id, ${accounts.organizationId} as organization_id ${fromLiveShop}`);
+
+/** Held jobs. Tells a shop that a job is held, never by whom. */
+export const portalJobHolds = pgView("portal_job_holds", {
+  orderId: integer("order_id").notNull(),
+  isOwn: boolean("is_own").notNull(),
+}).as(sql`select ${jobReservations.orderId} as order_id, ${jobReservations.vendorAccountId} = ${portalAccount} as is_own
+  from ${jobReservations} where exists (select 1 ${fromLiveShop})`);
+
+/** Names the job on a shop's own notices, even once the job is out of its reach. */
+export const portalNoticeOrders = pgView("portal_notice_orders", {
+  orderId: integer("order_id").notNull(),
+  orderNumber: text("order_number").notNull(),
+}).as(sql`select distinct ${orders.id} as order_id, ${orders.orderNumber} as order_number
+  from ${orders} inner join ${vendorJobUpdates} on ${vendorJobUpdates.orderId} = ${orders.id}
+  where ${vendorJobUpdates.vendorAccountId} = ${portalAccount} and exists (select 1 ${fromLiveShop})`);
+
+/** Where to ship. Only for the shop's own jobs in inspection. */
+export const portalShipments = pgView("portal_shipments", {
+  orderId: integer("order_id").notNull(),
+  orderNumber: text("order_number").notNull(),
+  customerAccountId: uuid("customer_account_id"),
+  addressSnapshotAt: timestamp("address_snapshot_at"),
+  shippingSnapshot: jsonb("shipping_snapshot").$type<(typeof orders.$inferSelect)["shippingSnapshot"]>(),
+}).as(sql`select ${orders.id} as order_id, ${orders.orderNumber} as order_number, ${orders.customerAccountId} as customer_account_id,
+    ${orders.addressSnapshotAt} as address_snapshot_at, ${orders.shippingSnapshot} as shipping_snapshot
+  from ${orders}
+  where ${orders.vendorAccountId} = ${portalAccount} and ${orders.status} = 'In_Inspection' and exists (select 1 ${fromLiveShop})`);
+
+const boardPost = sql.raw("'posted_to_job_board'");
+const boardEvents = sql`${boardPost}, 'job_board_marked_as_sent'`;
+
+/**
+ * When a visible job last changed hands, status or posting. Decides which proof
+ * and extras still count, without the staff's metadata on those events. Its
+ * job rule repeats portal_orders_read, which does not apply to views.
+ */
+export const portalOrderChanges = pgView("portal_order_changes", {
+  entityId: text("entity_id").notNull(),
+  eventType: text("event_type").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+}).as(sql`select ${eventLogs.entityId} as entity_id, ${eventLogs.eventType} as event_type, ${eventLogs.createdAt} as created_at
+  from ${eventLogs} inner join ${orders}
+    on ${orders.id} = case when ${eventLogs.entityId} ~ '^[0-9]{1,9}$' then ${eventLogs.entityId}::integer end
+  where ${eventLogs.entityType} = 'order' and ${eventLogs.eventType} in ('status_change', 'vendor_assigned', ${boardEvents})
+    and ((${orders.vendorAccountId} = ${portalAccount} and ${orders.status} <> 'Archived')
+      or (${orders.status} = 'Waiting_For_Shop_Selection' and ${orders.vendorAccountId} is null and ${orders.vendorId} is null
+        and not exists (select 1 from ${jobReservations}
+          where ${jobReservations.orderId} = ${orders.id} and ${jobReservations.vendorAccountId} <> ${portalAccount})))
+    and exists (select 1 ${fromLiveShop})`);
+
+/**
+ * Files this person added in this transaction, with the event each may be
+ * recorded under. created_at defaults to the transaction's start and the insert
+ * policy pins it, so an earlier file, whoever added it, never appears.
+ */
+export const portalNewUploads = pgView("portal_new_uploads", {
+  attachmentId: uuid("attachment_id").notNull(),
+  eventType: text("event_type").notNull(),
+}).as(sql`select ${attachments.id} as attachment_id,
+    case when ${attachments.documentKind} = 'packing_slip' then 'vendor_packing_slip' else 'vendor_document_uploaded' end as event_type
+  from ${attachments}
+  where ${attachments.uploadedByPortalUser} = ${portalUser} and ${attachments.createdAt} = localtimestamp
+    and exists (select 1 ${fromLiveShop})`);
+
+const liveShop = sql`exists (select 1 from ${portalShop})`;
+
+export const portalAccountsRead = pgPolicy("portal_accounts_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${accounts.id} in (select ${portalShop.accountId} from ${portalShop})`,
+}).link(accounts);
+
+export const portalOrganizationsRead = pgPolicy("portal_organizations_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${organizations.id} in (select ${portalShop.organizationId} from ${portalShop})`,
+}).link(organizations);
+
+const openOrder = sql`${orders.status} = 'Waiting_For_Shop_Selection' and ${orders.vendorAccountId} is null and ${orders.vendorId} is null`;
+const availableOrder = sql`${openOrder} and not exists (select 1 from ${portalJobHolds} where ${portalJobHolds.orderId} = ${orders.id} and not ${portalJobHolds.isOwn})`;
+const currentOrder = sql`${orders.vendorAccountId} = ${portalAccount} and ${orders.status} in ('Pending', 'Waiting_For_Shop_Selection', 'In_Production', 'In_Inspection')`;
+
+export const portalOrdersRead = pgPolicy("portal_orders_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${liveShop} and ((${orders.vendorAccountId} = ${portalAccount} and ${orders.status} <> 'Archived') or (${availableOrder}))`,
+}).link(orders);
+
+// Shops lock open jobs before Dibs and feedback, but can only change their own.
+export const portalOrdersUpdate = pgPolicy("portal_orders_update", {
+  for: "update",
+  to: portalRole,
+  using: sql`${liveShop} and ((${currentOrder}) or (${availableOrder}))`,
+  withCheck: sql`${orders.vendorAccountId} = ${portalAccount} and ${orders.status} in ('In_Production', 'In_Inspection', 'Shipped')`,
+}).link(orders);
+
+const isCurrentOrder = (orderId: AnyPgColumn) =>
+  sql`exists (select 1 from ${orders} where ${orders.id} = ${orderId} and ${currentOrder})`;
+const isOpenOrder = (orderId: AnyPgColumn) =>
+  sql`exists (select 1 from ${orders} where ${orders.id} = ${orderId} and ${openOrder})`;
+
+export const portalLinesRead = pgPolicy("portal_order_line_items_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`not ${orderLineItems.isArchived} and ${orderLineItems.orderId} in (select ${orders.id} from ${orders})`,
+}).link(orderLineItems);
+
+export const portalPartsRead = pgPolicy("portal_parts_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`not ${parts.isArchived} and ${parts.id} in (select ${orderLineItems.partId} from ${orderLineItems})`,
+}).link(parts);
+
+export const portalCadRead = pgPolicy("portal_cad_file_versions_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${cadFileVersions.entityType} = 'part' and ${cadFileVersions.isCurrentVersion}
+    and ${cadFileVersions.entityId} in (select ${parts.id} from ${parts})`,
+}).link(cadFileVersions);
+
+export const portalDrawingsRead = pgPolicy("portal_part_drawings_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${partDrawings.partId} in (select ${parts.id} from ${parts})`,
+}).link(partDrawings);
+
+const eventOrder = sql`${eventLogs.entityType} = 'order' and ${eventLogs.entityId} in (select ${orders.id}::text from ${orders})`;
+
+// Event metadata names other shops and staff records. Show only what the portal
+// reads: this shop's documents and each job's latest board post, unless it was
+// replaced by one marked as sent. portal_order_changes covers the rest.
+export const portalEventsRead = pgPolicy("portal_event_logs_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${eventOrder} and (
+    (${eventLogs.eventType} in ('pdf_generated', 'vendor_packing_slip', 'vendor_document_uploaded')
+      and ${eventLogs.metadata}->>'vendorAccountId' = ${portalAccount}::text)
+    or (${eventLogs.eventType} = ${boardPost} and not exists (select 1 from portal_order_changes later
+      where later.entity_id = ${eventLogs.entityId} and later.event_type in (${boardEvents}) and later.created_at > ${eventLogs.createdAt})))`,
+}).link(eventLogs);
+
+// A document event opens its file to the shop, so it may only name a file this
+// person just added to that job. Other events may not name one.
+export const portalEventsInsert = pgPolicy("portal_event_logs_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${eventLogs.portalUserId} = ${portalUser} and ${eventLogs.userId} is null and not ${eventLogs.isDismissed}
+    and ${eventLogs.metadata}->>'vendorAccountId' = ${portalAccount}::text
+    and ${eventLogs.eventType} in ('job_reserved', 'vendor_report', 'vendor_packing_slip', 'vendor_document_uploaded', 'tracking_numbers_added', 'status_change')
+    and case when ${eventLogs.eventType} in ('vendor_packing_slip', 'vendor_document_uploaded')
+      then (${eventLogs.metadata}->>'attachmentId', ${eventLogs.eventType}, ${eventLogs.entityId}) in (
+        select upload.attachment_id::text, upload.event_type, link.order_id::text
+        from portal_new_uploads upload inner join order_attachments link on link.attachment_id = upload.attachment_id)
+      else not ${eventLogs.metadata} ? 'attachmentId' end
+    and ${eventOrder}`,
+}).link(eventLogs);
+
+export const portalOrderAttachmentsRead = pgPolicy("portal_order_attachments_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${orderAttachments.orderId} in (select ${orders.id} from ${orders})`,
+}).link(orderAttachments);
+
+export const portalOrderAttachmentsInsert = pgPolicy("portal_order_attachments_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${isCurrentOrder(orderAttachments.orderId)}
+    and ${orderAttachments.attachmentId} in (select ${portalNewUploads.attachmentId} from ${portalNewUploads})`,
+}).link(orderAttachments);
+
+// Three ways to reach a file: a drawing of a visible part, a document recorded
+// for this shop, or an extra published by the job's latest board post, which is
+// the only post portal_event_logs_read shows.
+export const portalAttachmentsRead = pgPolicy("portal_attachments_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${attachments.id} in (select ${partDrawings.attachmentId} from ${partDrawings})
+    or (not ${attachments.isProtected}
+      and (${attachments.documentKind} is not null or ${attachments.s3Key} like 'vendor-uploads/%')
+      and (${attachments.id}::text, coalesce(${attachments.documentKind}::text, 'upload')) in (
+        select link.attachment_id::text, case event.event_type when 'pdf_generated' then 'purchase_order'
+          when 'vendor_packing_slip' then 'packing_slip' when 'vendor_document_uploaded' then 'upload' end
+        from order_attachments link inner join event_logs event on event.entity_type = 'order'
+          and event.entity_id = link.order_id::text and event.metadata->>'attachmentId' = link.attachment_id::text
+        where event.metadata->>'vendorAccountId' = ${portalAccount}::text))
+    or (not ${attachments.isProtected} and ${attachments.documentKind} is null and ${attachments.s3Key} not like 'vendor-uploads/%'
+      and ${attachments.id} in (
+        select link.attachment_id
+        from order_attachments link inner join event_logs event on event.entity_type = 'order'
+          and event.entity_id = link.order_id::text and event.metadata->'publishedAttachmentIds' ? link.attachment_id::text
+        where event.event_type = ${boardPost}))`,
+}).link(attachments);
+
+export const portalAttachmentsInsert = pgPolicy("portal_attachments_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${liveShop} and ${attachments.uploadedByPortalUser} = ${portalUser} and ${attachments.uploadedBy} is null
+    and not ${attachments.isProtected} and ${attachments.s3Key} like 'vendor-uploads/%' and ${attachments.createdAt} = localtimestamp
+    and ((${attachments.source} = 'user_upload' and ${attachments.documentKind} is null)
+      or (${attachments.source} = 'generated' and ${attachments.documentKind} = 'packing_slip'))`,
+}).link(attachments);
+
+export const portalTrackingRead = pgPolicy("portal_order_tracking_numbers_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${orderTrackingNumbers.orderId} in (select ${orders.id} from ${orders} where ${orders.vendorAccountId} = ${portalAccount})`,
+}).link(orderTrackingNumbers);
+
+export const portalTrackingInsert = pgPolicy("portal_order_tracking_numbers_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: isCurrentOrder(orderTrackingNumbers.orderId),
+}).link(orderTrackingNumbers);
+
+export const portalReservationsRead = pgPolicy("portal_job_reservations_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${liveShop} and ${jobReservations.vendorAccountId} = ${portalAccount}`,
+}).link(jobReservations);
+
+export const portalReservationsInsert = pgPolicy("portal_job_reservations_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${jobReservations.vendorAccountId} = ${portalAccount} and ${jobReservations.portalUserId} = ${portalUser}
+    and ${jobReservations.userId} is null and ${jobReservations.seenBy} = '{}' and ${isOpenOrder(jobReservations.orderId)}`,
+}).link(jobReservations);
+
+export const portalUpdatesRead = pgPolicy("portal_vendor_job_updates_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${liveShop} and ${vendorJobUpdates.vendorAccountId} = ${portalAccount}`,
+}).link(vendorJobUpdates);
+
+export const portalUpdatesInsert = pgPolicy("portal_vendor_job_updates_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${vendorJobUpdates.vendorAccountId} = ${portalAccount} and ${vendorJobUpdates.portalUserId} = ${portalUser}
+    and ${vendorJobUpdates.userId} is null and ${vendorJobUpdates.kind} in ('delay', 'problem', 'question')
+    and ${vendorJobUpdates.message} is not null and ${vendorJobUpdates.reply} is null
+    and ${vendorJobUpdates.repliedAt} is null and ${vendorJobUpdates.repliedBy} is null
+    and ${vendorJobUpdates.seenBy} = '{}' and ${vendorJobUpdates.vendorReadAt} is null
+    and ${isCurrentOrder(vendorJobUpdates.orderId)}`,
+}).link(vendorJobUpdates);
+
+// The role can only write the read-receipt columns.
+export const portalUpdatesUpdate = pgPolicy("portal_vendor_job_updates_update", {
+  for: "update",
+  to: portalRole,
+  using: sql`${liveShop} and ${vendorJobUpdates.vendorAccountId} = ${portalAccount}`,
+  withCheck: sql`${vendorJobUpdates.vendorAccountId} = ${portalAccount} and ${vendorJobUpdates.vendorReadBy} is null
+    and ${vendorJobUpdates.vendorReadByPortalUser} = ${portalUser}`,
+}).link(vendorJobUpdates);
+
+export const portalFeedbackRead = pgPolicy("portal_vendor_job_feedback_read", {
+  for: "select",
+  to: portalRole,
+  using: sql`${liveShop} and ${vendorJobFeedback.vendorAccountId} = ${portalAccount}`,
+}).link(vendorJobFeedback);
+
+export const portalFeedbackInsert = pgPolicy("portal_vendor_job_feedback_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${vendorJobFeedback.vendorAccountId} = ${portalAccount} and ${vendorJobFeedback.submittedBy} = ${portalUser}
+    and ${vendorJobFeedback.source} = 'vendor' and ${isOpenOrder(vendorJobFeedback.orderId)}`,
+}).link(vendorJobFeedback);
+
+export const portalAccessLogsInsert = pgPolicy("portal_access_logs_insert", {
+  for: "insert",
+  to: portalRole,
+  withCheck: sql`${liveShop} and ${portalAccessLogs.accountId} = ${portalAccount} and ${portalAccessLogs.userId} = ${portalUser}
+    and ${portalAccessLogs.source} = 'portal'`,
+}).link(portalAccessLogs);

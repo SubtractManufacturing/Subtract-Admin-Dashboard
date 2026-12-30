@@ -85,7 +85,9 @@ function send(
 }
 const actor = (vendorAccountId: string) => ({
   kind: "vendor" as const,
+  source: "staff" as const,
   userId: prefix,
+  email: "staff@example.org",
   vendorAccountId,
 });
 async function board(accountId: string) {

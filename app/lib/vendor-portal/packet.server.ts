@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, type ReadStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import archiver from "archiver";
 import { db } from "~/lib/db";
 import { orders } from "~/lib/db/schema";
 import { publishedExtras } from "./details.server";
+import { inShop } from "./access.server";
 import { notFound, type VendorActor } from "./gate.server";
 import {
   canAccess,
@@ -16,7 +17,18 @@ import {
   loadJobs,
   visibleOrders,
 } from "./jobs.server";
-import { readBytes, readJobFile } from "./files.server";
+import {
+  currentFiles,
+  fileIdentity,
+  readBytes,
+  readJobFile,
+} from "./files.server";
+import {
+  fileDetail,
+  logPortalAccess,
+  type PortalFileContext,
+} from "./access-audit.server";
+import type { VendorJob } from "./types";
 
 function segment(value: string) {
   return (
@@ -41,6 +53,13 @@ async function packetOrder(
   return rows[0].id;
 }
 
+function fileIds(part: VendorJob["parts"][number]) {
+  const ids = part.files.map((file) => file.id);
+  if (part.mesh) ids.push(part.mesh.id);
+  if (part.thumbnailId) ids.push(part.thumbnailId);
+  return ids;
+}
+
 const guide = `# Subtract job packet
 
 Start with job.json. File paths are relative to this folder. Each numbered
@@ -53,13 +72,15 @@ previews. If nda is true, keep this work off social media.
 `;
 
 export async function jobPacket(
-  actor: VendorActor,
-  headers: Headers,
+  context: PortalFileContext,
   orderNumber: string,
   signal: AbortSignal,
 ) {
-  const orderId = await packetOrder(actor, orderNumber, headers);
-  const jobs = await loadJobs(actor, { orderNumber });
+  const { actor, headers } = context;
+  const { orderId, jobs } = await inShop(actor, async () => ({
+    orderId: await packetOrder(actor, orderNumber, headers),
+    jobs: await loadJobs(actor, { orderNumber }),
+  }));
   if (jobs.length !== 1) notFound(headers);
   const job = jobs[0];
   const root = "Job-" + segment(orderNumber);
@@ -74,11 +95,20 @@ export async function jobPacket(
     signal,
   });
   void writing.catch(() => undefined);
-  async function append(name: string, data: string | Buffer) {
+  const details: ReturnType<typeof fileDetail>[] = [];
+  // Exact objects in the archive, by identity. Server-only.
+  const sent = new Set<string>();
+  let file: ReadStream | undefined;
+  async function append(
+    name: string,
+    data: string | Buffer,
+    detail = fileDetail(name),
+  ) {
     signal.throwIfAborted();
     const entry = once(zip, "entry");
     zip.append(data, { name: root + "/" + name });
     await Promise.race([entry, writing]);
+    details.push(detail);
   }
   try {
     const parts = [];
@@ -86,13 +116,10 @@ export async function jobPacket(
       const line = index + 1;
       const folder = String(line).padStart(2, "0") + "-" + segment(part.name);
       const files = [];
-      const ids = part.files.map((file) => file.id);
-      if (part.mesh) ids.push(part.mesh.id);
-      if (part.thumbnailId) ids.push(part.thumbnailId);
       let drawing = 0;
-      for (const id of ids) {
+      for (const id of fileIds(part)) {
         signal.throwIfAborted();
-        const { kind, bytes, ext } = await readJobFile(
+        const { kind, bytes, ext, detail, identity } = await readJobFile(
           actor,
           headers,
           orderNumber,
@@ -104,7 +131,8 @@ export async function jobPacket(
           (kind === "drawing" ? "drawing-" + ++drawing : kind) +
           "." +
           ext;
-        await append(path, bytes);
+        await append(path, bytes, detail);
+        sent.add(identity);
         files.push({ kind, path });
       }
       const { name, quantity, material, finishing, tolerance } = part;
@@ -120,14 +148,24 @@ export async function jobPacket(
       };
       parts.push(info);
       if (!files.length)
-        await append(folder + "/part.json", JSON.stringify(info, null, 2));
+        await append(
+          folder + "/part.json",
+          JSON.stringify(info, null, 2),
+          fileDetail("line-" + line, "part.json"),
+        );
     }
     const attachments = [];
-    for (const [index, extra] of (await publishedExtras(orderId)).entries()) {
+    const extras = await inShop(actor, () => publishedExtras(orderId));
+    for (const [index, extra] of extras.entries()) {
       const ext =
         /\.([a-z0-9]{1,10})$/i.exec(extra.name)?.[1]?.toLowerCase() ?? "bin";
       const path = `attachment-${index + 1}.${ext}`;
-      await append(path, await readBytes(extra.key, headers));
+      await append(
+        path,
+        await readBytes(extra.key, headers),
+        fileDetail("document-" + extra.id, extra.name),
+      );
+      sent.add(fileIdentity("document-" + extra.id, extra.key));
       attachments.push({ path });
     }
     await append("README.md", guide);
@@ -152,13 +190,31 @@ export async function jobPacket(
       ),
     );
     await Promise.all([zip.finalize(), writing]);
-    if ((await packetOrder(actor, orderNumber, headers)) !== orderId)
-      notFound(headers);
-    headers.set("Content-Length", String((await stat(path)).size));
+    const { size } = await stat(path);
+    signal.throwIfAborted();
+    // Building can take a while. Confirm the shop still has this job, and that
+    // every file in the archive is still the current one.
+    await logPortalAccess(
+      context,
+      orderNumber,
+      "packet",
+      details,
+      async () => {
+        if ((await packetOrder(actor, orderNumber, headers)) !== orderId)
+          notFound(headers);
+        const current = await currentFiles(actor, orderNumber);
+        for (const { id, key } of await publishedExtras(orderId))
+          current.add(fileIdentity("document-" + id, key));
+        for (const identity of sent)
+          if (!current.has(identity)) notFound(headers);
+      },
+      root + ".zip",
+    );
+    headers.set("Content-Length", String(size));
     headers.set("Content-Type", "application/zip");
     headers.set("Content-Disposition", `attachment; filename="${root}.zip"`);
     headers.set("X-Content-Type-Options", "nosniff");
-    const file = createReadStream(path, { signal });
+    file = createReadStream(path, { signal });
     file.once(
       "close",
       () =>
@@ -168,6 +224,7 @@ export async function jobPacket(
     );
     return new Response(createReadableStreamFromReadable(file), { headers });
   } catch (error) {
+    file?.destroy();
     zip.destroy();
     await writing.catch(() => undefined);
     await cleanup();

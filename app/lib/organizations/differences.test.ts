@@ -134,6 +134,7 @@ function copied(rows: { customers?: Customer[]; vendors?: Vendor[] }): Snapshot 
       discordId: null,
       legacyAddress: null,
       notes: null,
+      portalSuspendedAt: null,
       legacyCustomerId: type === "customer" ? row.id : null,
       legacyVendorId: type === "vendor" ? row.id : null,
       isArchived: row.isArchived,

@@ -1,4 +1,5 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { db } from "./db";
 import {
   accounts,
@@ -9,6 +10,11 @@ import {
   vendorJobUpdates as updates,
   type ActionItem,
 } from "./db/schema";
+
+// Staff can act as a shop from the Dev preview. Say so instead of implying the
+// shop did it.
+const shopName = (staffId: AnyPgColumn) =>
+  sql`${organizations.name} || case when ${staffId} is null then '' else ' (Dev preview)' end`;
 
 type FeedType = ActionItem["type"] | "dibs_review" | "vendor_report";
 
@@ -37,7 +43,7 @@ export function activeActionItems() {
       id: reservations.id,
       type: sql<FeedType>`'dibs_review'`,
       title: sql<string>`'Dibs on order ' || ${orders.orderNumber}`,
-      description: sql<string>`${organizations.name} || ' is waiting for approval.'`,
+      description: sql<string>`${shopName(reservations.userId)} || ' is waiting for approval.'`,
       entityType: sql<string>`'order'`,
       entityId: orders.orderNumber,
       metadata: sql<Record<string, unknown>>`'{}'::jsonb`,
@@ -61,7 +67,7 @@ export function activeActionItems() {
       id: updates.id,
       type: sql<FeedType>`'vendor_report'`,
       title: sql<string>`'Vendor ' || ${updates.kind} || ' on order ' || ${orders.orderNumber}`,
-      description: sql<string>`${organizations.name} || ' · ' || ${updates.message}`,
+      description: sql<string>`${shopName(updates.userId)} || ' · ' || ${updates.message}`,
       entityType: sql<string>`'order'`,
       entityId: orders.orderNumber,
       metadata: sql<Record<string, unknown>>`'{}'::jsonb`,

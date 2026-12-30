@@ -8,24 +8,27 @@ import {
   users,
   vendorJobFeedback as feedback,
 } from "~/lib/db/schema";
-import { orderReservation } from "~/lib/job-board/reservations.server";
+import { memberEmail } from "~/lib/portal/member-email.server";
+import { isHeld } from "~/lib/job-board/reservations.server";
 import { parseFeedback, type FeedbackResult } from "./feedback";
+import { changeInShop } from "./access.server";
 import { activeVendor, type VendorActor } from "./gate.server";
 import { jobAccessColumns, visibleOrders } from "./jobs.server";
 
 export async function submitFeedback(
   actor: VendorActor,
-  source: typeof feedback.$inferInsert.source,
   orderNumber: string,
   form: FormData,
 ): Promise<FeedbackResult> {
   const { vendorAccountId, userId } = actor;
-  return db.transaction(async (tx): Promise<FeedbackResult> => {
+  return changeInShop(actor, async (tx): Promise<FeedbackResult> => {
     // Merges lock the organization before moving its feedback. Keep this
-    // submission from landing on a folded account after the move.
-    const [vendor] = await activeVendor(vendorAccountId, tx).for("share", {
-      of: organizations,
-    });
+    // submission from landing on a folded account after the move. For a portal
+    // member the membership check already holds that lock.
+    const shop = activeVendor(vendorAccountId, tx);
+    const [vendor] = await (actor.source === "portal"
+      ? shop
+      : shop.for("share", { of: organizations }));
     if (!vendor) return { error: "This job is no longer open." };
 
     const matches = await tx
@@ -52,7 +55,7 @@ export async function submitFeedback(
       }).allowed ||
       // Checked after the lock, so a competing Dibs is always seen. A shop's
       // own held job is visible to it but is no longer on the board.
-      (await orderReservation(order.id, tx))
+      (await isHeld(actor, order.id, tx))
     )
       return { error: "This job is no longer open." };
 
@@ -76,7 +79,7 @@ export async function submitFeedback(
       vendorAccountId,
       orderId: order.id,
       submittedBy: userId,
-      source,
+      source: actor.source === "portal" ? "vendor" : "staff",
       vendorPay: order.vendorPay,
       deliveryDate: order.deliveryDate,
       leadTime: order.leadTime,
@@ -112,6 +115,8 @@ function staffHistory(scope: SQL) {
       leadTime: feedback.leadTime,
       enteredBy: sql<string | null>`case when ${feedback.source} = 'staff'
       then coalesce(nullif(${users.name}, ''), ${users.email}, 'staff') end`,
+      submittedBy: sql<string | null>`case when ${feedback.source} = 'vendor'
+      then ${memberEmail(feedback.submittedBy)} end`,
     })
     .from(feedback)
     .innerJoin(accounts, eq(accounts.id, feedback.vendorAccountId))

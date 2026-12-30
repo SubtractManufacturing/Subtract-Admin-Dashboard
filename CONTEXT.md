@@ -20,6 +20,14 @@ _Avoid_: User (that is a staff login), member
 A role an Organization plays, stored in `accounts` with `type` `customer` or `vendor` (at most one of each per Organization). Holds payment terms and a fixed billing address; vendor accounts also hold the Discord id. Quotes, Orders, and Parts reference a customer account; Quotes and Orders reference a vendor account when a Vendor is assigned. "Customer account" and "vendor account" mean an Account of that type.
 _Avoid_: Profile, using "account" for a staff login
 
+**Portal user**
+
+A person with an individual sign-in for the shared vendor and customer portal. A Contact can exist without a sign-in.
+
+**Portal membership**
+
+One person's permission to use one Customer or Vendor Account. Several people can belong to the same Account. Revoking a membership preserves the Account, its records and the person's history.
+
 **Email alias**:
 A normalized email a Contact is known by, stored in `contact_email_aliases` (the primary email is kept there too). RFQ intake matches an incoming email against primary emails and aliases of active Contacts, then uses their Organization's customer account. Normalization is `normalizeEmail`; plus-tags and gmail dots are never stripped.
 _Avoid_: Secondary email, alternate email

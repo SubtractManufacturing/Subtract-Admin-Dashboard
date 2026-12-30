@@ -26,9 +26,9 @@ export default function AdminLayout() {
   const { stripeEnabled, outboundEmailEnabled } = useLoaderData<typeof loader>();
 
   return (
-    <div className="flex min-h-screen bg-gray-50 dark:bg-slate-900">
+    <div className="flex min-h-screen flex-col bg-gray-50 md:flex-row dark:bg-slate-900">
       <AdminSidebar stripeEnabled={stripeEnabled} outboundEmailEnabled={outboundEmailEnabled} />
-      <div className="ml-64 flex flex-1 flex-col">
+      <div className="flex flex-1 flex-col md:ml-64">
         <header className="sticky top-0 z-40 flex h-14 items-center border-b border-gray-200 bg-white/80 px-4 backdrop-blur-sm sm:px-6 lg:px-10 dark:border-slate-700 dark:bg-slate-900/80">
           <AdminSearchBar />
         </header>

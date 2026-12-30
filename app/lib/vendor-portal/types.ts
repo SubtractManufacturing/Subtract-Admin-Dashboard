@@ -19,9 +19,18 @@ export type VendorJobPart = {
   finishing: string | null;
   tolerance: string | null;
   thumbnailId: string | null;
-  mesh: { id: string; format: MeshFormat } | null;
+  /**
+   * `previewKey` changes when the previewed file is revised, and is otherwise
+   * stable. It is an opaque hash for reusing an open view. It grants no access.
+   */
+  mesh: { id: string; format: MeshFormat; previewKey?: string } | null;
   files: (
-    | { id: string; kind: "drawing"; thumbnailId?: string }
+    | {
+        id: string;
+        kind: "drawing";
+        thumbnailId?: string;
+        previewKey?: string;
+      }
     | { id: string; kind: "cad" }
   )[];
 };

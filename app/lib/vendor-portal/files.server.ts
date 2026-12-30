@@ -16,7 +16,13 @@ import {
   jobAccessColumns,
   visibleOrders,
 } from "./jobs.server";
+import { inShop } from "./access.server";
 import { notFound, type VendorActor } from "./gate.server";
+import {
+  fileDetail,
+  logPortalAccess,
+  type PortalFileContext,
+} from "./access-audit.server";
 
 const images: Record<string, string> = {
   png: "image/png",
@@ -27,7 +33,78 @@ const images: Record<string, string> = {
   gif: "image/gif",
 };
 
-// Dev only. Before external use require a release for each file and revision.
+const cadKey = sql<string | null>`coalesce(${cad.s3Key},${parts.partFileUrl})`;
+
+/**
+ * Names one exact stored object. A revision keeps its file id but changes this.
+ * Holds a storage key, so compare it on the server and never log or return it.
+ */
+export function fileIdentity(
+  id: string,
+  key: string | null,
+  version?: number | null,
+) {
+  return JSON.stringify([id, key, version ?? null]);
+}
+
+function liveFiles(actor: VendorActor, orderNumber: string) {
+  return and(
+    visibleOrders(actor, { orderNumber }),
+    eq(lines.isArchived, false),
+    eq(parts.isArchived, false),
+  );
+}
+
+/**
+ * Every part file {@link readJobFile} would serve for this job right now, by
+ * identity. Two queries however many parts there are. Run inside inShop.
+ */
+export async function currentFiles(actor: VendorActor, orderNumber: string) {
+  const files = new Set<string>();
+  const seen = new Set<string>();
+  const partRows = await db
+    .select({
+      ...jobAccessColumns,
+      id: parts.id,
+      version: cad.version,
+      cad: cadKey,
+      mesh: parts.partMeshUrl,
+      thumbnail: parts.thumbnailUrl,
+    })
+    .from(orders)
+    .innerJoin(lines, eq(lines.orderId, orders.id))
+    .innerJoin(parts, eq(lines.partId, parts.id))
+    .leftJoin(cad, currentCad)
+    .where(liveFiles(actor, orderNumber))
+    .orderBy(desc(cad.version));
+  for (const row of partRows) {
+    // A part can be on several lines. The newest CAD comes first.
+    if (seen.has(row.id) || !canAccess(actor, row, true)) continue;
+    seen.add(row.id);
+    files.add(fileIdentity("cad-" + row.id, row.cad, row.version));
+    files.add(fileIdentity("mesh-" + row.id, row.mesh));
+    files.add(fileIdentity("thumbnail-" + row.id, row.thumbnail));
+  }
+  const drawings = await db
+    .select({
+      ...jobAccessColumns,
+      id: attachments.id,
+      version: partDrawings.version,
+      key: attachments.s3Key,
+    })
+    .from(orders)
+    .innerJoin(lines, eq(lines.orderId, orders.id))
+    .innerJoin(parts, eq(lines.partId, parts.id))
+    .innerJoin(partDrawings, eq(partDrawings.partId, parts.id))
+    .innerJoin(attachments, eq(attachments.id, partDrawings.attachmentId))
+    .where(liveFiles(actor, orderNumber));
+  for (const row of drawings)
+    if (canAccess(actor, row, true))
+      files.add(fileIdentity("drawing-" + row.id, row.key, row.version));
+  return files;
+}
+
+// Also used internally by the packet and packing slip builders.
 export async function readJobFile(
   actor: VendorActor,
   headers: Headers,
@@ -42,46 +119,56 @@ export async function readJobFile(
   const isDrawing = kind === "drawing" || kind === "drawing-thumbnail";
   const isThumbnail = kind === "thumbnail" || kind === "drawing-thumbnail";
   // Read the storage locator only here, constrained by the order and live lines
-  // in the same statement as the assignment check.
-  const query = db
-    .select({
-      ...jobAccessColumns,
-      key: isDrawing
-        ? isThumbnail
-          ? attachments.thumbnailS3Key
-          : attachments.s3Key
-        : kind === "cad"
-          ? sql<string | null>`coalesce(${cad.s3Key},${parts.partFileUrl})`
-          : kind === "mesh"
-            ? parts.partMeshUrl
-            : parts.thumbnailUrl,
-      name:
-        kind === "drawing"
-          ? attachments.fileName
+  // in the same statement as the assignment check. Runs again before sending.
+  const locate = async () => {
+    const query = db
+      .select({
+        ...jobAccessColumns,
+        version: isDrawing
+          ? partDrawings.version
           : kind === "cad"
-            ? cad.fileName
+            ? cad.version
             : sql<null>`null`,
-    })
-    .from(orders)
-    .innerJoin(lines, eq(lines.orderId, orders.id))
-    .innerJoin(parts, eq(lines.partId, parts.id));
-  const scope = and(
-    visibleOrders(actor, { orderNumber }),
-    eq(lines.isArchived, false),
-    eq(parts.isArchived, false),
-  );
-  const [row] = isDrawing
-    ? await query
-        .innerJoin(partDrawings, eq(partDrawings.partId, parts.id))
-        .innerJoin(attachments, eq(attachments.id, partDrawings.attachmentId))
-        .where(and(scope, eq(attachments.id, id)))
-        .limit(1)
-    : await query
-        .leftJoin(cad, currentCad)
-        .where(and(scope, eq(parts.id, id)))
-        .orderBy(desc(cad.version))
-        .limit(1);
-  if (!row?.key || !canAccess(actor, row, true)) notFound(headers);
+        key: isDrawing
+          ? isThumbnail
+            ? attachments.thumbnailS3Key
+            : attachments.s3Key
+          : kind === "cad"
+            ? cadKey
+            : kind === "mesh"
+              ? parts.partMeshUrl
+              : parts.thumbnailUrl,
+        name:
+          kind === "drawing"
+            ? attachments.fileName
+            : kind === "cad"
+              ? cad.fileName
+              : sql<null>`null`,
+      })
+      .from(orders)
+      .innerJoin(lines, eq(lines.orderId, orders.id))
+      .innerJoin(parts, eq(lines.partId, parts.id));
+    const scope = liveFiles(actor, orderNumber);
+    const [row] = isDrawing
+      ? await query
+          .innerJoin(partDrawings, eq(partDrawings.partId, parts.id))
+          .innerJoin(attachments, eq(attachments.id, partDrawings.attachmentId))
+          .where(and(scope, eq(attachments.id, id)))
+          .orderBy(desc(partDrawings.version))
+          .limit(1)
+      : await query
+          .leftJoin(cad, currentCad)
+          .where(and(scope, eq(parts.id, id)))
+          .orderBy(desc(cad.version))
+          .limit(1);
+    if (!row?.key || !canAccess(actor, row, true)) notFound(headers);
+    return {
+      ...row,
+      key: row.key,
+      identity: fileIdentity(`${kind}-${id}`, row.key, row.version),
+    };
+  };
+  const row = await inShop(actor, locate);
   const ext =
     /\.([a-z0-9]{1,10})$/i
       .exec((row.name || row.key).split("?")[0])?.[1]
@@ -96,9 +183,19 @@ export async function readJobFile(
     kind,
     id,
     ext,
+    detail: fileDetail(
+      `${kind}-${id}`,
+      row.name || `${kind}-${id}.${ext}`,
+      row.version,
+    ),
     mime,
     isThumbnail,
+    identity: row.identity,
     bytes: await readBytes(row.key, headers),
+    /** Run inside inShop. Refuses if this exact file was withdrawn or revised. */
+    confirm: async () => {
+      if ((await locate()).identity !== row.identity) notFound(headers);
+    },
   };
 }
 
@@ -121,17 +218,27 @@ export async function readBytes(key: string, headers: Headers) {
 }
 
 export async function jobFile(
-  actor: VendorActor,
-  headers: Headers,
-  orderNumber?: string,
-  fileId?: string,
+  context: PortalFileContext,
+  orderNumber: string,
+  fileId: string,
+  view: boolean,
 ) {
-  const { kind, id, ext, mime, isThumbnail, bytes } = await readJobFile(
-    actor,
-    headers,
-    orderNumber,
-    fileId,
-  );
+  const { actor, headers } = context;
+  const { kind, id, ext, mime, isThumbnail, bytes, detail, confirm } =
+    await readJobFile(actor, headers, orderNumber, fileId);
+  if (isThumbnail) {
+    await inShop(actor, confirm);
+  } else {
+    const preview = kind === "mesh" || (kind === "drawing" && view);
+    await logPortalAccess(
+      context,
+      orderNumber,
+      preview ? "preview" : "download",
+      [detail],
+      confirm,
+    );
+  }
+  // Only now, so a refusal never describes the file.
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Content-Type", mime ?? "application/octet-stream");
   headers.set(

@@ -6,6 +6,8 @@ import {
   ScrollRestoration,
 } from "@remix-run/react";
 
+import type { LoaderFunctionArgs } from "@remix-run/node";
+import { enforceDocumentHost } from "./lib/portal/origin.server";
 import tailwindStyles from "./tailwind.css?url";
 import { ThemeProvider, themeInitScript } from "./contexts/ThemeContext";
 
@@ -17,6 +19,14 @@ export const links = () => [
   { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
   { rel: "manifest", href: "/site.webmanifest" },
 ];
+
+export function loader({ request }: LoaderFunctionArgs) {
+  enforceDocumentHost(request);
+  return null;
+}
+
+// The hostname cannot change without a new document.
+export const shouldRevalidate = () => false;
 
 export default function App() {
   return (

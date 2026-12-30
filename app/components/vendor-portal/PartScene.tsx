@@ -21,7 +21,7 @@ import { Button } from "~/components/ui/button";
 import { loadMesh } from "~/components/shared/mesh-loader";
 import type { MeshFormat } from "~/lib/vendor-portal/types";
 
-function Studio() {
+function Studio({ onLost }: { onLost?: () => void }) {
   const { camera, scene, gl, size, invalidate } = useThree();
   useEffect(() => {
     const room = new RoomEnvironment();
@@ -37,6 +37,12 @@ function Studio() {
       map.dispose();
     };
   }, [scene, gl, invalidate]);
+  useEffect(() => {
+    if (!onLost) return;
+    const canvas = gl.domElement;
+    canvas.addEventListener("webglcontextlost", onLost);
+    return () => canvas.removeEventListener("webglcontextlost", onLost);
+  }, [gl, onLost]);
   useEffect(() => {
     if (camera instanceof PerspectiveCamera) {
       camera.fov =
@@ -60,10 +66,13 @@ export default function PartScene({
   url,
   format,
   material,
+  onError,
 }: {
   url: string;
   format: MeshFormat;
   material: string | null;
+  /** Also called when the browser drops the 3D context. */
+  onError?: () => void;
 }) {
   const [webgl] = useState(supported);
   const controls = useRef<Controls>(null);
@@ -102,6 +111,10 @@ export default function PartScene({
       geometry?.dispose();
     };
   }, [url, webgl, format]);
+  const failed = !webgl || loaded?.geometry === null;
+  useEffect(() => {
+    if (failed) onError?.();
+  }, [failed, onError]);
   if (!webgl)
     return (
       <p role="status">
@@ -144,7 +157,7 @@ export default function PartScene({
           camera={{ position: [2.1, 2.3, 3.2], fov: 33, near: 0.01, far: 50 }}
           gl={{ antialias: true, alpha: true }}
         >
-          <Studio />
+          <Studio onLost={onError} />
           <directionalLight position={[-3, 5, 4]} intensity={2.25} />
           <directionalLight position={[3, 2, -3]} intensity={0.9} />
           {geometry && (

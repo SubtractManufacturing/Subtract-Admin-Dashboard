@@ -11,6 +11,11 @@ import sharp from "sharp";
 import { generatePdf } from "~/lib/pdf-generator.server";
 vi.mock("~/lib/pdf-generator.server", () => ({ generatePdf: vi.fn() }));
 import { jobPacket } from "./packet.server";
+// Exercise audit persistence separately, without leaving access history fixtures.
+vi.mock("./access-audit.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./access-audit.server")>()),
+  logPortalAccess: vi.fn(),
+}));
 import { updateOrder } from "~/lib/orders";
 import { getOrderAttachments } from "~/lib/attachments";
 import {
@@ -150,8 +155,10 @@ it("scopes a Dev to an active vendor and keeps refresh headers", async () => {
   expect(gate.vendor).toEqual({ id: a, name: "Shop A" });
   expect(gate.actor).toEqual({
     kind: "vendor",
+    source: "staff",
     vendorAccountId: a,
     userId: staffId,
+    email: "alex@example.org",
   });
   expect(gate.headers.get("Set-Cookie")).toBe("refresh=1");
   for (const id of [archived, customer, undefined, "bad", crypto.randomUUID()])
@@ -171,7 +178,9 @@ const prefix = crypto.randomUUID();
 const number = (name: string) => prefix + name;
 const actor = (vendorAccountId: string) => ({
   kind: "vendor" as const,
+  source: "staff" as const,
   userId: staffId,
+  email: "alex@example.org",
   vendorAccountId,
 });
 const orderIds: number[] = [];
@@ -285,7 +294,11 @@ it("keeps assignments isolated, excludes archives, and projects only shop data",
   const jobs = await loadJobs(actor(a), { view: "board" });
   const scoped = jobs.filter((j) => j.orderNumber.startsWith(prefix));
   expect(scoped).toHaveLength(1);
-  expect(scoped[0].parts[0].mesh?.format).toBe("glb");
+  expect(scoped[0].parts[0].mesh).toEqual({
+    id: "mesh-" + partIds[0],
+    format: "glb",
+    previewKey: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
   expect(scoped[0]).toMatchObject({
     orderNumber: number("open"),
     leadTime: 4,
@@ -375,7 +388,29 @@ it("checks the order and live lines before storage, including drawing links", as
     const [job] = await loadJobs(actor(a), { orderNumber: number("open") });
     const print = job.parts[0].files.find((f) => f.kind === "drawing");
     expect(print?.thumbnailId).toBe("drawing-thumbnail-" + drawing.id);
-    expect(JSON.stringify(job)).not.toContain("private/first-page.png");
+    expect(JSON.stringify(job)).not.toContain("private/");
+    // A second current CAD row must not repeat the line, and the newest counts.
+    const before = job.parts[0].mesh?.previewKey;
+    await db.insert(cadFileVersions).values({
+      entityId: partIds[0],
+      entityType: "part",
+      isCurrentVersion: true,
+      version: 2,
+      fileName: "bracket.step",
+      s3Key: "private/cad-2",
+    });
+    const [revised] = await loadJobs(actor(a), { orderNumber: number("open") });
+    expect(revised.parts).toHaveLength(job.parts.length);
+    expect(revised.parts[0].mesh?.previewKey).not.toBe(before);
+    expect(revised.parts[0].files).toEqual(job.parts[0].files);
+    await db
+      .delete(cadFileVersions)
+      .where(
+        and(
+          eq(cadFileVersions.entityId, partIds[0]),
+          eq(cadFileVersions.version, 2),
+        ),
+      );
     const thumbnail = await file("open", print!.thumbnailId!);
     expect(thumbnail.headers.get("Content-Type")).toBe("image/png");
     expect(thumbnail.headers.get("Content-Disposition")).toMatch(/^inline/);
@@ -426,8 +461,7 @@ it("removes a posting as soon as a shop takes it", async () => {
 
 const packet = (shop: string) =>
   jobPacket(
-    actor(shop),
-    new Headers(),
+    { actor: actor(shop), headers: new Headers() },
     number("open"),
     new AbortController().signal,
   );
@@ -972,7 +1006,9 @@ it("requires shop evidence, a packing slip and tracking before shipping", async 
   expect(events).toHaveLength(3);
   expect(events[0]).toMatchObject({
     userId: staffId,
-    metadata: { vendorAccountId: a },
+    portalUserId: null,
+    userEmail: "alex@example.org",
+    metadata: { vendorAccountId: a, source: "staff" },
   });
 });
 

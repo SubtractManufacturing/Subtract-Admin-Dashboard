@@ -18,8 +18,17 @@ export type Actor =
       name: string | null;
       role: UserRole;
     }
-  /** A vendor member acting for one vendor account, resolved per request. */
-  | { kind: "vendor"; userId: string; vendorAccountId: string }
+  /**
+   * Someone acting for one vendor account, resolved per request. `source` says
+   * whether `userId` is a real portal member or staff using the Dev preview.
+   */
+  | {
+      kind: "vendor";
+      source: "portal" | "staff";
+      userId: string;
+      email: string;
+      vendorAccountId: string;
+    }
   /** Placeholder for other portal users. Nothing grants it anything yet. */
   | { kind: "external"; userId: string };
 

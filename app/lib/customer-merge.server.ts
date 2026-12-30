@@ -12,7 +12,7 @@ import { unlockedWrite } from "./organizations/write-stage.server";
  *
  * Merging is gated by `authorize()` (`organization.merge`, `contact.merge`).
  */
-import { and, eq, inArray, max, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, max, notInArray, sql } from "drizzle-orm";
 
 import { authorize, type Action, type Actor } from "./authorization/authorize";
 import {
@@ -37,6 +37,8 @@ import type {
   DuplicateReasonKind,
   MergeScope,
   OrganizationSummaryView,
+  PortalAccessLossView,
+  StrandedVendorWorkView,
 } from "./customer-merge-view";
 import {
   normalizeCompanyName,
@@ -51,6 +53,7 @@ import {
   contactEmailAliases,
   contacts,
   eventLogs,
+  jobReservations,
   notes,
   orders,
   organizationAttachments,
@@ -60,6 +63,7 @@ import {
   parts,
   quotes,
   vendorJobFeedback,
+  vendorJobUpdates,
   type AccountType,
 } from "./db/schema";
 import { normalizeEmail } from "./email-normalize";
@@ -72,6 +76,7 @@ import {
 import { isFreeEmailDomain } from "./organizations/free-email-domains";
 import { emailDomain } from "./organizations/profile";
 import { contactDisplayName, isUuid } from "./organizations/types";
+import { countPortalAccess, suspendForMerge } from "./portal/memberships.server";
 
 export type MergeActor = Actor;
 
@@ -439,6 +444,8 @@ export type MergePreview = {
   contactsAlreadyLinked: number;
   attachmentsAlreadyLinked: number;
   accounts: AccountMoveView[];
+  portalAccessLost?: PortalAccessLossView[];
+  strandedVendorWork?: StrandedVendorWorkView;
   retainedEmails: string[];
   conflicts: FieldConflict[];
   autoFills: FieldAutoFill[];
@@ -633,8 +640,70 @@ async function countMovable(executor: Executor, survivor: OrgState, merged: OrgS
   };
 }
 
-/** What merging `mergedId` into `survivorId` would do. Changes nothing. */
-export async function previewMerge(input: { survivorId: string; mergedId: string }): Promise<MergePreview> {
+/** Accounts that a merge archives while people can still use them in the portal. */
+async function portalAccessLost(survivor: OrgState, merged: OrgState): Promise<PortalAccessLossView[]> {
+  const folded = accountPlan(survivor, merged).flatMap(({ type, mode }) => {
+    const account = merged[type];
+    return mode === "fold" && account && !account.isArchived ? [{ type, accountId: account.id }] : [];
+  });
+  const affected = await countPortalAccess(folded.map((row) => row.accountId));
+  return affected.map((row) => ({ ...row, type: folded.find((f) => f.accountId === row.accountId)!.type }));
+}
+
+/**
+ * Open work that stays with a Vendor account the merge archives. A fold moves
+ * Orders, but Dibs, reports and the shop's uploads keep the account that made them.
+ */
+async function strandedVendorWork(
+  survivor: OrgState,
+  merged: OrgState,
+): Promise<StrandedVendorWorkView | undefined> {
+  if (!merged.vendor || !survivor.vendor) return undefined;
+  const accountId = merged.vendor.id;
+  const number = { orderNumber: orders.orderNumber };
+  const [holds, reports, open] = await Promise.all([
+    db
+      .select(number)
+      .from(jobReservations)
+      .innerJoin(orders, eq(orders.id, jobReservations.orderId))
+      .where(eq(jobReservations.vendorAccountId, accountId))
+      .orderBy(orders.orderNumber),
+    db
+      .selectDistinct(number)
+      .from(vendorJobUpdates)
+      .innerJoin(orders, eq(orders.id, vendorJobUpdates.orderId))
+      .where(
+        and(
+          eq(vendorJobUpdates.vendorAccountId, accountId),
+          isNotNull(vendorJobUpdates.message),
+          isNull(vendorJobUpdates.repliedAt),
+        ),
+      )
+      .orderBy(orders.orderNumber),
+    db
+      .select(number)
+      .from(orders)
+      .where(
+        and(
+          eq(orders.vendorAccountId, accountId),
+          notInArray(orders.status, ["Shipped", "Delivered", "Completed", "Cancelled", "Archived"]),
+        ),
+      )
+      .orderBy(orders.orderNumber),
+  ]);
+  if (!holds.length && !reports.length && !open.length) return undefined;
+  const numbers = (rows: typeof open) => rows.map((row) => row.orderNumber);
+  return { holds: numbers(holds), reports: numbers(reports), orders: numbers(open) };
+}
+
+/**
+ * What merging `mergedId` into `survivorId` would do. Changes nothing. Ask for
+ * `portalAccess` only on behalf of staff who can manage portal access.
+ */
+export async function previewMerge(
+  input: { survivorId: string; mergedId: string },
+  options: { portalAccess?: boolean } = {},
+): Promise<MergePreview> {
   input = { survivorId: input.survivorId.toLowerCase(), mergedId: input.mergedId.toLowerCase() };
   if (input.survivorId === input.mergedId) {
     throw new CustomerMergeError("An Organization cannot be merged into itself", 400);
@@ -647,9 +716,11 @@ export async function previewMerge(input: { survivorId: string; mergedId: string
     loadOrgState(db, input.mergedId),
   ]);
   assertMergeable(survivor, merged);
-  const [summaries, moved] = await Promise.all([
+  const [summaries, moved, lost, stranded] = await Promise.all([
     loadSummaries(db, { ids: [input.survivorId, input.mergedId] }),
     countMovable(db, survivor!, merged!),
+    options.portalAccess ? portalAccessLost(survivor!, merged!) : undefined,
+    strandedVendorWork(survivor!, merged!),
   ]);
   const survivorSummary = summaries.get(input.survivorId)!;
   const mergedSummary = summaries.get(input.mergedId)!;
@@ -661,6 +732,8 @@ export async function previewMerge(input: { survivorId: string; mergedId: string
     contactsAlreadyLinked: moved.contactsAlreadyLinked,
     attachmentsAlreadyLinked: moved.attachmentsAlreadyLinked,
     accounts: accountPlan(survivor!, merged!),
+    ...(lost && { portalAccessLost: lost }),
+    ...(stranded && { strandedVendorWork: stranded }),
     retainedEmails: [...new Set([...survivorSummary.emails, ...mergedSummary.emails])].sort(),
     conflicts,
     autoFills,
@@ -671,12 +744,13 @@ export async function previewMerge(input: { survivorId: string; mergedId: string
 
 /** Move one account type of `merged` onto `survivor`, folding or re-parenting. */
 async function moveAccount(
-  tx: Executor,
+  tx: Tx,
   type: AccountType,
   survivor: OrgState,
   merged: OrgState,
   plan: ReturnType<typeof planOrganizationMerge>,
   now: Date,
+  actor: MergeActor,
 ) {
   const from = merged[type];
   if (!from) return { quotes: [] as number[], orders: [] as number[], parts: [] as string[], feedback: [] as number[], notes: [] as string[], events: [] as string[], mode: "none" as const };
@@ -726,7 +800,12 @@ async function moveAccount(
   const intoUpdates: Partial<typeof accounts.$inferInsert> = { updatedAt: now };
   if (fields) Object.assign(intoUpdates, fields);
   // An archived survivor account takes over when the merged one was active.
-  if (into.isArchived && !from.isArchived) intoUpdates.isArchived = false;
+  const staff = { userId: actorUserId(actor), email: actorEmail(actor) ?? "" };
+  if (into.isArchived && !from.isArchived) {
+    intoUpdates.isArchived = false;
+    await suspendForMerge(tx, staff, into.id);
+  }
+  if (!from.isArchived) await suspendForMerge(tx, staff, from.id);
   await tx.update(accounts).set(intoUpdates).where(eq(accounts.id, into.id));
   await tx
     .update(accounts)
@@ -846,8 +925,8 @@ export async function mergeOrganizations(input: MergeInput, actor: MergeActor, t
       .where(eq(addresses.organizationId, mergedId))
       .returning({ id: addresses.id });
 
-    const customerMove = await moveAccount(tx, "customer", survivor!, merged!, plan, now);
-    const vendorMove = await moveAccount(tx, "vendor", survivor!, merged!, plan, now);
+    const customerMove = await moveAccount(tx, "customer", survivor!, merged!, plan, now, actor);
+    const vendorMove = await moveAccount(tx, "vendor", survivor!, merged!, plan, now, actor);
 
     // Files: the link key is (Organization, Attachment), so shared files link once.
     const alreadyLinked = await tx

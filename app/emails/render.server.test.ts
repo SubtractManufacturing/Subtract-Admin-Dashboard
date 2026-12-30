@@ -241,11 +241,27 @@ describe("branded-markdown email layout", () => {
     });
 
     expect(html).toContain("https://app.example.com/subtract-logo.png");
+    expect(html).toMatch(/<img[^>]* width="100"[^>]* style="[^"]*;width:100px;max-width:100%;height:auto/);
     expect(html).toContain("#f7f7f5");
     expect(html).toContain('data-slot-id="body"');
     expect(html).toContain("<strong>order</strong>");
     expect(html).not.toContain('data-slot-id="cta"');
     expect(html).not.toContain('data-slot-id="footerNotice"');
+  });
+
+  it("does not cause horizontal scrolling from padding or long words", async () => {
+    const { html } = await renderEmailTemplate("branded-markdown", {
+      logoUrl: "https://app.example.com/subtract-logo.png",
+      copy: { body: "Sign in as a.very.long.address@subdomain.example.com" },
+    });
+
+    const wrapperStyle = html.match(/<div style="([^"]*background-color:#f7f7f5[^"]*)"/)?.[1];
+    expect(wrapperStyle).toContain("padding:32px 16px");
+    // A full width plus padding is wider than the page unless it is border-box.
+    expect(wrapperStyle).not.toMatch(/(?:^|;)width:/);
+
+    const bodyStyle = html.match(/<div data-slot-id="body" style="([^"]*)"/)?.[1];
+    expect(bodyStyle).toContain("word-wrap:break-word;overflow-wrap:anywhere");
   });
 });
 

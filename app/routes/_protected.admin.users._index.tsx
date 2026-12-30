@@ -6,6 +6,7 @@ import { inviteUser } from "~/lib/users.admin.server";
 import { getAllUsers, type UserEventContext } from "~/lib/users";
 import type { User } from "~/lib/db/schema";
 import AdminPageHeader from "~/components/admin/PageHeader";
+import UsersTabs from "~/components/admin/UsersTabs";
 import ViewToggle, { useViewToggle } from "~/components/admin/ViewToggle";
 import Button from "~/components/admin/Button";
 import { DataTable } from "~/components/shared/DataTable";
@@ -214,13 +215,14 @@ export default function UsersIndexRoute() {
       />
 
       <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-        <div className="flex justify-between items-center mb-5 gap-3">
+        <UsersTabs current="staff" />
+        <div className="flex flex-wrap justify-between items-center mb-5 gap-3">
           <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 transition-colors duration-150">
-            Users ({filteredUsers.length})
+            Staff ({filteredUsers.length})
           </h2>
           <div className="flex items-center gap-3">
             <ViewToggle view={view} onChange={setView} />
-            <Button onClick={openInviteModal}>Invite User</Button>
+            <Button onClick={openInviteModal}>Invite staff</Button>
           </div>
         </div>
 
@@ -315,7 +317,7 @@ export default function UsersIndexRoute() {
       <Modal
         isOpen={isInviteModalOpen}
         onClose={closeInviteModal}
-        title={inviteStep === "email" ? "Invite User" : "Confirm Your Identity"}
+        title={inviteStep === "email" ? "Invite staff" : "Confirm Your Identity"}
       >
         {inviteStep === "email" ? (
           <form onSubmit={handleInviteEmailSubmit}>

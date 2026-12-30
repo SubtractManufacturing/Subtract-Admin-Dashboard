@@ -12,3 +12,20 @@
 - `npm run dev` runs `predev`, which pushes the schema to the configured
   database with `drizzle-kit push`. Never start dev or run `npm run db:push`
   to work around these rules.
+
+# Portal database permissions
+
+- `app/lib/portal/grants.ts` is the only list of what the `subtract_portal` role
+  may access. When portal code needs another column, table or view, update it
+  together with the policies in `app/lib/db/schema.ts`.
+- Drizzle does not generate grants. A developer adds them to the one reviewed
+  migration, along with the role membership and the revocations in
+  `docs/portal-database.md#before-rollout`. Tell the developer when a change
+  needs one of these. The migration rules above still apply.
+- `npm run db:verify-permissions` is read-only and checks the database in
+  `DATABASE_URL`. The Migration Check job runs it after applying the committed
+  migrations.
+- Report its problems to the developer. Never auto-fix them by changing the
+  database or CI, loosening the verifier or `grants.ts`, or bypassing the
+  portal's startup check. Permission changes that a developer explicitly
+  requests are fine.

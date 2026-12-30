@@ -1,8 +1,10 @@
 import type { LoaderFunction } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { getEnv } from "~/lib/env.server";
+import { refusePortalHost } from "~/lib/portal/origin.server";
 
-export const loader: LoaderFunction = async () => {
+export const loader: LoaderFunction = async ({ request }) => {
+  refusePortalHost(request);
   return json(
     {
       status: "healthy",

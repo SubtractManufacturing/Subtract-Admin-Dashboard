@@ -104,6 +104,21 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
 
+      # Supabase gives new objects in public to these roles. Without the same
+      # defaults here, a migration that forgets to remove them would pass.
+      - name: Imitate Supabase default privileges
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          grant usage on schema public to anon, authenticated;
+          alter default privileges in schema public grant all on tables to anon, authenticated;
+          alter default privileges in schema public grant all on sequences to anon, authenticated;
+          alter default privileges in schema public grant all on functions to anon, authenticated;
+          SQL
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
+
       - name: Test migrations apply cleanly
         run: npm run db:migrate
         env:
@@ -135,6 +150,12 @@ jobs:
             git diff drizzle/ || true
             exit 1
           fi
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
+
+      # Never add missing permissions here. They belong in the migration.
+      - name: Verify portal database permissions
+        run: npm run db:verify-permissions
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
 
@@ -183,6 +204,12 @@ jobs:
           done
           docker logs rfq-s3mock
           exit 1
+
+      # Supabase has these roles, so the migration may name them.
+      - name: Create Supabase roles
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "create role anon nologin" -c "create role authenticated nologin"
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
 
       - name: Apply migrations to test database
         run: npm run db:migrate
