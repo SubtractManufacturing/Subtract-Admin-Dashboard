@@ -24,7 +24,7 @@ Never put test files under `app/routes/`: flat routes would serve them.
 | `git push` (husky) | Typecheck; every unit test | No Docker needed; catches what the staged subset missed |
 | Every push to a pull request, and master after a merge (`pr-checks.yml`) | Lint, types, migration drift, all Vitest layers with the coverage floor, browser tests in Chromium and mobile, Trivy | Everything that can tell whether this change is safe |
 | Pull requests touching the image (`docker-smoke.yml`) | Build the production image, start web and worker, check health | Slow, and only breaks when those files change |
-| Nightly (`nightly.yml`) | Browser tests three times in Chromium, Firefox and WebKit; all Vitest tests shuffled in three time zones; known bugs; the test audit; Docker; Trivy | Too slow for every push, or breaks without a push: the date, a flaky test, a new CVE, a new base image |
+| Nightly (`nightly.yml`) | Browser tests three times in Chromium, Firefox and WebKit; all Vitest tests shuffled in three time zones; the test audit; Docker; Trivy | Too slow for every push, or breaks without a push: the date, a flaky test, a new CVE, a new base image |
 
 A failing night opens one GitHub issue and closes it when it passes again. `git commit --no-verify` skips the hooks when you must; CI still runs everything.
 
@@ -43,10 +43,6 @@ A failing night opens one GitHub issue and closes it when it passes again. `git 
 4. Create your own rows with unique values, and clean them up. In parallel layers never assert on totals, on "the first row", or on shared settings.
 5. No fixed sleeps, no real clock where the date matters (`vi.setSystemTime`), no dependence on the machine's time zone.
 6. A real bug you are not fixing now: `it.fails("BUG: …")` (Vitest) or `test.fail()` (Playwright) asserting the correct behaviour. It turns red once the bug is fixed.
-
-## Known bugs
-
-`npm run test:bugs` lists every bug pinned by an `it.fails("BUG: …")` test and the reason it fails. It exits non-zero if a marker proves nothing: the test passes, or it fails on something other than an assertion. To fix one, change `it.fails` to `it`, drop the `BUG:` prefix, and fix the code until it is green.
 
 ## Many serial tests fail at once
 

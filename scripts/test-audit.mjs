@@ -19,7 +19,7 @@
  *
  * Writes reports/test-audit.md. Tests listed in scripts/test-audit-allow.json
  * are accepted, each with its reason. Known bugs (`it.fails`) are left out: they
- * fail already, so breaking the code tells nothing (`npm run test:bugs` checks them).
+ * fail already, so breaking the code tells nothing.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

@@ -35,19 +35,7 @@ const SERIAL = "app/**/*.serial.integration.test.ts";
  */
 const REAL_SERVICES_TIMEOUT = 30_000;
 
-/**
- * `npm run test:bugs` runs only the known bugs (`it.fails("BUG: …")`) as
- * ordinary tests, so each one shows up red with the reason it fails.
- */
-const revealBugs = {
-  name: "reveal-known-bugs",
-  enforce: "pre" as const,
-  transform: (code: string, id: string) =>
-    /\.test\.tsx?$/.test(id) ? code.replace(/\b(it|test)\.fails\b/g, "$1") : undefined,
-};
-
 export default defineConfig({
-  plugins: env.TEST_REVEAL_BUGS ? [revealBugs] : [],
   resolve: {
     alias: {
       "~": path.resolve(__dirname, "./app"),

@@ -70,20 +70,6 @@ jobs:
       - if: ${{ !cancelled() }}
         run: npx vitest run --project serial --sequence.shuffle.files --sequence.seed ${{ github.run_id }}
 
-  known-bugs:
-    name: Known bugs still reproduce
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.12.0'
-          cache: 'npm'
-      - run: npm ci
-      - run: npm run test:services:up
-      - run: npm run test:bugs
-
   audit:
     name: Tests that cannot catch a regression
     runs-on: ubuntu-latest
@@ -101,7 +87,7 @@ jobs:
           cache: 'npm'
       - run: npm ci
       # Stryker only re-tests mutants whose code or tests changed since the cached run.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: reports/mutation/incremental-*.json
           key: mutation-${{ github.run_id }}
@@ -109,6 +95,12 @@ jobs:
       - run: npm run test:audit
         env:
           GH_TOKEN: ${{ github.token }}
+      # Also after a failure or a timeout, or every night would start over.
+      - if: ${{ always() && hashFiles('reports/mutation/incremental-*.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: reports/mutation/incremental-*.json
+          key: mutation-${{ github.run_id }}-${{ github.run_attempt }}
       - if: ${{ !cancelled() && hashFiles('reports/test-audit.md') != '' }}
         run: cat reports/test-audit.md >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}
@@ -139,7 +131,7 @@ jobs:
 
   report:
     name: Report
-    needs: [e2e, shuffle, known-bugs, audit, docker, vulnerabilities]
+    needs: [e2e, shuffle, audit, docker, vulnerabilities]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     permissions:

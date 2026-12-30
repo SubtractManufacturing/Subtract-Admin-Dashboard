@@ -20,7 +20,7 @@ These topics emerged from the [architecture review](../architecture-map.md). Wri
 | ADR-0001 | **Line-item module consolidation** | Three modules (`lineItems.ts`, `line-items.ts`, quote fns in `quotes.ts`) with overlapping interfaces | Email resolver uses different import than orders route; bug fixes need triple application |
 | ADR-0002 | **God route extraction strategy** | Quote and order detail routes are 4–5k lines with 35–48 action intents | Need agreed pattern: resource routes vs. lib action modules vs. Remix `action` delegates |
 | ADR-0003 | **Quote-to-order conversion boundary** | `convertQuoteToOrder` is ~597 lines inside `quotes.ts` | Highest-risk transaction; needs explicit rollback and test surface |
-| ADR-0004 | **Notes migration completion** | Normalized `notes.ts` active; `order-notes.ts` orphaned; `orders.notes` column remains | Schema clutter; deletion test passes on legacy module |
+| ADR-0004 | **Notes migration completion** | Normalized `notes.ts` active; `orders.notes` column remains | Schema clutter |
 | ADR-0005 | **pg-boss worker topology** | Worker required but undocumented in README | Queue names, env vars (`DATABASE_DIRECT_URL`), failure modes, dev startup |
 | ADR-0006 | **Feature-flag policy** | 19 flags, 15 default off — unclear launch gate vs. permanent toggle | Hidden product backlog; production surprises |
 | ADR-0007 | **Download route scope** | Bulk CSV/JSON export shares `/download/*` with file downloads | CLAUDE.md describes downloads only; seam scope creep |

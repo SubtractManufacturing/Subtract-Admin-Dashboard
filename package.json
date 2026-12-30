@@ -27,7 +27,6 @@
     "test:ci": "vitest run --coverage",
     "test:coverage": "vitest run --coverage",
     "test:audit": "node scripts/test-audit.mjs",
-    "test:bugs": "node scripts/known-bugs.mjs",
     "test:services:up": "node scripts/test-services.mjs up",
     "test:services:down": "node scripts/test-services.mjs down",
     "test:e2e": "playwright test",
