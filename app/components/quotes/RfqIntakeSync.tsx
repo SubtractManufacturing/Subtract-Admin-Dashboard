@@ -90,7 +90,7 @@ export function RfqIntakeSync({ enabled }: { enabled: boolean }) {
       : banner?.message;
 
   return (
-    <div className="flex flex-col items-end">
+    <>
       <fetcher.Form method="post">
         <input type="hidden" name="intent" value="syncRfqIntake" />
         <button
@@ -110,13 +110,13 @@ export function RfqIntakeSync({ enabled }: { enabled: boolean }) {
       {banner ? (
         <div
           role={banner.kind === "error" ? "alert" : "status"}
-          className={`mt-4 flex items-center justify-between gap-4 rounded border px-4 py-3 text-sm ${
+          className={`order-last flex basis-full items-center justify-between gap-2 rounded border px-3 py-2 text-sm ${
             banner.kind === "error"
               ? "border-red-300 bg-red-50 text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-200"
               : "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-200"
           }`}
         >
-          <span>{message}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{message}</span>
           <button
             type="button"
             onClick={() => setBanner(null)}
@@ -127,6 +127,6 @@ export function RfqIntakeSync({ enabled }: { enabled: boolean }) {
           </button>
         </div>
       ) : null}
-    </div>
+    </>
   );
 }

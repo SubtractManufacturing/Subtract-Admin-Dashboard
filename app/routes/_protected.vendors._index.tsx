@@ -1,4 +1,4 @@
-import { Archive, Search } from "lucide-react"
+import { Archive } from "lucide-react"
 import { listVendorCandidates } from "~/lib/organizations/accounts.server"
 import { isUnlocked } from "~/lib/organizations/gate.server";
 import { json, redirect } from "@remix-run/node"
@@ -10,9 +10,10 @@ import { getVendors, createVendor, updateVendor, archiveVendor } from "~/lib/ven
 import type { Vendor, VendorInput, VendorEventContext } from "~/lib/vendors"
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server"
 
+import ListPage from "~/components/shared/ListPage"
 import Button from "~/components/shared/Button"
 import Modal from "~/components/shared/Modal"
-import ViewToggle, { useViewToggle } from "~/components/shared/ViewToggle"
+import { useViewToggle } from "~/components/shared/ViewToggle"
 import { DataTable } from "~/components/shared/DataTable"
 import { InputField, TextareaField, PhoneInputField } from "~/components/shared/FormField"
 import { listCardStyles } from "~/utils/tw-styles"
@@ -212,37 +213,23 @@ export default function Vendors() {
   const archiveIcon = <Archive className="w-[18px] h-[18px]" />
 
   return (
-    <div className="max-w-[1920px] mx-auto">
-      <div className="px-4 sm:px-6 lg:px-10 py-4 [&_table]:text-sm [&_td]:px-3 [&_th]:px-3">
-        <header className="mb-4 flex flex-wrap items-center gap-3 lg:flex-nowrap">
-          <h1 className="mr-auto shrink-0 text-xl font-semibold sm:text-2xl">
-            Vendors <span className="text-gray-500 dark:text-gray-400">({filteredVendors.length})</span>
-          </h1>
-          <div className="order-last flex w-full min-w-0 items-center gap-3 lg:order-none lg:w-auto">
-            <div className="relative min-w-0 flex-1 lg:w-56">
-              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500 dark:text-gray-400" />
-              <input
-                type="search"
-                aria-label="Search vendors"
-                placeholder="Search vendors"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                className="w-full rounded-md border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm placeholder:text-gray-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:placeholder:text-gray-400"
-              />
-            </div>
-            <ViewToggle view={view} onChange={setView} />
-            {canMerge && (
-              <Link
-                to="/customers/merge?scope=vendors"
-                className="whitespace-nowrap py-2 text-sm font-medium text-gray-600 hover:underline dark:text-gray-300"
-              >
-                Find duplicates
-              </Link>
-            )}
-          </div>
-          <Button onClick={handleAdd} size="sm" className="min-h-[38px] shrink-0">Add Vendor</Button>
-        </header>
-
+    <>
+      <ListPage
+        title="Vendors"
+        count={filteredVendors.length}
+        addLabel="Add Vendor"
+        onAdd={handleAdd}
+        query={searchQuery}
+        onSearch={setSearchQuery}
+        view={view}
+        onViewChange={setView}
+        className="[&_table]:text-sm [&_td]:px-3 [&_th]:px-3"
+        controls={canMerge && (
+          <Link to="/customers/merge?scope=vendors" className="whitespace-nowrap py-2 hover:underline">
+            Find duplicates
+          </Link>
+        )}
+      >
         <DataTable<Vendor>
           data={filteredVendors}
           viewMode={view}
@@ -331,7 +318,7 @@ export default function Vendors() {
             </>
           )}
         />
-      </div>
+      </ListPage>
 
       <Modal
         isOpen={isModalOpen}
@@ -524,6 +511,6 @@ export default function Vendors() {
           </div>
         </fetcher.Form>
       </Modal>
-    </div>
+    </>
   )
 }
