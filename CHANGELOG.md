@@ -6,6 +6,15 @@
 
 * **toolpath:** move quote uploads to async pg-boss queue workers with background report polling
 
+## [1.11.1](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.11.0...v1.11.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **contacts:** hide Discord IDs from the contacts list ([#217](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/217)) ([253c67c](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/253c67c5505c91ee03fe368af0a5d0a6ca96f266))
+* **lists:** attach a responsive toolbar to orders, quotes, customers and vendors ([#219](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/219)) ([33d6eae](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/33d6eaef9128dfa0e0d6550ffd97b01e943ca1c8))
+* **vendors:** condense list controls into a responsive toolbar ([#216](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/issues/216)) ([cd0a2ae](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/commit/cd0a2ae4320e0efd89b54f0f841b2d4bfdf6bef5))
+
 ## [1.11.0](https://github.com/SubtractManufacturing/Subtract-Admin-Dashboard/compare/v1.10.0...v1.11.0) (2026-12-21)
 
 
