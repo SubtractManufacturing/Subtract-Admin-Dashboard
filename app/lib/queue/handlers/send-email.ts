@@ -111,6 +111,7 @@ async function sendQueuedEmail(job: SendEmailJob) {
   }
 
   // Postmark has the message. From here on nothing may put it back in the queue.
+  await followUp("afterAccepted", row);
   const sentAt = new Date();
   let sentRow: SentEmail | undefined;
   try {
@@ -134,7 +135,7 @@ async function sendQueuedEmail(job: SendEmailJob) {
     throw err;
   }
 
-  await runAfterSent(sentRow ?? row);
+  await followUp("afterSent", sentRow ?? row);
 }
 
 async function markUnsent(
@@ -154,15 +155,15 @@ async function markUnsent(
 }
 
 /** Follow-up on the quote or order. The customer has the email, so failures are only logged. */
-async function runAfterSent(row: SentEmail) {
+async function followUp(step: "afterAccepted" | "afterSent", row: SentEmail) {
   try {
     if (!isEmailContextKey(row.contextKey)) {
       throw new Error(`invalid contextKey: ${row.contextKey}`);
     }
-    await getEmailSendHandler(row.contextKey).afterSent(row);
+    await getEmailSendHandler(row.contextKey)[step]?.(row);
   } catch (err: unknown) {
     console.error(
-      `[Worker:afterSent] context=${row.contextKey} sentEmailId=${row.id}`,
+      `[Worker:${step}] context=${row.contextKey} sentEmailId=${row.id}`,
       err,
     );
   }

@@ -244,6 +244,10 @@ export const lifecycleIntents: IntentTable<Ctx> = {
       );
     }
 
+    // The waiting email carries this offer and its payment link.
+    const waiting = await ctx.deps.quotes.emailLockReason(ctx.quote.id);
+    if (waiting) return badRequest(waiting);
+
     if (ctx.quote.stripePaymentLinkActive) {
       await deactivatePaymentLink(ctx, {
         markInactiveOnQuote: false,

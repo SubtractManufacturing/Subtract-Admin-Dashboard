@@ -18,7 +18,6 @@ import {
 } from "./conversion-service.server";
 import { uploadToS3, downloadFromS3, extractS3Key, getDownloadUrl } from "./s3.server";
 import { discardStoredFile } from "./attachments";
-import { getCurrentCadVersion } from "./cadVersions";
 import { createEvent } from "./events";
 import { sendCadConversionJob } from "./queue/producer.server";
 import type { CadConversionPayload } from "./queue/types";
@@ -414,56 +413,27 @@ export async function deletePartMesh(
 }
 
 /**
- * Full revision workflow for parts
+ * Remake the mesh after another CAD version was made current. The version change
+ * already put its file on the part (see `putOnPart` in cadVersions.ts). When yet
+ * another one replaced it, that change remakes the mesh.
  */
-export async function handlePartCadRevision(
+export async function remakeMeshForNewCad(
   partId: string,
-  newCadS3Key: string,
+  cadKey: string,
   userId: string,
-  userEmail: string
+  userEmail: string,
+  reason: "revision" | "restore"
 ): Promise<void> {
-  await deletePartMesh(partId, userId, userEmail, "revision");
-
-  // With two changes at once, both end on the version that was made current last.
-  const cadKey = (await getCurrentCadVersion("part", partId))?.s3Key ?? newCadS3Key;
-
+  if ((await getCadUrl(partId)) !== cadKey) return;
+  await deletePartMesh(partId, userId, userEmail, reason);
   await db
     .update(parts)
     .set({
-      partFileUrl: cadKey,
       partMeshUrl: null, // An old conversion may have just finished.
       meshConversionStatus: "pending",
       updatedAt: new Date(),
     })
-    .where(eq(parts.id, partId));
-
-  await triggerPartMeshConversion(partId, cadKey);
-}
-
-/**
- * Restore version workflow for parts
- */
-export async function handlePartVersionRestore(
-  partId: string,
-  restoredVersionS3Key: string,
-  userId: string,
-  userEmail: string
-): Promise<void> {
-  await deletePartMesh(partId, userId, userEmail, "restore");
-
-  // With two changes at once, both end on the version that was made current last.
-  const cadKey = (await getCurrentCadVersion("part", partId))?.s3Key ?? restoredVersionS3Key;
-
-  await db
-    .update(parts)
-    .set({
-      partFileUrl: cadKey,
-      partMeshUrl: null, // An old conversion may have just finished.
-      meshConversionStatus: "pending",
-      updatedAt: new Date(),
-    })
-    .where(eq(parts.id, partId));
-
+    .where(and(eq(parts.id, partId), eq(parts.partFileUrl, cadKey)));
   await triggerPartMeshConversion(partId, cadKey);
 }
 

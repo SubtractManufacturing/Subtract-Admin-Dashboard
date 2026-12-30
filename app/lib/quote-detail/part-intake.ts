@@ -68,6 +68,16 @@ export function startMeshConversionInBackground(
 export const isSupportedPartUpload = (fileName: string) =>
   isCadSourceFile(fileName) || isDrawingSourceFile(fileName);
 
+/** A part that could not be finished gets no line, and a quote with such a part cannot be accepted. */
+async function orArchive(ctx: Ctx, quotePartId: string, finish: () => Promise<unknown>) {
+  try {
+    await finish();
+  } catch (error) {
+    await ctx.deps.parts.archive(quotePartId);
+    throw error;
+  }
+}
+
 /**
  * Create a QuotePart from `file` (+ extra `drawing_<n>` files in `formData`).
  * Returns the new part id, or a 400 response when the file type is unusable.
@@ -106,23 +116,25 @@ export async function createQuotePartFromUpload(
       ctx.deps.parts.linkDrawing(part.id, attachmentId);
     const contentTypeFor = (f: DrawingFile) => contentTypeForDrawingFileName(f.name);
 
-    // The primary drawing takes slot 0; extra drawings follow at 1..n.
-    await uploadDrawings(ctx.deps.drawingUploads, {
-      drawings: [{ file, index: 0 }],
-      keyPrefix,
-      contentTypeFor,
-      link,
-    });
-    await uploadDrawings(ctx.deps.drawingUploads, {
-      drawings: extraDrawings,
-      indexOffset: 1,
-      keyPrefix,
-      contentTypeFor,
-      link,
-    });
-    await ctx.deps.parts.ensureDrawingOnlyAssets(part.id, {
-      buffer,
-      fileName: file.name,
+    await orArchive(ctx, part.id, async () => {
+      // The primary drawing takes slot 0; extra drawings follow at 1..n.
+      await uploadDrawings(ctx.deps.drawingUploads, {
+        drawings: [{ file, index: 0 }],
+        keyPrefix,
+        contentTypeFor,
+        link,
+      });
+      await uploadDrawings(ctx.deps.drawingUploads, {
+        drawings: extraDrawings,
+        indexOffset: 1,
+        keyPrefix,
+        contentTypeFor,
+        link,
+      });
+      await ctx.deps.parts.ensureDrawingOnlyAssets(part.id, {
+        buffer,
+        fileName: file.name,
+      });
     });
     return { ok: true, quotePartId: part.id };
   }
@@ -140,10 +152,12 @@ export async function createQuotePartFromUpload(
     failureVerb: "Failed to trigger mesh conversion",
   });
 
-  await uploadDrawings(ctx.deps.drawingUploads, {
-    drawings: extraDrawings,
-    keyPrefix: `quote-parts/${part.id}/drawings`,
-    link: (attachmentId) => ctx.deps.parts.linkDrawing(part.id, attachmentId),
-  });
+  await orArchive(ctx, part.id, () =>
+    uploadDrawings(ctx.deps.drawingUploads, {
+      drawings: extraDrawings,
+      keyPrefix: `quote-parts/${part.id}/drawings`,
+      link: (attachmentId) => ctx.deps.parts.linkDrawing(part.id, attachmentId),
+    }),
+  );
   return { ok: true, quotePartId: part.id };
 }

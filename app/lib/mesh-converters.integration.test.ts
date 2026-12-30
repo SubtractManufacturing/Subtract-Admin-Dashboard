@@ -14,6 +14,7 @@ import { mockServices } from "~/test/mocks/server";
 import { cadState, cleanupParts, eventTypesFor, seedParts, type SeededParts } from "~/test/services-parts";
 import { ensureTestBucket, objectExists, putObject } from "~/test/services-s3";
 
+import { createCadVersion } from "./cadVersions";
 import { db } from "./db";
 import { parts, quoteParts } from "./db/schema";
 import {
@@ -28,8 +29,7 @@ import {
   deletePartMesh,
   getPartCadUrl,
   getPartMeshUrl,
-  handlePartCadRevision,
-  handlePartVersionRestore,
+  remakeMeshForNewCad as remakePartMesh,
   triggerPartMeshConversion,
 } from "./part-mesh-converter.server";
 import {
@@ -38,8 +38,7 @@ import {
   getQuotePartCadUrl,
   getQuotePartConversionStatus,
   getQuotePartMeshUrl,
-  handleCadRevision,
-  handleVersionRestore,
+  remakeMeshForNewCad as remakeQuotePartMesh,
   triggerQuotePartMeshConversion,
 } from "./quote-part-mesh-converter.server";
 import { downloadFromS3, getFileInfo, extractS3Key } from "./s3.server";
@@ -59,6 +58,16 @@ async function seed(...args: Parameters<typeof seedParts>) {
   const seeded = await seedParts(...args);
   seeds.push(seeded);
   return seeded;
+}
+
+const STAFF = [null as unknown as string, "staff@staff.example"] as const;
+type Kind = "part" | "quote_part";
+const makeCurrent = (kind: Kind, id: string, s3Key: string) =>
+  createCadVersion(kind, id, { s3Key, fileName: "a.step", fileSize: 1, contentType: "model/step" }, ...STAFF);
+/** What the revision routes do once the file is stored. */
+async function reviseCad(kind: Kind, id: string, s3Key: string) {
+  await makeCurrent(kind, id, s3Key);
+  await (kind === "part" ? remakePartMesh : remakeQuotePartMesh)(id, s3Key, ...STAFF, "revision");
 }
 
 beforeAll(ensureTestBucket);
@@ -153,8 +162,7 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     const revision = await putObject(`${folder}/${id}/source/v2/bracket.step`, "rev 2");
     services.use(
       http.get(`${CONVERSION_TEST_URL}/status/:id`, async () => {
-        const revise = kind === "part" ? handlePartCadRevision : handleCadRevision;
-        await revise(id, revision, null as unknown as string, "staff@staff.example");
+        await reviseCad(kind, id, revision);
         return HttpResponse.json({ status: "completed" });
       }),
     );
@@ -203,12 +211,12 @@ describe.each(queueing)("queueing a conversion: %s", (kind, folder, trigger) => 
 });
 
 const revising = [
-  ["part", "parts", handlePartCadRevision, handlePartVersionRestore, deletePartMesh],
-  ["quote_part", "quote-parts", handleCadRevision, handleVersionRestore, deleteQuotePartMesh],
+  ["part", "parts", remakePartMesh, deletePartMesh],
+  ["quote_part", "quote-parts", remakeQuotePartMesh, deleteQuotePartMesh],
 ] as const;
 
-describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, removeMesh) => {
-  const user = [null as unknown as string, "staff@staff.example"] as const;
+describe.each(revising)("replacing CAD: %s", (kind, folder, remakeMesh, removeMesh) => {
+  const user = STAFF;
 
   async function withFiles() {
     const base = `${folder}/${randomUUID()}`;
@@ -221,15 +229,12 @@ describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, rem
     return { files, base, id: kind === "part" ? seeded.partId : seeded.quotePartId };
   }
 
-  it.each([
-    ["a new revision", revise],
-    ["restoring an old version", restore],
-  ])("%s drops the old mesh and thumbnail, keeps the old CAD, and queues a new mesh", async (_name, change) => {
+  it("drops the old mesh and thumbnail, keeps the old CAD, and queues a new mesh", async () => {
     const { files, base, id } = await withFiles();
     const neighbour = await putObject(`${base}/mesh/a.glb.bak`);
     const newCad = await putObject(`${base}/source/v2/a.step`);
 
-    await change(id, newCad, ...user);
+    await reviseCad(kind, id, newCad);
 
     expect(await cadState(kind, id)).toMatchObject({
       cad: newCad,
@@ -243,6 +248,15 @@ describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, rem
     expect(await objectExists(files.thumbnailUrl)).toBe(false);
     for (const kept of [files.partFileUrl, neighbour, newCad]) expect(await objectExists(kept)).toBe(true);
     expect(await eventTypesFor(id)).toEqual(["cad_mesh_deleted"]);
+  });
+
+  it("keeps the newest CAD when an earlier revision finishes late", async () => {
+    const { base, id } = await withFiles();
+    const [second, third] = [`${base}/source/v2/a.step`, `${base}/source/v3/a.step`];
+    await makeCurrent(kind, id, second);
+    await reviseCad(kind, id, third);
+    await remakeMesh(id, second, ...user, "revision");
+    expect((await cadState(kind, id)).cad).toBe(third);
   });
 
   it("finds the mesh object when a full storage URL was saved", async () => {
@@ -267,7 +281,7 @@ describe.each(revising)("replacing CAD: %s", (kind, folder, revise, restore, rem
   it("still switches to the new CAD when the old mesh cannot be deleted", async () => {
     const { id } = await withFiles();
     const send = vi.spyOn(S3Client.prototype, "send").mockRejectedValue(new Error("S3 is down") as never);
-    await revise(id, `${folder}/${id}/source/v2/a.step`, ...user);
+    await reviseCad(kind, id, `${folder}/${id}/source/v2/a.step`);
     send.mockRestore();
     expect(await cadState(kind, id)).toMatchObject({
       cad: `${folder}/${id}/source/v2/a.step`,

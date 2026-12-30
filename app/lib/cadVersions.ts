@@ -7,7 +7,7 @@
  */
 
 import { db } from "./db";
-import { cadFileVersions, quoteParts, quotes, type CadFileVersion } from "./db/schema";
+import { cadFileVersions, parts, quoteParts, quotes, type CadFileVersion } from "./db/schema";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { deleteUnreferencedFile } from "./attachments";
 import { createEvent } from "./events";
@@ -39,22 +39,30 @@ function changeVersions<T>(
 }
 
 /**
- * Puts a new current version on its quote part in the same transaction. Accepting
- * the quote locks it too, so the order gets either this file or none of the
- * change; "pending" keeps it from being accepted before the mesh is remade.
+ * Puts a new current version on its part in the same transaction, so the part
+ * always has the file its history calls current. Accepting a quote locks it too:
+ * the order gets either this file or none of the change, and "pending" keeps the
+ * quote from being accepted before the mesh is remade.
  */
-async function putOnQuotePart(tx: Tx, quotePartId: string, s3Key: string): Promise<void> {
+async function putOnPart(tx: Tx, entityType: string, partId: string, s3Key: string): Promise<void> {
+  if (entityType === "part") {
+    await tx
+      .update(parts)
+      .set({ partFileUrl: s3Key, meshConversionStatus: "pending", updatedAt: new Date() })
+      .where(eq(parts.id, partId));
+    return;
+  }
   const [quote] = await tx
     .select({ status: quotes.status, convertedToOrderId: quotes.convertedToOrderId })
     .from(quotes)
     .innerJoin(quoteParts, eq(quoteParts.quoteId, quotes.id))
-    .where(eq(quoteParts.id, quotePartId))
+    .where(eq(quoteParts.id, partId))
     .for("update", { of: quotes });
   if (quote && isQuoteAccepted(quote)) throw new Error(ACCEPTED_QUOTE_ERROR);
   await tx
     .update(quoteParts)
     .set({ partFileUrl: s3Key, conversionStatus: "pending", updatedAt: new Date() })
-    .where(eq(quoteParts.id, quotePartId));
+    .where(eq(quoteParts.id, partId));
 }
 
 /**
@@ -157,7 +165,7 @@ export async function createCadVersion(
       })
       .returning();
 
-    if (entityType === "quote_part") await putOnQuotePart(tx, entityId, file.s3Key);
+    await putOnPart(tx, entityType, entityId, file.s3Key);
     return newVersion;
   });
 }
@@ -203,7 +211,7 @@ export async function restoreVersion(
 
     // Deleted since it was read: throwing brings the current version back.
     if (!updatedVersion) throw new Error("Version not found");
-    if (entityType === "quote_part") await putOnQuotePart(tx, entityId, updatedVersion.s3Key);
+    await putOnPart(tx, entityType, entityId, updatedVersion.s3Key);
     return updatedVersion;
   });
 }

@@ -144,12 +144,16 @@ it("never prints a line's internal notes", () => {
 });
 
 it("prints what the customer wrote on the website, until staff change it", () => {
-  const parts = [{ ...housing, specifications: { notes: "Mask this face" } }];
+  const parts = [{ ...housing, specifications: { part_id: "p-1", notes: "Mask this face" } }];
   const { container } = show({ parts, lineItems: [line({ quotePartId: "part-1", notes: "Mask this face" })] });
   expect(container.querySelector(".part-description")?.textContent).toBe("From the drawing\nMask this face");
   cleanup();
   const edited = show({ parts, lineItems: [line({ quotePartId: "part-1", notes: "Mask this face (vendor: +$40)" })] });
   expect(edited.container.textContent).not.toContain("Mask this face");
+  cleanup();
+  // The New Quote form also keeps its part notes in both places.
+  const typedByStaff = show({ parts: [{ ...housing, specifications: { notes: "Vendor charges $40" } }], lineItems: [line({ quotePartId: "part-1", notes: "Vendor charges $40" })] });
+  expect(typedByStaff.container.textContent).not.toContain("Vendor charges");
 });
 
 it("never prints the target price from a website request", () => {

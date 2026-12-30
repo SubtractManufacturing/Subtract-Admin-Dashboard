@@ -69,7 +69,7 @@ export async function recalculateOrderTotal(orderId: number): Promise<number> {
 }
 
 /** Changes an order's lines and its total together: both are saved, or neither. */
-async function changeOrderLines<T>(
+export async function changeOrderLines<T>(
   orderId: number,
   change: (tx: Tx) => Promise<T>,
 ): Promise<{ result: T; total: number }> {

@@ -76,6 +76,7 @@ async function addOrPromoteLineItem(
     }
   }
 
+  let quotePartId: string | null = null;
   try {
     // Validate quantity and price before any file is stored or part created,
     // so a typo cannot leave an orphaned part behind.
@@ -95,7 +96,6 @@ async function addOrPromoteLineItem(
     );
     if (!price.ok) return badRequest(price.error);
 
-    let quotePartId: string | null = null;
     if (file) {
       const created = await createQuotePartFromUpload(ctx, file, fields, formData);
       if (!created.ok) return created.response;
@@ -144,10 +144,12 @@ async function addOrPromoteLineItem(
       }
     }
 
+    quotePartId = null; // Its line is saved.
     await ctx.deps.quotes.recalculateTotals(ctx.quote.id);
     return redirectToQuote(ctx.quote);
   } catch (error) {
     console.error("Error adding line item:", error);
+    if (quotePartId) await ctx.deps.parts.archive(quotePartId);
     return serverError("Failed to add line item");
   }
 }

@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { orders, sentEmails, users } from "./db/schema";
-import { and, asc, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import type { SentEmail } from "./db/schema";
 import { EMAIL_CONTEXT, type EmailContextKey } from "./email/email-context-registry";
 
@@ -37,6 +37,12 @@ export async function hasBlockingOrderContextSend(
 }
 
 /**
+ * No email is still on its way after this long: the longest delay staff can set
+ * is a day, and retries add a few hours. Older releases left some rows behind.
+ */
+const IN_FLIGHT_MS = 48 * 60 * 60_000;
+
+/**
  * Why this quote's prices cannot change while an email offering them has yet to
  * go out; null when none is waiting. The message was written when it was queued.
  */
@@ -52,7 +58,13 @@ export async function quoteEmailLockReason(
         eq(sentEmails.entityType, "quote"),
         eq(sentEmails.entityId, String(quoteId)),
         eq(sentEmails.contextKey, EMAIL_CONTEXT.QUOTE_SEND),
-        inArray(sentEmails.status, ["queued", "sending", "pending_approval"]),
+        or(
+          eq(sentEmails.status, "pending_approval"),
+          and(
+            inArray(sentEmails.status, ["queued", "sending"]),
+            gte(sentEmails.updatedAt, new Date(Date.now() - IN_FLIGHT_MS)),
+          ),
+        ),
       ),
     );
   if (waiting.length === 0) return null;

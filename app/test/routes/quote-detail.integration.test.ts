@@ -18,6 +18,7 @@ import {
 } from "~/lib/db/schema";
 import * as detail from "~/routes/_protected.quotes.$quoteId";
 import { mockServices } from "~/test/mocks/server";
+import { backendPid, waitUntilBlocking } from "~/test/quotes-fixtures";
 import { callAction, callLoader, seedStaff } from "~/test/route-harness";
 import { fetchSigned, routeRecords, storedText, storeText, unique } from "~/test/route-records";
 
@@ -158,6 +159,22 @@ describe("editing prices", () => {
     const response = await post(mine.quote.id, { intent, lineItemId: String(other.line.id), quantity: "99" });
     expect(response.status).toBeGreaterThanOrEqual(400);
     expect(await lines(other.quote.id)).toMatchObject([{ quantity: 2, isArchived: false }]);
+  });
+
+  it.each(["addLineItem", "promoteLineItemToQuotePart"])("%s leaves no part behind when the quote is sent during the upload", async (intent) => {
+    const { quote, part } = await priced();
+    const service = await records.quoteLine(quote.id, { name: "Milling" });
+    let adding!: ReturnType<typeof post>;
+    await db.transaction(async (tx) => {
+      await tx.update(quotes).set({ status: "Sent" }).where(eq(quotes.id, quote.id));
+      adding = post(quote.id, {
+        intent, lineItemId: String(service.id), name: "Plate", quantity: "1", unitPrice: "10", file: file("solid", "plate.step"),
+      });
+      await waitUntilBlocking(await backendPid(tx));
+    });
+    expect((await adding).status).toBeGreaterThanOrEqual(400);
+    const active = await db.select().from(quoteParts).where(and(eq(quoteParts.quoteId, quote.id), eq(quoteParts.isArchived, false)));
+    expect(active.map(({ id }) => id)).toEqual([part.id]);
   });
 
   it("does not reprice a sent quote, until it is revised", async () => {

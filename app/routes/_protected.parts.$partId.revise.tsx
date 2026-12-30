@@ -8,7 +8,7 @@ import {
 import { requireAuth } from "~/lib/auth.server";
 import { canUserUploadCadRevision } from "~/lib/featureFlags";
 import { createCadVersion, getLatestVersionNumber, backfillExistingCadFile } from "~/lib/cadVersions";
-import { handlePartCadRevision } from "~/lib/part-mesh-converter.server";
+import { remakeMeshForNewCad } from "~/lib/part-mesh-converter.server";
 import { extractS3Key, uploadFile } from "~/lib/s3.server";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
@@ -126,11 +126,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }
 
     // Handle revision workflow (delete old mesh, update CAD URL, trigger conversion)
-    await handlePartCadRevision(
+    await remakeMeshForNewCad(
       partId,
       s3Key,
       user.id,
-      user.email || userDetails?.name || "unknown"
+      user.email || userDetails?.name || "unknown",
+      "revision"
     );
 
     // Log event on part

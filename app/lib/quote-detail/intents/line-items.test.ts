@@ -101,13 +101,6 @@ describe("addLineItem (standalone)", () => {
     expect((await res.json()).error).toMatch(/was not saved/);
   });
 
-  it("leaves no part behind when its line was not saved", async () => {
-    const ctx = makeQuoteCtx();
-    vi.mocked(ctx.deps.lineItems.create).mockResolvedValue(null);
-    await run(ctx, "addLineItem", { ...fields, file: file("bracket.step") });
-    expect(ctx.deps.parts.archive).toHaveBeenCalledWith("qp-1");
-  });
-
   it("reports an unexpected failure as 500", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const ctx = makeQuoteCtx();

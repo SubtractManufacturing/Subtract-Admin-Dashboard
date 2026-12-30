@@ -2,7 +2,7 @@ import { json, ActionFunctionArgs } from "@remix-run/node";
 import { requireAuth } from "~/lib/auth.server";
 import { canUserUploadCadRevision } from "~/lib/featureFlags";
 import { restoreVersion, getCadVersionById, getCurrentCadVersion } from "~/lib/cadVersions";
-import { handleVersionRestore } from "~/lib/quote-part-mesh-converter.server";
+import { remakeMeshForNewCad } from "~/lib/quote-part-mesh-converter.server";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
 import { quoteParts, quotes } from "~/lib/db/schema";
@@ -78,11 +78,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     await restoreVersion(versionId);
 
     // Handle version restore workflow (delete mesh, update CAD URL, trigger conversion)
-    await handleVersionRestore(
+    await remakeMeshForNewCad(
       quotePartId,
       versionToRestore.s3Key,
       user.id,
-      user.email || userDetails?.name || "unknown"
+      user.email || userDetails?.name || "unknown",
+      "restore"
     );
 
     // Log event on quote_part

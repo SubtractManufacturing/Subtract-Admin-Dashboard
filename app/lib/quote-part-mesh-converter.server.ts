@@ -29,7 +29,6 @@ import {
   resolveQuotePartPreviewAssets,
   type PlaceholderPartUrls,
 } from "./quote-part-assets.server";
-import { getCurrentCadVersion } from "./cadVersions";
 import { createEvent } from "./events";
 import { queueCadConversion } from "./part-mesh-converter.server";
 
@@ -503,62 +502,27 @@ export async function deleteQuotePartMesh(
 }
 
 /**
- * Full revision workflow: delete old mesh, update CAD file URL, trigger conversion
+ * Remake the mesh after another CAD version was made current. The version change
+ * already put its file on the part (see `putOnPart` in cadVersions.ts). When yet
+ * another one replaced it, that change remakes the mesh.
  */
-export async function handleCadRevision(
+export async function remakeMeshForNewCad(
   quotePartId: string,
-  newCadS3Key: string,
+  cadKey: string,
   userId: string,
-  userEmail: string
+  userEmail: string,
+  reason: "revision" | "restore"
 ): Promise<void> {
-  // 1. Delete existing mesh
-  await deleteQuotePartMesh(quotePartId, userId, userEmail, "revision");
-
-  // With two changes at once, both end on the version that was made current last.
-  const cadKey = (await getCurrentCadVersion("quote_part", quotePartId))?.s3Key ?? newCadS3Key;
-
-  // 2. Update quotePart with new CAD file URL
+  if ((await getCadUrl(quotePartId)) !== cadKey) return;
+  await deleteQuotePartMesh(quotePartId, userId, userEmail, reason);
   await db
     .update(quoteParts)
     .set({
-      partFileUrl: cadKey,
       partMeshUrl: null, // An old conversion may have just finished.
       conversionStatus: "pending",
       updatedAt: new Date(),
     })
-    .where(eq(quoteParts.id, quotePartId));
-
-  // 3. Trigger mesh conversion for new CAD
-  await triggerQuotePartMeshConversion(quotePartId, cadKey);
-}
-
-/**
- * Restore version workflow: delete current mesh, set version as current, trigger conversion
- */
-export async function handleVersionRestore(
-  quotePartId: string,
-  restoredVersionS3Key: string,
-  userId: string,
-  userEmail: string
-): Promise<void> {
-  // 1. Delete existing mesh
-  await deleteQuotePartMesh(quotePartId, userId, userEmail, "restore");
-
-  // With two changes at once, both end on the version that was made current last.
-  const cadKey = (await getCurrentCadVersion("quote_part", quotePartId))?.s3Key ?? restoredVersionS3Key;
-
-  // 2. Update quotePart with restored CAD file URL
-  await db
-    .update(quoteParts)
-    .set({
-      partFileUrl: cadKey,
-      partMeshUrl: null, // An old conversion may have just finished.
-      conversionStatus: "pending",
-      updatedAt: new Date(),
-    })
-    .where(eq(quoteParts.id, quotePartId));
-
-  // 3. Trigger mesh conversion for restored CAD
+    .where(and(eq(quoteParts.id, quotePartId), eq(quoteParts.partFileUrl, cadKey)));
   await triggerQuotePartMeshConversion(quotePartId, cadKey);
 }
 

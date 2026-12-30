@@ -211,8 +211,6 @@ export function businessDaysFrom(
   return countBusinessDays(startCal, endCal) - (isBusinessDay(startCal) ? 1 : 0);
 }
 
-/** Signed business days from start to end (negative when end is before start). */
-
 /** Business days from today (ET) to target; negative if target is in the past. */
 export function businessDaysUntil(target: AppInstantInput): number {
   return businessDaysFrom(startOfTodayInAppTz(), target);

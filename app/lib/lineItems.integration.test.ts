@@ -4,6 +4,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "./db";
 import { orderLineItems } from "./db/schema";
+import { restoreOrderLineItem } from "./line-item-archive.server";
 import { getOrderLineItems } from "./line-items";
 import {
   createLineItem,
@@ -195,6 +196,8 @@ describe("adding, editing and deleting a line", () => {
     const line = await fixture.line(order.id, { quantity: 1, unitPrice: "90000000.00" });
     await expect(createLineItem({ orderId: order.id, quantity: 1, unitPrice: "20000000.00" })).rejects.toThrow();
     await expect(updateLineItem(line.id, { quantity: 2 })).rejects.toThrow();
+    const old = await fixture.line(order.id, { quantity: 1, unitPrice: "20000000.00", ...archived });
+    await expect(restoreOrderLineItem(old.id, order.id)).rejects.toThrow();
     expect(await getOrderLineItems(order.id)).toMatchObject([{ id: line.id, quantity: 1 }]);
     expect(await total(order.id)).toBe("90000000.00");
   });

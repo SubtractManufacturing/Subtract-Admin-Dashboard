@@ -47,16 +47,19 @@ function getQuotePresetFields(
 
 /**
  * What the customer wrote about a part on the website, which the import keeps in
- * the line's notes. Notes are internal otherwise, so once staff change them they
- * are no longer the customer's words and do not print.
+ * the line's notes. Only imported parts have a `part_id`. Notes are internal
+ * otherwise, so once staff change them they no longer print.
  */
 function customerNotes(
   item: { notes?: string | null },
   quotePart?: { specifications?: unknown },
 ): string {
   const notes = item.notes?.trim();
-  const { notes: written } = (quotePart?.specifications ?? {}) as { notes?: unknown };
-  return notes && typeof written === "string" && written.trim() === notes ? notes : "";
+  const { part_id: imported, notes: written } = (quotePart?.specifications ?? {}) as {
+    part_id?: unknown;
+    notes?: unknown;
+  };
+  return imported && notes && typeof written === "string" && written.trim() === notes ? notes : "";
 }
 
 /** Render typed-out plus/minus ("+/-", "+-", "-/+") as the ± symbol. */

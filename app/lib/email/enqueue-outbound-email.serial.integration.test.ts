@@ -212,7 +212,10 @@ describe("queueing a quote email", () => {
     expect(await addLine()).toBeNull();
     expect(await quoteEmailLockReason(quote.id)).toMatch(/about to be sent/);
 
-    await db.update(sentEmails).set({ status: "failed" }).where(eq(sentEmails.entityId, quote.entityId));
+    // Left behind by an older release: it is not going out any more.
+    await db.update(sentEmails).set({ updatedAt: new Date("2026-01-01") }).where(eq(sentEmails.entityId, quote.entityId));
+    expect(await quoteEmailLockReason(quote.id)).toBeNull();
+    await db.update(sentEmails).set({ status: "failed", updatedAt: new Date() }).where(eq(sentEmails.entityId, quote.entityId));
     expect(await addLine()).not.toBeNull();
     await db.delete(quoteLineItems).where(eq(quoteLineItems.quoteId, quote.id));
   });

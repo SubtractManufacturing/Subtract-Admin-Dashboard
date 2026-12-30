@@ -15,6 +15,7 @@ import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { isOutboundEmailEnabled } from "~/lib/featureFlags";
 import { getEmailSettings } from "~/lib/email/templates.server";
 import { sendApprovalPreviewToApproverInbox } from "~/lib/email/send-approval-preview-to-self.server";
+import { EMAIL_CONTEXT } from "~/lib/email/email-context-registry";
 import { sendEmailJob } from "~/lib/queue/producer.server";
 import { db } from "~/lib/db";
 import { sentEmails } from "~/lib/db/schema";
@@ -321,7 +322,8 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
     let warning: string | undefined;
-    if (row.entityType === "quote" && row.quoteId != null) {
+    // Only the priced quote email moved its quote to Sent.
+    if (row.contextKey === EMAIL_CONTEXT.QUOTE_SEND && row.quoteId != null) {
       try {
         const reverted = await revertQuoteAfterPendingEmailRejection(row.quoteId, sentEmailId, {
           userId: user.id,

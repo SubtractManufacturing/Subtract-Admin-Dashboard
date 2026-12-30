@@ -2207,44 +2207,54 @@ export async function createQuoteLineItem(
       return item;
     });
 
-    // Get part name if applicable
-    let partName = "Unknown Part";
-    if (itemData.quotePartId) {
-      const [quotePart] = await db
-        .select()
-        .from(quoteParts)
-        .where(eq(quoteParts.id, itemData.quotePartId))
-        .limit(1);
-
-      if (quotePart) {
-        partName = quotePart.partName;
-      }
-    }
-
-    // Log event
-    await createEvent({
-      entityType: "quote",
-      entityId: quoteId.toString(),
-      eventType: "quote_line_item_added",
-      eventCategory: "financial",
-      title: "Line Item Added",
-      description: `Added ${partName}`,
-      metadata: {
-        lineItemId: newItem.id,
-        partName,
-        quantity: itemData.quantity,
-        unitPrice: newItem.unitPrice,
-        totalPrice: newItem.totalPrice,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
+    // The line is saved: a missing history entry must not report it as refused.
+    await recordLineItemAdded(newItem, context).catch((error) =>
+      console.error(`Error recording new line on quote ${quoteId}:`, error),
+    );
 
     return newItem;
   } catch (error) {
     console.error("Error creating quote line item:", error);
     return null;
   }
+}
+
+async function recordLineItemAdded(
+  item: QuoteLineItem,
+  context?: QuoteEventContext
+): Promise<void> {
+  // Get part name if applicable
+  let partName = "Unknown Part";
+  if (item.quotePartId) {
+    const [quotePart] = await db
+      .select()
+      .from(quoteParts)
+      .where(eq(quoteParts.id, item.quotePartId))
+      .limit(1);
+
+    if (quotePart) {
+      partName = quotePart.partName;
+    }
+  }
+
+  // Log event
+  await createEvent({
+    entityType: "quote",
+    entityId: item.quoteId.toString(),
+    eventType: "quote_line_item_added",
+    eventCategory: "financial",
+    title: "Line Item Added",
+    description: `Added ${partName}`,
+    metadata: {
+      lineItemId: item.id,
+      partName,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      totalPrice: item.totalPrice,
+    },
+    userId: context?.userId,
+    userEmail: context?.userEmail,
+  });
 }
 
 export async function updateQuoteLineItem(
@@ -2318,43 +2328,54 @@ export async function updateQuoteLineItem(
     if (!result) return null;
     const { currentItem, updatedItem } = result;
 
-    // Get part name if applicable
-    let partName = "Unknown Part";
-    if (currentItem.quotePartId) {
-      const [quotePart] = await db
-        .select()
-        .from(quoteParts)
-        .where(eq(quoteParts.id, currentItem.quotePartId))
-        .limit(1);
-
-      if (quotePart) {
-        partName = quotePart.partName;
-      }
-    }
-
-    // Log event
-    await createEvent({
-      entityType: "quote",
-      entityId: currentItem.quoteId.toString(),
-      eventType: "quote_line_item_updated",
-      eventCategory: "financial",
-      title: "Line Item Updated",
-      description: `Updated ${partName}`,
-      metadata: {
-        lineItemId: itemId,
-        partName,
-        updates,
-        newTotalPrice: updatedItem.totalPrice,
-      },
-      userId: context?.userId,
-      userEmail: context?.userEmail,
-    });
+    await recordLineItemUpdated(currentItem, updatedItem, updates, context).catch((error) =>
+      console.error(`Error recording change to quote line ${itemId}:`, error),
+    );
 
     return updatedItem;
   } catch (error) {
     console.error("Error updating quote line item:", error);
     return null;
   }
+}
+
+async function recordLineItemUpdated(
+  currentItem: QuoteLineItem,
+  updatedItem: QuoteLineItem,
+  updates: Parameters<typeof updateQuoteLineItem>[1],
+  context?: QuoteEventContext
+): Promise<void> {
+  // Get part name if applicable
+  let partName = "Unknown Part";
+  if (currentItem.quotePartId) {
+    const [quotePart] = await db
+      .select()
+      .from(quoteParts)
+      .where(eq(quoteParts.id, currentItem.quotePartId))
+      .limit(1);
+
+    if (quotePart) {
+      partName = quotePart.partName;
+    }
+  }
+
+  // Log event
+  await createEvent({
+    entityType: "quote",
+    entityId: currentItem.quoteId.toString(),
+    eventType: "quote_line_item_updated",
+    eventCategory: "financial",
+    title: "Line Item Updated",
+    description: `Updated ${partName}`,
+    metadata: {
+      lineItemId: updatedItem.id,
+      partName,
+      updates,
+      newTotalPrice: updatedItem.totalPrice,
+    },
+    userId: context?.userId,
+    userEmail: context?.userEmail,
+  });
 }
 
 export async function deleteQuoteLineItem(

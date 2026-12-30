@@ -15,6 +15,7 @@ import * as gate from "~/lib/organizations/gate.server";
 import { uploadFile } from "~/lib/s3.server";
 import { emailEntities, emailsFor, ownEmailConfig, reloadEmail, seedSender } from "~/test/email-fixtures";
 import { mockServices } from "~/test/mocks/server";
+import { backendPid, waitUntilBlocking } from "~/test/quotes-fixtures";
 import { useQueue as testQueue } from "~/test/queue-harness";
 import { sendEmailJob } from "../producer.server";
 import { QUEUES, SEND_EMAIL_OPTIONS, type SendEmailPayload } from "../types";
@@ -174,6 +175,22 @@ describe("exactly one email", () => {
       expect((await reloadEmail(email.id)).status).toBe(status);
     },
   );
+
+  it("marks the quote Sent before its email stops holding the prices", async () => {
+    const quote = await seed.quote();
+    const email = await seed.email({ contextKey: "quote_send", entityType: "quote", entityId: quote.entityId, quoteId: quote.id });
+    await sendEmailJob({ sentEmailId: email.id });
+    let running!: ReturnType<typeof runUntilIdle>;
+    await db.transaction(async (tx) => {
+      await tx.select().from(quotes).where(eq(quotes.id, quote.id)).for("update");
+      running = runUntilIdle();
+      await waitUntilBlocking(await backendPid(tx));
+      expect((await reloadEmail(email.id)).status).toBe("sending");
+    });
+    await running;
+    expect((await reloadEmail(email.id)).status).toBe("sent");
+    expect((await db.select().from(quotes).where(eq(quotes.id, quote.id)))[0].status).toBe("Sent");
+  });
 
   it("keeps the message sent when updating the quote afterwards fails", async () => {
     const email = await seed.email({ contextKey: "quote_send", entityType: "quote", entityId: "not-a-quote" });

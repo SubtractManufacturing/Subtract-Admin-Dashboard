@@ -15,8 +15,8 @@ import {
 import { getLineItemArchiveRetentionDays } from "./developerSettings";
 import { createEvent } from "./events";
 import { computeHardDeleteAt } from "./line-item-archive";
-import { recalculateOrderTotal } from "./lineItems";
-import { calculateQuoteTotals, lockEditableQuote } from "./quotes";
+import { changeOrderLines, recalculateOrderTotal } from "./lineItems";
+import { calculateQuoteTotals, lockEditableQuote, recalculateQuoteTotals } from "./quotes";
 import { extractS3Key } from "./s3.server";
 import { deleteUnreferencedFile } from "./attachments";
 
@@ -99,9 +99,8 @@ export async function archiveQuoteLineItem(
         })
         .where(eq(quoteParts.id, lineItemRow.quotePartId));
     }
+    await recalculateQuoteTotals(tx, quoteId);
   });
-
-  await calculateQuoteTotals(lineItemRow.quoteId);
 
   let partName = lineItemRow.name || "Unknown Part";
   if (lineItemRow.quotePartId) {
@@ -161,16 +160,16 @@ export async function archiveOrderLineItem(
 
   const { archivedAt, hardDeleteAt } = await buildArchiveTimestamps();
 
-  await db
-    .update(orderLineItems)
-    .set({
-      isArchived: true,
-      archivedAt,
-      hardDeleteAt,
-    })
-    .where(eq(orderLineItems.id, lineItemId));
-
-  const newTotal = await recalculateOrderTotal(lineItemRow.orderId);
+  const { total: newTotal } = await changeOrderLines(lineItemRow.orderId, (tx) =>
+    tx
+      .update(orderLineItems)
+      .set({
+        isArchived: true,
+        archivedAt,
+        hardDeleteAt,
+      })
+      .where(eq(orderLineItems.id, lineItemId)),
+  );
 
   await createEvent({
     entityType: "order",
@@ -236,9 +235,8 @@ export async function restoreQuoteLineItem(
         })
         .where(eq(quoteParts.id, lineItemRow.quotePartId));
     }
+    await recalculateQuoteTotals(tx, quoteId);
   });
-
-  await calculateQuoteTotals(lineItemRow.quoteId);
 
   await createEvent({
     entityType: "quote",
@@ -282,12 +280,12 @@ export async function restoreOrderLineItem(
     throw new Error("Line item is not archived");
   }
 
-  await db
-    .update(orderLineItems)
-    .set(CLEAR_ARCHIVE_FIELDS)
-    .where(eq(orderLineItems.id, lineItemId));
-
-  const newTotal = await recalculateOrderTotal(lineItemRow.orderId);
+  const { total: newTotal } = await changeOrderLines(lineItemRow.orderId, (tx) =>
+    tx
+      .update(orderLineItems)
+      .set(CLEAR_ARCHIVE_FIELDS)
+      .where(eq(orderLineItems.id, lineItemId)),
+  );
 
   await createEvent({
     entityType: "order",

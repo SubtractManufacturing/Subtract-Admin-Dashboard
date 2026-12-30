@@ -173,6 +173,13 @@ describe("rejecting", () => {
     expect(await jobs()).toHaveLength(0);
   });
 
+  it("leaves a quote that was sent separately as it is when its acknowledgment is rejected", async () => {
+    const quote = await seed.quote({ status: "Sent" });
+    const email = await pending({ entityType: "quote", entityId: quote.entityId, quoteId: quote.id, contextKey: "quote_auto_created" });
+    await review(admin, email.id, "reject");
+    expect((await db.select().from(quotes).where(eq(quotes.id, quote.id)))[0].status).toBe("Sent");
+  });
+
   it("does not reopen a quote the customer already accepted", async () => {
     const quote = await seed.quote({ status: "Accepted" });
     const email = await pending({ entityType: "quote", entityId: quote.entityId, quoteId: quote.id, contextKey: "quote_send" });
