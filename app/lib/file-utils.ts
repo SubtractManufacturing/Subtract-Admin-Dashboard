@@ -98,8 +98,3 @@ export function formatFileSize(bytes: number): string {
   
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
-
-export function isLargeFile(bytes: number): boolean {
-  const MAX_SIZE = 100 * 1024 * 1024; // 100MB
-  return bytes > MAX_SIZE;
-}

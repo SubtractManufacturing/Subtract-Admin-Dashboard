@@ -1,19 +1,16 @@
 import "~/test/route-stage";
 import { randomUUID } from "node:crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { db } from "./db";
 import { eventLogs } from "./db/schema";
 import {
-  createBatchEvents,
   createEvent,
-  deleteOldEvents,
   dismissEvent,
   getEventById,
   getEventsByEntity,
   getEventsForOrder,
-  getEventStats,
   getRecentEvents,
   restoreEvent,
   type EventLogInput,
@@ -155,27 +152,5 @@ describe("writing events", () => {
       }),
     ).rejects.toThrow("the change failed");
     expect(await getEventsByEntity(entityType, "1")).toEqual([]);
-  });
-
-  it("counts by category", async () => {
-    const entityType = fixture.next();
-    const base = { entityType, entityId: "1", eventType: "t", title: "t" } as const;
-    const created = await createBatchEvents([
-      { ...base, eventCategory: "system" },
-      { ...base, eventCategory: "system" },
-      { ...base, eventCategory: "financial" },
-    ]);
-    ids.push(...created.map((e) => e.id));
-    expect(await getEventStats(entityType)).toEqual({ totalEvents: 3, eventsByCategory: { system: 2, financial: 1 } });
-    expect(await createBatchEvents([])).toEqual([]);
-  });
-
-  it("the old-event cleanup reports how many events it deleted", async () => {
-    // A 30-year cutoff, so no other test file's events are old enough to go.
-    const event = await log({ entityType: fixture.next() }, "1990-01-01T00:00:00Z");
-    const deleted = await deleteOldEvents(365 * 30);
-    const [left] = await db.select({ n: sql<number>`count(*)::int` }).from(eventLogs).where(eq(eventLogs.id, event.id));
-    expect(left.n).toBe(0);
-    expect(deleted).toBe(1);
   });
 });

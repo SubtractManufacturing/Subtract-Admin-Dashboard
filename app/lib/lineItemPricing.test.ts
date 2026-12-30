@@ -5,14 +5,23 @@ import {
   extendedFromOrderLine,
   extendedFromQuoteLine,
   orderPositiveSubtotalExcluding,
-  parseLineTotalInput,
-  parseUnitPriceInput,
   priceLine,
   quotePositiveSubtotalExcluding,
 } from "./lineItemPricing";
 
 const service = { quantity: 1, positiveSubtotal: 1000, isPartLinked: false };
 const part = { ...service, isPartLinked: true };
+
+type Ctx = Parameters<typeof priceLine>[1];
+/** The one price that was typed, as stored. */
+const typeUnit = (raw: string, ctx: Ctx) => {
+  const line = priceLine({ unitPrice: raw }, ctx);
+  return line.ok ? { ok: true as const, unitPrice: Number(line.unitPrice) } : line;
+};
+const typeTotal = (raw: string, ctx: Ctx) => {
+  const line = priceLine({ totalPrice: raw }, ctx);
+  return line.ok ? { ok: true as const, totalPrice: Number(line.totalPrice) } : line;
+};
 
 describe("typing a unit price", () => {
   it.each([
@@ -21,22 +30,22 @@ describe("typing a unit price", () => {
     ["-40", -40],
     [".99", 0.99],
   ])("reads %j as %d", (raw, unitPrice) => {
-    expect(parseUnitPriceInput(raw, service)).toEqual({ ok: true, unitPrice });
+    expect(typeUnit(raw, service)).toEqual({ ok: true, unitPrice });
   });
 
   it.each(["10%", "-10%", " 10 % ", "- 10%"])("takes %j as a tenth off the other lines", (raw) => {
-    expect(parseUnitPriceInput(raw, service)).toEqual({ ok: true, unitPrice: -100 });
+    expect(typeUnit(raw, service)).toEqual({ ok: true, unitPrice: -100 });
   });
 
   it("accepts a free or priced part, and percentages with two decimals", () => {
-    expect(parseUnitPriceInput("0", part)).toEqual({ ok: true, unitPrice: 0 });
-    expect(parseUnitPriceInput("25", part)).toEqual({ ok: true, unitPrice: 25 });
-    expect(parseUnitPriceInput("8.25%", service)).toEqual({ ok: true, unitPrice: -82.5 });
+    expect(typeUnit("0", part)).toEqual({ ok: true, unitPrice: 0 });
+    expect(typeUnit("25", part)).toEqual({ ok: true, unitPrice: 25 });
+    expect(typeUnit("8.25%", service)).toEqual({ ok: true, unitPrice: -82.5 });
   });
 
   it("spreads a percentage discount over the quantity, in whole cents", () => {
     // 7.5% of 333.33 is 24.99975; over 4 units that is 6.2499375.
-    expect(parseUnitPriceInput("7.5%", { quantity: 4, positiveSubtotal: 333.33, isPartLinked: false })).toEqual({ ok: true, unitPrice: -6.25 });
+    expect(typeUnit("7.5%", { quantity: 4, positiveSubtotal: 333.33, isPartLinked: false })).toEqual({ ok: true, unitPrice: -6.25 });
   });
 
   it.each([
@@ -48,7 +57,7 @@ describe("typing a unit price", () => {
     { raw: "10%", ctx: part, error: /not available on part-linked/ },
     { raw: "-1", ctx: part, error: /cannot have a negative unit price/ },
   ])("refuses $raw ($error)", ({ raw, ctx, error }) => {
-    expect(parseUnitPriceInput(raw, ctx)).toEqual({ ok: false, error: expect.stringMatching(error) });
+    expect(typeUnit(raw, ctx)).toEqual({ ok: false, error: expect.stringMatching(error) });
   });
 });
 
@@ -59,15 +68,15 @@ describe("typing a line total", () => {
     ["8.25%", -82.5],
     [" - 10 % ", -100],
   ])("reads %j as %d", (raw, totalPrice) => {
-    expect(parseLineTotalInput(raw, service)).toEqual({ ok: true, totalPrice });
+    expect(typeTotal(raw, service)).toEqual({ ok: true, totalPrice });
   });
 
   it.each([["0", 0], ["80", 80]])("accepts %s for a part", (raw, totalPrice) => {
-    expect(parseLineTotalInput(raw, part)).toEqual({ ok: true, totalPrice });
+    expect(typeTotal(raw, part)).toEqual({ ok: true, totalPrice });
   });
 
   it("ignores the quantity: the discount is the whole line", () => {
-    expect(parseLineTotalInput("10%", { ...service, quantity: 4 })).toEqual({ ok: true, totalPrice: -100 });
+    expect(typeTotal("10%", { ...service, quantity: 4 })).toEqual({ ok: true, totalPrice: -100 });
   });
 
   it.each([
@@ -77,14 +86,14 @@ describe("typing a line total", () => {
     { raw: "10%", ctx: part, error: /not available on part-linked/ },
     { raw: "-1", ctx: part, error: /cannot have a negative line total/ },
   ])("refuses $raw ($error)", ({ raw, ctx, error }) => {
-    expect(parseLineTotalInput(raw, ctx)).toEqual({ ok: false, error: expect.stringMatching(error) });
+    expect(typeTotal(raw, ctx)).toEqual({ ok: false, error: expect.stringMatching(error) });
   });
 });
 
 it("a percentage discount never exceeds the lines it discounts and is always whole cents", async () => {
   await fc.assert(
     fc.property(fc.integer({ min: 0, max: 100 }), fc.integer({ min: 1, max: 100_000_000 }), (percent, cents) => {
-      const parsed = parseLineTotalInput(`${percent}%`, { ...service, positiveSubtotal: cents / 100 });
+      const parsed = typeTotal(`${percent}%`, { ...service, positiveSubtotal: cents / 100 });
       if (!parsed.ok) throw new Error(parsed.error);
       const off = -parsed.totalPrice * 100;
       expect(Math.abs(off - Math.round(off))).toBeLessThan(1e-6);
@@ -126,20 +135,20 @@ describe("amounts the way people write them", () => {
     ["$ 40", 40],
     ["12.", 12],
   ])("reads %j in full", (raw, price) => {
-    expect(parseUnitPriceInput(raw, service)).toEqual({ ok: true, unitPrice: price });
-    expect(parseLineTotalInput(raw, service)).toEqual({ ok: true, totalPrice: price });
+    expect(typeUnit(raw, service)).toEqual({ ok: true, unitPrice: price });
+    expect(typeTotal(raw, service)).toEqual({ ok: true, totalPrice: price });
   });
 
   it.each([["10% off", -100], [".5%", -5], ["5% Discount", -50]])("takes a discount typed as %j off the quote", (raw, off) => {
-    expect(parseUnitPriceInput(raw, service)).toEqual({ ok: true, unitPrice: off });
-    expect(parseLineTotalInput(raw, service)).toEqual({ ok: true, totalPrice: off });
+    expect(typeUnit(raw, service)).toEqual({ ok: true, unitPrice: off });
+    expect(typeTotal(raw, service)).toEqual({ ok: true, totalPrice: off });
   });
 
   it.each(["1,20", "1.200,50", "12,00,000", "12 000", "1.2.3", "10-20", "1e5", "12.50 each", "$", "10 off", "10% of 500", "+10%", "150%", "100000000"])(
     "refuses %j instead of guessing",
     (raw) => {
-      expect(parseUnitPriceInput(raw, service)).toEqual({ ok: false, error: expect.stringMatching(/\w/) });
-      expect(parseLineTotalInput(raw, service)).toEqual({ ok: false, error: expect.stringMatching(/\w/) });
+      expect(typeUnit(raw, service)).toEqual({ ok: false, error: expect.stringMatching(/\w/) });
+      expect(typeTotal(raw, service)).toEqual({ ok: false, error: expect.stringMatching(/\w/) });
     },
   );
 });

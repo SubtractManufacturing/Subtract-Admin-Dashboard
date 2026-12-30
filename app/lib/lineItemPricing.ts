@@ -155,34 +155,6 @@ const TOTAL_LABELS = {
 };
 
 /**
- * Parse a unit price field. Supports amounts and values like "20%" / "-20%":
- * both apply a discount of that percent of `positiveSubtotal`, snapshotted as a negative unit price.
- */
-export function parseUnitPriceInput(
-  raw: string,
-  ctx: ParseUnitPriceContext
-): { ok: true; unitPrice: number } | { ok: false; error: string } {
-  const parsed = parseEntry(raw, ctx, UNIT_LABELS);
-  if (!parsed.ok) return parsed;
-  if (!parsed.isPercent) return { ok: true, unitPrice: parsed.value };
-  if (ctx.quantity <= 0) return { ok: false, error: "Invalid quantity" };
-  return { ok: true, unitPrice: roundMoney(parsed.value / ctx.quantity) };
-}
-
-/** Parse a line total (extended price) field; supports "20%" / "-20%" like unit price. */
-export function parseLineTotalInput(
-  raw: string,
-  ctx: ParseLineTotalContext
-): { ok: true; totalPrice: number } | { ok: false; error: string } {
-  const parsed = parseEntry(raw, ctx, TOTAL_LABELS);
-  if (!parsed.ok) return parsed;
-  return {
-    ok: true,
-    totalPrice: parsed.isPercent ? roundMoney(parsed.value) : parsed.value,
-  };
-}
-
-/**
  * Both prices of a line from whichever one was typed, as stored. The line total
  * is what the customer pays, so it is exact; the unit price is that total per
  * piece rounded to cents and must not be multiplied back up.

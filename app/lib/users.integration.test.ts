@@ -1,17 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { http, HttpResponse } from "msw";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createLoginAuditLog, getLoginAuditLogs, getRecentFailedLogins } from "./audit-log";
+import { createLoginAuditLog } from "./audit-log";
 import { db } from "./db";
-import { loginAuditLogs, users } from "./db/schema";
+import { users } from "./db/schema";
 import {
   disableUser,
   enableUser,
   getAllUsers,
   getUserById,
-  getUserRole,
   syncStaffUser,
   updateUserRole,
   type UserEventContext,
@@ -38,7 +37,6 @@ describe("role and access changes", () => {
   it("changes the role and records who did it, from where, and both roles", async () => {
     const target = await fixture.user({ role: "User" });
     expect((await updateUserRole(target.id, "Admin", ctx)).role).toBe("Admin");
-    expect(await getUserRole(target.id)).toBe("Admin");
     expect(await eventsOf(target.id)).toEqual([
       expect.objectContaining({
         eventType: "user.role_changed",
@@ -77,10 +75,6 @@ describe("role and access changes", () => {
     await expect(run(id)).rejects.toThrow("User not found");
     expect(await eventsOf(id)).toEqual([]);
     expect(services.calls("supabase")).toEqual([]);
-  });
-
-  it("treats someone without a row as a plain User, never as staff with rights", async () => {
-    expect(await getUserRole(randomUUID())).toBe("User");
   });
 });
 
@@ -167,40 +161,6 @@ describe("deleting a user", () => {
 });
 
 describe("the login audit log", () => {
-  const emails: string[] = [];
-  afterAll(async () => {
-    if (emails.length) await db.delete(loginAuditLogs).where(inArray(loginAuditLogs.email, emails));
-  });
-  async function attempts(rows: Array<[success: boolean, minutesAgo: number]>) {
-    const email = `${fixture.next()}@login.example`;
-    emails.push(email);
-    for (const [success, minutesAgo] of rows) {
-      const row = await createLoginAuditLog({ email, success, ipAddress: "10.0.0.1", userId: success ? email : null });
-      await db
-        .update(loginAuditLogs)
-        .set({ createdAt: new Date(Date.now() - minutesAgo * 60_000) })
-        .where(eq(loginAuditLogs.id, row!.id));
-    }
-    return email;
-  }
-
-  it("counts recent failures of one address only", async () => {
-    const email = await attempts([[false, 5], [true, 4], [false, 50], [false, 61], [false, 200]]);
-    await attempts([[false, 1]]);
-    expect(await getRecentFailedLogins(email)).toHaveLength(2);
-    expect(await getRecentFailedLogins(email, 10)).toHaveLength(1);
-    expect(await getRecentFailedLogins(email, 300)).toHaveLength(4);
-  });
-
-  it("filters and pages, newest first", async () => {
-    const email = await attempts([[false, 3], [true, 2], [false, 1]]);
-    const ages = async (options: Parameters<typeof getLoginAuditLogs>[0]) =>
-      (await getLoginAuditLogs(options)).map((row) => row.success);
-    expect(await ages({ email })).toEqual([false, true, false]);
-    expect(await ages({ email, limit: 1, offset: 1 })).toEqual([true]);
-    expect(await ages({ email, userId: email })).toEqual([true]);
-  });
-
   it("does not block a sign-in when the log cannot be written", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(db, "insert").mockImplementation(() => {

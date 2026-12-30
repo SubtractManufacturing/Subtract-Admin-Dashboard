@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatFileSize, getFileExtension, getFileType, isLargeFile, isViewableFile } from "./file-utils";
+import { formatFileSize, getFileExtension, getFileType, isViewableFile } from "./file-utils";
 import {
   classifyPartSourceFile,
   contentTypeForDrawingFileName,
@@ -42,10 +42,6 @@ describe("file sizes", () => {
     [2.25 * 1024 ** 3, "2.25 GB"],
   ])("%d is %s", (bytes, expected) => {
     expect(formatFileSize(bytes)).toBe(expected);
-  });
-
-  it("calls only files above 100 MB large", () => {
-    expect([isLargeFile(100 * 1024 * 1024), isLargeFile(100 * 1024 * 1024 + 1)]).toEqual([false, true]);
   });
 });
 

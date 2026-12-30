@@ -35,27 +35,10 @@ export function formatPhoneNumber(value: string): string {
 }
 
 /**
- * Validate a US phone number
- * Returns true if the phone number has exactly 10 digits (after removing +1 and formatting)
- */
-export function isValidPhoneNumber(value: string): boolean {
-  return usNumberDigits(value) !== null;
-}
-
-/**
  * Extract raw digits from a formatted phone number
  * Returns just the 10-digit number without country code
  */
 export function getPhoneDigits(value: string): string {
   const digits = value.replace(/\D/g, '');
   return digits.startsWith('1') ? digits.slice(1) : digits;
-}
-
-/**
- * Get the database-friendly format (with +1 prefix)
- * This is what should be stored in the database
- */
-export function getStorageFormat(value: string): string {
-  const digits = usNumberDigits(value);
-  return digits ? `+1${digits}` : value; // Return as-is if not valid
 }
