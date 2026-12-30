@@ -3,6 +3,7 @@ import { useFetcher } from "@remix-run/react";
 import type { NoteWithAuthor } from "~/lib/notes";
 import { NoteComponent } from "./Note";
 import Button from "./Button";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 
 interface NotesProps {
   entityType: string;
@@ -34,7 +35,18 @@ export function Notes({
 
   const isAddingNote = externalControl ? externalIsAddingNote || false : internalIsAddingNote;
   const [newNoteContent, setNewNoteContent] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const fetcher = useFetcher<{ notes?: NoteWithAuthor[] }>();
+  const createFetcher = useFetcher<{ error?: string }>();
+  const isSaving = createFetcher.state !== "idle";
+
+  // The page stays mounted when it moves to another order, quote or account.
+  useEffect(() => {
+    setNotes(initialNotes);
+    setNewNoteContent("");
+    setError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only for another record, not on every refresh
+  }, [entityType, entityId]);
 
   useEffect(() => {
     if (fetcher.data?.notes) {
@@ -60,9 +72,10 @@ export function Notes({
   };
 
   const handleAddNote = () => {
-    if (!newNoteContent.trim()) return;
+    if (!newNoteContent.trim() || isSaving) return;
 
-    fetcher.submit(
+    setError(null);
+    createFetcher.submit(
       {
         intent: "createNote",
         entityType,
@@ -72,23 +85,26 @@ export function Notes({
       },
       { method: "post" }
     );
-
-    setNewNoteContent("");
-    setInternalIsAddingNote(false);
-    
-    setTimeout(() => {
-      loadNotes();
-    }, 100);
   };
 
-  const handleCancel = () => {
+  const closeEditor = () => {
     if (externalControl && onAddNoteClick) {
       onAddNoteClick();
     } else {
       setInternalIsAddingNote(false);
     }
     setNewNoteContent("");
+    setError(null);
   };
+
+  useFetcherResult(createFetcher, (data) => {
+    if (data.error) {
+      setError(data.error);
+      return;
+    }
+    closeEditor();
+    loadNotes();
+  });
 
   return (
     <div className="space-y-4">
@@ -123,22 +139,28 @@ export function Notes({
                 handleAddNote();
               } else if (e.key === "Escape") {
                 e.preventDefault();
-                handleCancel();
+                closeEditor();
               }
             }}
             placeholder="Enter your note..."
             className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             rows={3}
+            readOnly={isSaving}
           />
+          {error && (
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
           <div className="flex gap-2">
             <Button 
               size="sm" 
               onClick={handleAddNote} 
-              disabled={!newNoteContent.trim() || fetcher.state !== "idle"}
+              disabled={!newNoteContent.trim() || isSaving}
             >
-              {fetcher.state !== "idle" ? "Saving..." : "Save Note"}
+              {isSaving ? "Saving..." : "Save Note"}
             </Button>
-            <Button size="sm" variant="secondary" onClick={handleCancel}>
+            <Button size="sm" variant="secondary" onClick={closeEditor}>
               Cancel
             </Button>
           </div>

@@ -5,7 +5,8 @@
  */
 
 import { ListObjectsV2Command, CopyObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
-import { getS3Client } from './s3.server'
+import { deleteUnreferencedFile, isStoredFileReferenced } from './attachments'
+import { encodeS3KeyForUrl, getS3Client } from './s3.server'
 import { db } from './db/index'
 import { quoteParts } from './db/schema'
 import { eq, like, and, isNotNull } from 'drizzle-orm'
@@ -127,7 +128,7 @@ export async function consolidateQuoteFiles(): Promise<MigrationResult> {
         // Copy file to new location
         const copyCommand = new CopyObjectCommand({
           Bucket: S3_BUCKET,
-          CopySource: `${S3_BUCKET}/${oldKey}`,
+          CopySource: `${S3_BUCKET}/${encodeS3KeyForUrl(oldKey)}`,
           Key: newKey,
         })
         await getS3Client().send(copyCommand)
@@ -141,18 +142,8 @@ export async function consolidateQuoteFiles(): Promise<MigrationResult> {
           })
           .where(eq(quoteParts.id, part.id))
 
-        // Delete the old file after successful copy and database update
-        try {
-          const deleteCommand = new DeleteObjectCommand({
-            Bucket: S3_BUCKET,
-            Key: oldKey,
-          })
-          await getS3Client().send(deleteCommand)
-          result.details.push(`Deleted old file: ${oldKey}`)
-        } catch (deleteError) {
-          // Log but don't fail - the new file is in place and DB is updated
-          result.details.push(`Warning: Could not delete old file ${oldKey}: ${deleteError instanceof Error ? deleteError.message : 'Unknown error'}`)
-        }
+        // Other parts can use the same file, so it goes with the last of them
+        await deleteUnreferencedFile(oldKey)
 
         result.filesMoved++
         result.details.push(`Moved: ${oldKey} → ${newKey}`)
@@ -215,6 +206,12 @@ export async function cleanupDeprecatedQuotesFolder(): Promise<MigrationResult> 
     // Delete each file
     for (const file of files) {
       try {
+        // Order parts, CAD versions and full URLs can still point into the folder
+        if (await isStoredFileReferenced(file.key)) {
+          result.filesSkipped++
+          result.details.push(`Kept, still in use: ${file.key}`)
+          continue
+        }
         const deleteCommand = new DeleteObjectCommand({
           Bucket: S3_BUCKET,
           Key: file.key,

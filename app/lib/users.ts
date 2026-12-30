@@ -10,16 +10,6 @@ export interface UserEventContext {
   userAgent?: string;
 }
 
-export async function getUserRole(userId: string) {
-  const result = await db
-    .select({ role: users.role })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  
-  return result[0]?.role || "User";
-}
-
 export async function getUserById(userId: string) {
   const result = await db
     .select()

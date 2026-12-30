@@ -3,6 +3,8 @@
  * which status, how a status is coloured, how dates and money read. Pure and
  * client-safe, so the rules are testable without rendering the page.
  */
+import { APP_TIMEZONE } from "~/lib/business-days";
+import { sumMoney } from "~/lib/lineItemPricing";
 
 /** Statuses after which the quote is read-only or partly locked. */
 const CLOSED: readonly string[] = ["Accepted", "Rejected", "Expired"];
@@ -61,6 +63,7 @@ const asDate = (date: Date | string) => (typeof date === "string" ? new Date(dat
 export function formatQuoteDate(date: Date | string | null | undefined): string {
   if (!date) return "--";
   return asDate(date).toLocaleDateString("en-US", {
+    timeZone: APP_TIMEZONE,
     year: "numeric",
     month: "numeric",
     day: "numeric",
@@ -70,6 +73,7 @@ export function formatQuoteDate(date: Date | string | null | undefined): string 
 export function formatQuoteDateTime(date: Date | string | null | undefined): string {
   if (!date) return "--";
   return asDate(date).toLocaleString("en-US", {
+    timeZone: APP_TIMEZONE,
     year: "numeric",
     month: "numeric",
     day: "numeric",
@@ -101,7 +105,7 @@ export function sortQuoteLineItems<T extends SortableLine>(items: readonly T[]):
 
 /** Sum of line totals as a two-decimal string; unparseable totals count as 0. */
 export function sumLineTotals(items: ReadonlyArray<{ totalPrice: string | null }>): string {
-  return items.reduce((sum, item) => sum + (parseFloat(item.totalPrice ?? "") || 0), 0).toFixed(2);
+  return sumMoney(items.map((item) => parseFloat(item.totalPrice ?? "") || 0)).toFixed(2);
 }
 
 export type QuoteReceivedLastSend = {
@@ -115,9 +119,9 @@ export type QuoteReceivedLastSend = {
 export function describeQuoteReceivedResendPrompt(lastSend: QuoteReceivedLastSend): string {
   const recipient = lastSend.to;
   if (lastSend.sentAt) {
-    return `An acknowledgment was already sent on ${new Date(lastSend.sentAt).toLocaleString()} to ${recipient}.`;
+    return `An acknowledgment was already sent on ${formatQuoteDateTime(lastSend.sentAt)} to ${recipient}.`;
   }
-  const requestedAt = new Date(lastSend.createdAt).toLocaleString();
+  const requestedAt = formatQuoteDateTime(lastSend.createdAt);
   if (lastSend.status === "pending_approval") {
     return `A send was requested on ${requestedAt} to ${recipient} and is awaiting approval.`;
   }

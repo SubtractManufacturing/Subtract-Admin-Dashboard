@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createCutoverFixture } from "~/test/cutover-fixtures";
 import { db } from "../db";
 import { clearEnvCache } from "../env.server";
@@ -40,6 +40,11 @@ afterAll(async () => {
     await db.delete(plannedMerges).where(eq(plannedMerges.createdBy, f.userId));
   await dest.cleanup();
   await qa.cleanup();
+});
+// The first test counts what the destination user did, so start from nothing.
+beforeEach(async () => {
+  await db.delete(cutoverReviewMarks).where(eq(cutoverReviewMarks.reviewedBy, dest.userId));
+  await db.delete(eventLogs).where(eq(eventLogs.userId, dest.userId));
 });
 it("transfers corrections and a mixed-role contact plan atomically, with replay and conflict checks", async () => {
   const c = await qa.seedCustomer({

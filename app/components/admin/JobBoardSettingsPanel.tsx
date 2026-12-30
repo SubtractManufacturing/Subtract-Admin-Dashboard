@@ -204,7 +204,15 @@ export default function JobBoardSettingsPanel() {
                   <IconButton
                     label="Remove webhook"
                     disabled={isBusy || !webhookConfigured}
-                    onClick={() => submitIntent("clearWebhook")}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Remove the Discord webhook? Orders cannot be sent to the Job Board without it, and the saved URL cannot be shown again. You need to paste it in to set it up again.",
+                        )
+                      ) {
+                        submitIntent("clearWebhook");
+                      }
+                    }}
                   >
                     <TrashIcon />
                   </IconButton>

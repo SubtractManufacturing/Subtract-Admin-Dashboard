@@ -1,4 +1,5 @@
 import { documentCustomer } from "~/lib/document-addresses";
+import { printedDescription } from "~/lib/printed-description";
 import { Fragment, useEffect, type CSSProperties } from "react";
 import type { QuoteWithRelations } from "~/lib/quotes";
 import {
@@ -9,6 +10,7 @@ import {
 } from "~/lib/pdf-utils";
 import {
   addBusinessDays,
+  endOfAppCalendarDay,
   formatLeadTimeBusinessDays,
   startOfTodayInAppTz,
 } from "~/lib/business-days";
@@ -43,15 +45,21 @@ function getQuotePresetFields(
   }
 }
 
-function formatPartsLineItemDescription(
-  item: { description?: string | null; notes?: string | null },
-  quotePart?: { description?: string | null },
+/**
+ * What the customer wrote about a part on the website, which the import keeps in
+ * the line's notes. Only imported parts have a `part_id`. Notes are internal
+ * otherwise, so once staff change them they no longer print.
+ */
+function customerNotes(
+  item: { notes?: string | null },
+  quotePart?: { specifications?: unknown },
 ): string {
-  const segments = [item.description, item.notes]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value));
-  if (segments.length > 0) return segments.join("\n");
-  return quotePart?.description?.trim() || "";
+  const notes = item.notes?.trim();
+  const { part_id: imported, notes: written } = (quotePart?.specifications ?? {}) as {
+    part_id?: unknown;
+    notes?: unknown;
+  };
+  return imported && notes && typeof written === "string" && written.trim() === notes ? notes : "";
 }
 
 /** Render typed-out plus/minus ("+/-", "+-", "-/+") as the ± symbol. */
@@ -213,20 +221,24 @@ export function QuotePdfTemplate({
     };
   }, [quote, editable, presetId]);
 
-  // Calculate valid until date
+  // Sending a quote starts its validity window anew (see updateQuote), so on an
+  // unsent quote a stored date is left over from before it was revised.
+  const isUnsent = quote.status === "RFQ" || quote.status === "Draft";
+  const validUntil =
+    !isUnsent && quote.validUntil ? new Date(quote.validUntil) : null;
+
+  // The offer is not extended by printing it again after it ran out: such a copy
+  // keeps the date it was issued on.
+  const issueDate =
+    validUntil && validUntil < new Date()
+      ? new Date(quote.sentAt ?? quote.createdAt)
+      : new Date();
+
   const calculateValidUntil = () => {
-    if (quote.validUntil) {
-      return formatDate(quote.validUntil);
-    }
+    if (validUntil) return formatDate(validUntil);
 
-    const expirationDays = quote.expirationDays;
-
-    if (expirationDays) {
-      // Calculate the actual date by adding expiration days to created date
-      const createdDate = new Date(quote.createdAt);
-      const validUntilDate = new Date(createdDate);
-      validUntilDate.setDate(validUntilDate.getDate() + expirationDays);
-      return formatDate(validUntilDate);
+    if (quote.expirationDays) {
+      return formatDate(endOfAppCalendarDay(issueDate, quote.expirationDays));
     }
 
     return "14 days from Issue";
@@ -683,7 +695,7 @@ export function QuotePdfTemplate({
               </div>
               <div className="info-item">
                 <span className="label">Issue Date</span>
-                <span className="value">{formatDate(new Date())}</span>
+                <span className="value">{formatDate(issueDate)}</span>
               </div>
               <div className="info-item">
                 <span className="label">Valid Until</span>
@@ -913,10 +925,10 @@ export function QuotePdfTemplate({
                     const quotePart = (quote.parts || []).find(
                       (p) => p.id === item.quotePartId
                     );
-                    const description = formatPartsLineItemDescription(
-                      item,
-                      quotePart
-                    );
+                    const description = [
+                      printedDescription(item.description, quotePart?.description),
+                      customerNotes(item, quotePart),
+                    ].filter(Boolean).join("\n");
                     const specs = [
                       { label: "Material", value: quotePart?.material },
                       {

@@ -180,7 +180,7 @@ export async function getVendorStats(vendorId: string) {
       totalOrders: vendorOrders.length,
       activeOrders: vendorOrders.filter(o => o.status === 'In_Production' || o.status === 'Pending').length,
       completedOrders: vendorOrders.filter(o => o.status === 'Completed').length,
-      totalEarnings: vendorOrders.reduce((sum, o) => sum + parseFloat(o.vendorPay || '0'), 0),
+      totalEarnings: vendorOrders.filter(o => o.status !== 'Cancelled').reduce((sum, o) => sum + parseFloat(o.vendorPay || '0'), 0),
       averageLeadTime: 0
     }
   } catch (error) {

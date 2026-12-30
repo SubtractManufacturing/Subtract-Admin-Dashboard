@@ -3,7 +3,7 @@
  * so every pricing rule (percent discounts, part-linked limits) is testable
  * with plain `FormData`.
  */
-import { parseLineTotalInput, parseUnitPriceInput } from "~/lib/lineItemPricing";
+import { priceLine } from "~/lib/lineItemPricing";
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -12,11 +12,27 @@ const str = (formData: FormData, key: string): string | null => {
   return typeof value === "string" ? value : null;
 };
 
-/** Positive whole number, or null. */
+export const QUANTITY_ERROR = "Quantity must be a whole number of 1 or more";
+
+/** Positive whole number that fits the integer column, or null. */
 export function parseQuantity(raw: string | null | undefined): number | null {
-  if (raw == null) return null;
-  const qty = parseInt(raw, 10);
-  return Number.isNaN(qty) || qty <= 0 ? null : qty;
+  const text = raw?.trim() ?? "";
+  const qty = /^\d+$/.test(text) ? Number(text) : 0;
+  return qty >= 1 && qty <= 2_147_483_647 ? qty : null;
+}
+
+/**
+ * The unit price that gives a line exactly its total when multiplied by the
+ * quantity. $100.00 for 3 pieces is not 3 x $33.33, so it is not rounded here.
+ */
+export function exactUnitPrice(
+  line: { unitPrice: string; totalPrice: string },
+  quantity: number,
+): number {
+  const unit = Number(line.unitPrice);
+  return (unit * quantity).toFixed(2) === line.totalPrice
+    ? unit
+    : Number(line.totalPrice) / quantity;
 }
 
 export type QuoteLineItemUpdate = Partial<{
@@ -46,33 +62,27 @@ export function parseQuoteLineItemUpdate(
   const quantityRaw = str(formData, "quantity");
   let qty = current.quantity;
   if (quantityRaw !== null && quantityRaw !== "") {
-    const parsed = parseInt(quantityRaw, 10);
-    if (Number.isNaN(parsed) || parsed <= 0) {
-      return { ok: false, error: "Invalid quantity" };
-    }
+    const parsed = parseQuantity(quantityRaw);
+    if (parsed === null) return { ok: false, error: QUANTITY_ERROR };
     qty = parsed;
     update.quantity = parsed;
   }
 
   const totalPriceRaw = str(formData, "totalPrice");
   const unitPriceRaw = str(formData, "unitPrice");
-  if (totalPriceRaw !== null && totalPriceRaw !== "") {
-    const total = parseLineTotalInput(totalPriceRaw, {
+  const typed = totalPriceRaw
+    ? { totalPrice: totalPriceRaw }
+    : unitPriceRaw
+      ? { unitPrice: unitPriceRaw }
+      : null;
+  if (typed) {
+    const line = priceLine(typed, {
       quantity: qty,
       positiveSubtotal: current.positiveSubtotal,
       isPartLinked,
     });
-    if (!total.ok) return { ok: false, error: total.error };
-    if (qty <= 0) return { ok: false, error: "Invalid quantity" };
-    update.unitPrice = total.totalPrice / qty;
-  } else if (unitPriceRaw !== null && unitPriceRaw !== "") {
-    const unit = parseUnitPriceInput(unitPriceRaw, {
-      quantity: qty,
-      positiveSubtotal: current.positiveSubtotal,
-      isPartLinked,
-    });
-    if (!unit.ok) return { ok: false, error: unit.error };
-    update.unitPrice = unit.unitPrice;
+    if (!line.ok) return { ok: false, error: line.error };
+    update.unitPrice = exactUnitPrice(line, qty);
   }
 
   const description = str(formData, "description");
@@ -91,6 +101,8 @@ export type NewQuoteLineItemFields = {
   notes: string;
   quantity: string;
   unitPrice: string;
+  /** The line total, when that is what was typed; it wins over the unit price. */
+  totalPrice: string;
   material: string | null;
   tolerance: string | null;
   finish: string | null;
@@ -106,6 +118,7 @@ export function readNewQuoteLineItemFields(formData: FormData): NewQuoteLineItem
     notes: str(formData, "notes") ?? "",
     quantity: str(formData, "quantity") ?? "",
     unitPrice: str(formData, "unitPrice") ?? "",
+    totalPrice: str(formData, "totalPrice") ?? "",
     material: str(formData, "material") || null,
     tolerance: str(formData, "tolerance") || null,
     finish: str(formData, "finish") || null,

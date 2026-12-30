@@ -18,14 +18,44 @@ type Fetcher = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+/**
+ * fetch refuses a URL holding a username or password, and quotes the whole URL
+ * in its error. Send them as a Basic header instead.
+ */
+function splitUrlCredentials(url: string): {
+  target: string;
+  authorization?: { Authorization: string };
+} {
+  const parsed = new URL(url);
+  if (!parsed.username && !parsed.password) return { target: url };
+  const credentials = `${decodeUserinfo(parsed.username)}:${decodeUserinfo(parsed.password)}`;
+  parsed.username = "";
+  parsed.password = "";
+  return {
+    target: parsed.toString(),
+    authorization: {
+      Authorization: `Basic ${Buffer.from(credentials).toString("base64")}`,
+    },
+  };
+}
+
+function decodeUserinfo(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export async function deliverRfqWebhook(
   url: string,
   event: RfqWebhookEvent,
   fetcher: Fetcher = fetch,
 ): Promise<{ status: number; ok: boolean }> {
-  const response = await fetcher(url, {
+  const { target, authorization } = splitUrlCredentials(url);
+  const response = await fetcher(target, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authorization },
     body: JSON.stringify(event),
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),

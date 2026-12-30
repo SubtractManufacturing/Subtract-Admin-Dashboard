@@ -1,12 +1,14 @@
-import { useState, useEffect, useRef, type ChangeEvent } from "react";
+import { useState, useRef, type ChangeEvent } from "react";
 import { useFetcher } from "@remix-run/react";
 import Modal from "~/components/shared/Modal";
 import Button from "~/components/shared/Button";
 import { InputField } from "~/components/shared/FormField";
 import SearchableSelect from "~/components/shared/SearchableSelect";
 import { PartConfigForm } from "~/components/shared/PartConfigForm";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import type { Customer } from "~/lib/customers";
 import { isCadSourceFile, isDrawingSourceFile } from "~/lib/part-source-files";
+import { toleranceToSave } from "~/utils/tolerance";
 
 interface PartConfig {
   /** CAD source file when present; omitted for drawing-only parts */
@@ -139,7 +141,12 @@ export default function NewQuoteModal({
   outboundEmailEnabled = false,
   quoteManualReceivedTemplateConfigured = false,
 }: NewQuoteModalProps) {
-  const fetcher = useFetcher();
+  const fetcher = useFetcher<{
+    success?: boolean;
+    error?: string;
+    emailWarning?: string;
+    reviewQuoteId?: number;
+  }>();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const quoteReceivedIdempotencyRef = useRef(crypto.randomUUID());
 
@@ -162,62 +169,10 @@ export default function NewQuoteModal({
     zipCode: "",
   });
   const [dragActive, setDragActive] = useState(false);
-  const [hasHandledSuccess, setHasHandledSuccess] = useState(false);
   const [isContentTransitioning, setIsContentTransitioning] = useState(false);
   const [sendQuoteReceivedEmail, setSendQuoteReceivedEmail] = useState(true);
 
-  // Reset flag when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setHasHandledSuccess(false);
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    const fetcherData = fetcher.data as
-      | { success?: boolean; error?: string; emailWarning?: string; reviewQuoteId?: number }
-      | undefined;
-
-    // Only process when fetcher is idle (not submitting) and we have data
-    if (fetcher.state === "idle" && fetcherData) {
-      // Handle successful creation
-      if (fetcherData.success && !hasHandledSuccess) {
-        setHasHandledSuccess(true);
-        if (fetcherData.emailWarning) {
-          alert(
-            `Quote was created, but the acknowledgment email could not be sent: ${fetcherData.emailWarning}`,
-          );
-        }
-        quoteReceivedIdempotencyRef.current = crypto.randomUUID();
-        // Reset form state first
-        setCurrentStep("upload");
-        setPartConfigs([]);
-        setMixedFilePool(null);
-        setAssignmentSlots([]);
-        setEnforceMaxOneDrawingInConfigure(false);
-        setSelectedCustomer(null);
-        setCreateNewCustomer(false);
-        setNewCustomerData({
-          displayName: "",
-          email: "",
-          phone: "",
-          zipCode: "",
-        });
-        setSendQuoteReceivedEmail(true);
-        // Call onSuccess which will close modal and revalidate
-        onSuccess?.(fetcherData.reviewQuoteId);
-      }
-
-      // Handle errors
-      if (fetcherData.error) {
-        console.error("Quote creation error:", fetcherData.error);
-        alert(`Failed to create quote: ${fetcherData.error}`);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetcher.data, fetcher.state, hasHandledSuccess]);
-
-  const handleReset = () => {
+  const resetForm = () => {
     setCurrentStep("upload");
     setPartConfigs([]);
     setMixedFilePool(null);
@@ -231,7 +186,32 @@ export default function NewQuoteModal({
       phone: "",
       zipCode: "",
     });
-    setHasHandledSuccess(false);
+    setSendQuoteReceivedEmail(true);
+  };
+
+  const isCreating = fetcher.state !== "idle";
+
+  useFetcherResult(fetcher, (result) => {
+    if (result.success) {
+      if (result.emailWarning) {
+        alert(
+          `Quote was created, but the acknowledgment email could not be sent: ${result.emailWarning}`,
+        );
+      }
+      quoteReceivedIdempotencyRef.current = crypto.randomUUID();
+      resetForm();
+      // Call onSuccess which will close modal and revalidate
+      onSuccess?.(result.reviewQuoteId);
+    } else if (result.error) {
+      console.error("Quote creation error:", result.error);
+      alert(`Failed to create quote: ${result.error}`);
+    }
+  });
+
+  const handleClose = () => {
+    // The quote is being created: closing now would lose the entry if it fails.
+    if (isCreating) return;
+    resetForm();
     onClose();
   };
 
@@ -425,6 +405,7 @@ export default function NewQuoteModal({
   }
 
   const handleSubmit = async () => {
+    if (isCreating) return;
     const formData = new FormData();
 
     // Check if we have parts to add
@@ -465,7 +446,10 @@ export default function NewQuoteModal({
           `Part ${index + 1}`;
         formData.append(`parts[${index}][name]`, defaultName);
         formData.append(`parts[${index}][material]`, config.material || "");
-        formData.append(`parts[${index}][tolerances]`, config.tolerances || "");
+        formData.append(
+          `parts[${index}][tolerances]`,
+          toleranceToSave(config.tolerances || ""),
+        );
         formData.append(
           `parts[${index}][surfaceFinish]`,
           config.surfaceFinish || "",
@@ -611,6 +595,7 @@ export default function NewQuoteModal({
                     </td>
                     <td className="p-2">
                       <select
+                        aria-label={`CAD file for line item ${index + 1}`}
                         className="w-full max-w-[220px] rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 px-2 py-1.5 text-sm"
                         value={slot.cadId ?? ""}
                         onChange={(e) => {
@@ -630,6 +615,7 @@ export default function NewQuoteModal({
                     </td>
                     <td className="p-2">
                       <select
+                        aria-label={`Drawing for line item ${index + 1}`}
                         className="w-full max-w-[220px] rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 px-2 py-1.5 text-sm"
                         value={slot.drawingId ?? ""}
                         onChange={(e) => {
@@ -1047,7 +1033,11 @@ export default function NewQuoteModal({
                     <div className="grid grid-cols-2 gap-2 mt-1">
                       <p>Material: {config.material || "Not specified"}</p>
                       <p>Quantity: {config.quantity || 1}</p>
-                      <p>Tolerances: {config.tolerances || "Not specified"}</p>
+                      <p>
+                        Tolerances:{" "}
+                        {toleranceToSave(config.tolerances || "") ||
+                          "Not specified"}
+                      </p>
                       <p>Finish: {config.surfaceFinish || "Not specified"}</p>
                     </div>
                     {config.drawings && config.drawings.length > 0 && (
@@ -1254,9 +1244,9 @@ export default function NewQuoteModal({
               <Button
                 onClick={handleSubmit}
                 variant="primary"
-                disabled={fetcher.state === "submitting"}
+                disabled={isCreating}
               >
-                {fetcher.state === "submitting" ? "Creating..." : "Create RFQ"}
+                {isCreating ? "Creating..." : "Create RFQ"}
               </Button>
             </div>
           )}
@@ -1271,7 +1261,7 @@ export default function NewQuoteModal({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={handleReset}
+      onClose={handleClose}
       title={getModalTitle()}
       size={modalSize}
     >

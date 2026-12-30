@@ -4,7 +4,7 @@ import { requireStaff } from "~/lib/auth.server";
 import { assertAuthorized } from "~/lib/authorization/authorize";
 import { isUuid } from "~/lib/organizations/types";
 import { downloadAccess } from "~/lib/authorization/downloads";
-import { downloadFromS3 } from "~/lib/s3.server";
+import { downloadFromS3, extractS3Key, isMissingObjectError } from "~/lib/s3.server";
 import { getAttachment } from "~/lib/attachments";
 import { getPartWithAttachments, getPartMeshUrl } from "~/lib/parts";
 import { getQuotePartWithAttachments } from "~/lib/quoteParts";
@@ -38,8 +38,8 @@ import { createEvent } from "~/lib/events";
  *   /download/export-vendors            – Bulk export vendors (query: ids, format) – Admin/Dev only
  *
  * Query parameters:
- *   ?inline  – Return with Content-Disposition: inline and the real content
- *              type so browsers can render the file (used by FileViewerModal).
+ *   ?inline  – Let the browser render the file (used by FileViewerModal), if its
+ *              type is on the safe list. Anything else stays a download.
  */
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const { actor, user, userDetails } = await requireStaff(request);
@@ -242,15 +242,23 @@ async function handleAttachmentDownload(id: string, inline = false) {
     attachment.s3Key,
     attachment.fileName
   );
-  const buffer = await downloadFromS3(attachment.s3Key);
+  const buffer = await fetchStoredFile(attachment.s3Key);
   const resolvedFilename = filename || attachment.fileName || "download";
 
-  // When inline, use the stored content type so browsers can render the file
-  const contentType = inline
-    ? (attachment.contentType || getMimeType(resolvedFilename))
-    : "application/octet-stream";
-
-  return createDownloadResponse(buffer, resolvedFilename, contentType, inline);
+  if (!inline) {
+    return createDownloadResponse(buffer, resolvedFilename, "application/octet-stream");
+  }
+  const inlineType = safeInlineType(attachment.contentType, resolvedFilename);
+  if (inlineType) {
+    return createDownloadResponse(buffer, resolvedFilename, inlineType, true);
+  }
+  // An <img> needs the type to show an SVG; opened by itself it is only a download.
+  const isSvg = isSvgFile(attachment.contentType, resolvedFilename);
+  return createDownloadResponse(
+    buffer,
+    resolvedFilename,
+    isSvg ? SVG_TYPE : "application/octet-stream"
+  );
 }
 
 async function handlePartDownload(partId: string) {
@@ -263,14 +271,14 @@ async function handlePartDownload(partId: string) {
   }
 
   const attachmentFilename = part.models?.find(
-    (m) => m.attachment.s3Key === part.partFileUrl
+    (m) => m.attachment.s3Key === extractS3Key(part.partFileUrl!)
   )?.attachment?.fileName;
 
   const filename = await getOriginalFilename(
     part.partFileUrl,
     attachmentFilename
   );
-  const buffer = await downloadFromS3(part.partFileUrl);
+  const buffer = await fetchStoredFile(part.partFileUrl);
 
   return createDownloadResponse(
     buffer,
@@ -289,14 +297,14 @@ async function handleQuotePartDownload(quotePartId: string) {
   }
 
   const attachmentFilename = quotePart.drawings?.find(
-    (d) => d.attachment.s3Key === quotePart.partFileUrl
+    (d) => d.attachment.s3Key === extractS3Key(quotePart.partFileUrl!)
   )?.attachment?.fileName;
 
   const filename = await getOriginalFilename(
     quotePart.partFileUrl,
     attachmentFilename
   );
-  const buffer = await downloadFromS3(quotePart.partFileUrl);
+  const buffer = await fetchStoredFile(quotePart.partFileUrl);
 
   return createDownloadResponse(
     buffer,
@@ -306,13 +314,15 @@ async function handleQuotePartDownload(quotePartId: string) {
 }
 
 async function handleQuoteBundleDownload(quoteId: string) {
-  const id = parseInt(quoteId, 10);
-  if (isNaN(id)) {
+  if (!/^\d+$/.test(quoteId)) {
     throw new Response("Invalid quote ID", { status: 400 });
   }
-  const { buffer, filename } = await downloadQuoteFiles(id);
+  const bundle = await downloadQuoteFiles(Number(quoteId));
+  if ("error" in bundle) {
+    throw new Response(bundle.error, { status: bundle.status });
+  }
 
-  return createDownloadResponse(buffer, filename, "application/zip");
+  return createDownloadResponse(bundle.buffer, bundle.filename, "application/zip");
 }
 
 async function handleMeshUrl(partId: string) {
@@ -333,79 +343,102 @@ async function handleMeshUrl(partId: string) {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
+async function fetchStoredFile(keyOrUrl: string): Promise<Buffer> {
+  try {
+    return await downloadFromS3(keyOrUrl);
+  } catch (error) {
+    if (!isMissingObjectError(error)) throw error;
+    console.error(`Stored file is missing: ${keyOrUrl}`);
+    throw new Response("This file is no longer in storage. Upload it again to replace it.", {
+      status: 404,
+    });
+  }
+}
+
+/**
+ * The simple filename= parameter is a literal quoted string, so only quotes and
+ * backslashes are escaped there. Names it cannot carry exactly also get the
+ * RFC 5987 form, which browsers prefer.
+ */
+function contentDisposition(filename: string, inline: boolean): string {
+  const name = filename.replace(/[\p{Cc}\p{Cs}]/gu, "_") || "download";
+  const quoted = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "\\$&");
+  const header = `${inline ? "inline" : "attachment"}; filename="${quoted}"`;
+  if (!/[^\x20-\x7e]|%[0-9a-f]{2}/i.test(name)) return header;
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `${header}; filename*=UTF-8''${encoded}`;
+}
+
 function createDownloadResponse(
   buffer: Buffer,
   filename: string,
   contentType: string,
   inline = false
 ): Response {
-  // Use a literal quoted filename. The simple filename= parameter accepts
-  // spaces and most characters when quoted — do not percent-encode it here.
-  // Only escape embedded double-quotes to keep the header well-formed.
-  const safeFilename = filename.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  const disposition = inline
-    ? `inline; filename="${safeFilename}"`
-    : `attachment; filename="${safeFilename}"`;
-
   return new Response(new Uint8Array(buffer), {
     status: 200,
     headers: {
       "Content-Type": contentType,
-      "Content-Disposition": disposition,
+      "Content-Disposition": contentDisposition(filename, inline),
       "Content-Length": buffer.length.toString(),
       "Cache-Control": "private, no-cache",
+      // Uploads must never run as a page on this origin, whatever they claim to be.
+      "X-Content-Type-Options": "nosniff",
+      ...(contentType === SVG_TYPE ? { "Content-Security-Policy": "sandbox" } : {}),
     },
   });
 }
 
-/**
- * Derive MIME type from a filename extension.
- * Used when serving files inline so browsers can render them correctly.
- */
-function getMimeType(filename: string): string {
-  const ext = filename.split(".").pop()?.toLowerCase();
-  const mimeTypes: Record<string, string> = {
-    // Documents
-    pdf: "application/pdf",
-    // Images
-    png: "image/png",
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    gif: "image/gif",
-    webp: "image/webp",
-    svg: "image/svg+xml",
-    bmp: "image/bmp",
-    ico: "image/x-icon",
-    tiff: "image/tiff",
-    tif: "image/tiff",
-    // Video
-    mp4: "video/mp4",
-    webm: "video/webm",
-    ogg: "video/ogg",
-    mov: "video/quicktime",
-    // Audio
-    mp3: "audio/mpeg",
-    wav: "audio/wav",
-    flac: "audio/flac",
-    // Text
-    txt: "text/plain",
-    csv: "text/csv",
-    json: "application/json",
-    xml: "application/xml",
-    html: "text/html",
-    css: "text/css",
-    js: "text/javascript",
-    // CAD / Engineering
-    step: "application/octet-stream",
-    stp: "application/octet-stream",
-    stl: "application/octet-stream",
-    obj: "application/octet-stream",
-    glb: "model/gltf-binary",
-    gltf: "model/gltf+json",
-    // Archives
-    zip: "application/zip",
-    gz: "application/gzip",
-    tar: "application/x-tar",
-  };
-  return mimeTypes[ext || ""] || "application/octet-stream";
+const SVG_TYPE = "image/svg+xml";
+
+/** Types a browser shows without running anything, and the extensions they go by. */
+const SAFE_INLINE_TYPES: Record<string, string[]> = {
+  "application/pdf": ["pdf"],
+  "image/png": ["png"],
+  "image/jpeg": ["jpg", "jpeg"],
+  "image/gif": ["gif"],
+  "image/webp": ["webp"],
+  "image/bmp": ["bmp"],
+  "image/x-icon": ["ico"],
+  "video/mp4": ["mp4"],
+  "video/webm": ["webm"],
+  "video/ogg": ["ogg"],
+  "video/quicktime": ["mov"],
+  "video/x-msvideo": ["avi"],
+  "video/x-matroska": ["mkv"],
+  "audio/mpeg": ["mp3"],
+  "audio/wav": ["wav"],
+  "audio/ogg": [],
+  "audio/aac": ["aac"],
+  "audio/mp4": ["m4a"],
+  "audio/flac": ["flac"],
+  "text/plain": ["txt"],
+};
+const TYPE_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "audio/mp3": "audio/mpeg",
+  "audio/wave": "audio/wav",
+};
+
+function baseType(contentType: string | null): string {
+  const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  return TYPE_ALIASES[type] ?? type;
+}
+
+const extensionOf = (filename: string) => filename.split(".").pop()?.toLowerCase() ?? "";
+
+/** The uploader chose the stored type, so it only counts when it is on the safe list. */
+function safeInlineType(storedType: string | null, filename: string): string | null {
+  const type = baseType(storedType);
+  if (Object.hasOwn(SAFE_INLINE_TYPES, type)) return type;
+  const extension = extensionOf(filename);
+  const byName = Object.entries(SAFE_INLINE_TYPES).find(([, extensions]) => extensions.includes(extension));
+  return byName?.[0] ?? null;
+}
+
+function isSvgFile(storedType: string | null, filename: string): boolean {
+  return baseType(storedType) === SVG_TYPE || extensionOf(filename) === "svg";
 }

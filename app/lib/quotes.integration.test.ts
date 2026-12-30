@@ -6,7 +6,7 @@ import "~/test/unlocked-stage";
  *   DATABASE_URL=postgres://... npm run test:ci
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { businessDaysFrom } from "./business-days";
 import { getEnv } from "./env.server";
 import { getOrder, updateOrder } from "./orders";
@@ -22,7 +22,7 @@ describe("convertQuoteToOrder delivery fields", () => {
   let seeded: SeededConversionQuoteIds;
   let convertedOrderId: number | undefined;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     if (!getEnv("DATABASE_URL")) {
       throw new Error(
         "DATABASE_URL or DATABASE_URL_FILE is not set. Configure a migrated Postgres instance to run integration tests.",
@@ -31,7 +31,7 @@ describe("convertQuoteToOrder delivery fields", () => {
     seeded = await seedQuoteForConversion();
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     if (seeded) {
       await cleanupQuoteForConversion(seeded, convertedOrderId);
     }
@@ -61,6 +61,7 @@ describe("convertQuoteToOrder delivery fields", () => {
   });
 
   it("copies NDA once, then audits independent Quote and Order edits", async () => {
+    convertedOrderId = (await convertQuoteToOrder(seeded.quoteId)).orderId;
     expect(convertedOrderId).toBeDefined();
     const actor = { userEmail: "nda-test@example.com" };
 

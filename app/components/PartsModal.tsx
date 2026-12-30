@@ -3,6 +3,7 @@ import Modal from "./shared/Modal";
 import Button from "./shared/Button";
 import { InputField, TextareaField } from "./shared/FormField";
 import type { Part } from "~/lib/db/schema";
+import { toleranceToSave } from "~/utils/tolerance";
 
 interface PartsModalProps {
   isOpen: boolean;
@@ -38,6 +39,7 @@ export default function PartsModal({
     finishing: "",
     notes: "",
   });
+  const [nameError, setNameError] = useState<string | undefined>();
   const [modelFile, setModelFile] = useState<File | null>(null);
   const [meshFile, setMeshFile] = useState<File | null>(null); // TEMPORARY
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
@@ -49,79 +51,57 @@ export default function PartsModal({
   const thumbnailInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
+  // Start afresh whenever the dialog opens or switches to another part, but not
+  // when a page refresh hands over the same part as a new object.
   useEffect(() => {
-    if (part && mode === "edit") {
-      setFormData({
-        partName: part.partName || "",
-        material: part.material || "",
-        tolerance: part.tolerance || "",
-        finishing: part.finishing || "",
-        notes: part.notes || "",
-      });
-      // Set existing thumbnail preview if available
-      if (part.thumbnailUrl) {
-        setThumbnailPreview(part.thumbnailUrl);
-      }
-      setShouldDeleteThumbnail(false);
-    } else {
-      setFormData({
-        partName: "",
-        material: "",
-        tolerance: "",
-        finishing: "",
-        notes: "",
-      });
-      setModelFile(null);
-      setMeshFile(null); // TEMPORARY
-      setThumbnailFile(null);
-      setThumbnailPreview(null);
-      setShouldDeleteThumbnail(false);
-    }
-  }, [part, mode]);
+    if (!isOpen) return;
+    const saved = mode === "edit" ? part : null;
+    setFormData({
+      partName: saved?.partName || "",
+      material: saved?.material || "",
+      tolerance: saved?.tolerance || "",
+      finishing: saved?.finishing || "",
+      notes: saved?.notes || "",
+    });
+    setNameError(undefined);
+    setModelFile(null);
+    setMeshFile(null); // TEMPORARY
+    setThumbnailFile(null);
+    setThumbnailPreview(saved?.thumbnailUrl || null);
+    setShouldDeleteThumbnail(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, part?.id, mode]);
 
-  // Add keyboard event handler for Enter key
+  // Preview the chosen picture
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Only handle events when modal is open
-      if (!isOpen) return;
-
-      // Check if target is the notes textarea
-      const isNotesTextarea = e.target instanceof HTMLTextAreaElement && 
-                              (e.target as HTMLTextAreaElement).name === 'notes';
-
-      // Handle Enter key
-      if (e.key === 'Enter') {
-        // In notes field: Shift+Enter creates new line, Enter alone saves
-        if (isNotesTextarea) {
-          if (!e.shiftKey) {
-            // Plain Enter in notes field - save the form
-            e.preventDefault();
-            if (formRef.current) {
-              const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
-              formRef.current.dispatchEvent(submitEvent);
-            }
-          }
-          // Shift+Enter will naturally create a new line, no need to handle
-        } else {
-          // In any other field, Enter saves the form
-          e.preventDefault();
-          if (formRef.current) {
-            const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
-            formRef.current.dispatchEvent(submitEvent);
-          }
-        }
-      }
+    if (!thumbnailFile) return;
+    const reader = new FileReader();
+    reader.onload = () => setThumbnailPreview(reader.result as string);
+    reader.readAsDataURL(thumbnailFile);
+    return () => {
+      reader.onload = null;
     };
+  }, [thumbnailFile]);
 
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, formData, modelFile, mode]);
+  // Enter saves from the notes too; Shift+Enter starts a new line. In the other
+  // fields the browser submits the form on Enter by itself.
+  const handleNotesKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      formRef.current?.requestSubmit();
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.partName.trim()) {
+      setNameError("Part name is required.");
+      return;
+    }
 
     onSubmit({
       ...formData,
+      tolerance: toleranceToSave(formData.tolerance),
       modelFile: modelFile || undefined,
       meshFile: meshFile || undefined, // TEMPORARY
       thumbnailFile: thumbnailFile || undefined,
@@ -259,13 +239,6 @@ export default function PartsModal({
       }
 
       setThumbnailFile(file);
-      
-      // Create preview URL
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setThumbnailPreview(reader.result as string);
-      };
-      reader.readAsDataURL(file);
     }
   };
 
@@ -291,14 +264,6 @@ export default function PartsModal({
             const file = new File([blob], `clipboard-image-${Date.now()}.png`, { type });
             
             setThumbnailFile(file);
-            
-            // Create preview URL
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              setThumbnailPreview(reader.result as string);
-            };
-            reader.readAsDataURL(file);
-            
             return;
           }
         }
@@ -556,9 +521,11 @@ export default function PartsModal({
           label="Part Name"
           name="partName"
           value={formData.partName}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-            handleChange("partName", e.target.value)
-          }
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+            setNameError(undefined);
+            handleChange("partName", e.target.value);
+          }}
+          error={nameError}
           required
           placeholder="e.g., Modular Block V1"
         />
@@ -608,6 +575,7 @@ export default function PartsModal({
           onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
             handleChange("notes", e.target.value)
           }
+          onKeyDown={handleNotesKeyDown}
           placeholder="Additional specifications or requirements"
           rows={3}
         />

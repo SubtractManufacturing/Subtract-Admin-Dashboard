@@ -9,6 +9,7 @@ import {
 } from "./db/schema";
 import { eq, and } from "drizzle-orm";
 import { createEvent } from "./events";
+import { extendedFromOrderLine, roundMoney, sumMoney } from "./lineItemPricing";
 
 export type PartDrawing = {
   id: string;
@@ -47,8 +48,11 @@ export async function getLineItemsByOrderId(
     );
 }
 
-export async function recalculateOrderTotal(orderId: number): Promise<number> {
-  const lineItems = await db
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** What an order's lines add up to. */
+async function sumOrderLines(tx: Tx | typeof db, orderId: number): Promise<number> {
+  const lines = await tx
     .select()
     .from(orderLineItems)
     .where(
@@ -57,26 +61,32 @@ export async function recalculateOrderTotal(orderId: number): Promise<number> {
         eq(orderLineItems.isArchived, false),
       ),
     );
-
-  const total = lineItems.reduce((sum, item) => {
-    const itemTotal = parseFloat(item.unitPrice || "0") * (item.quantity || 0);
-    return sum + itemTotal;
-  }, 0);
-
-  await db
-    .update(orders)
-    .set({
-      totalPrice: total.toFixed(2),
-      updatedAt: new Date(),
-    })
-    .where(eq(orders.id, orderId));
-
-  return total;
+  return sumMoney(lines.map(extendedFromOrderLine));
 }
 
-// Helper function to recalculate and update order total
-async function updateOrderTotal(orderId: number): Promise<number> {
-  return recalculateOrderTotal(orderId);
+export async function recalculateOrderTotal(orderId: number): Promise<number> {
+  return (await changeOrderLines(orderId, async () => {})).total;
+}
+
+/** Changes an order's lines and its total together: both are saved, or neither. */
+export async function changeOrderLines<T>(
+  orderId: number,
+  change: (tx: Tx) => Promise<T>,
+): Promise<{ result: T; total: number }> {
+  return db.transaction(async (tx) => {
+    // Lock the order first, so two edits at once cannot each miss the other's line.
+    await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, orderId)).for("update");
+    const result = await change(tx);
+    const total = await sumOrderLines(tx, orderId);
+    await tx
+      .update(orders)
+      .set({
+        totalPrice: total.toFixed(2),
+        updatedAt: new Date(),
+      })
+      .where(eq(orders.id, orderId));
+    return { result, total };
+  });
 }
 
 export async function createLineItem(
@@ -97,10 +107,12 @@ export async function createLineItem(
     );
   }
 
-  const [lineItem] = await db.insert(orderLineItems).values(data).returning();
-
-  // Update the order's totalPrice
-  const newTotal = await updateOrderTotal(data.orderId);
+  const {
+    result: [lineItem],
+    total: newTotal,
+  } = await changeOrderLines(data.orderId, (tx) =>
+    tx.insert(orderLineItems).values(data).returning(),
+  );
 
   // Log event
   await createEvent({
@@ -136,20 +148,7 @@ export async function updateLineItem(
   }
 
   // Calculate the old order total before the update
-  const allLineItems = await db
-    .select()
-    .from(orderLineItems)
-    .where(
-      and(
-        eq(orderLineItems.orderId, currentLineItem.orderId),
-        eq(orderLineItems.isArchived, false),
-      ),
-    );
-
-  const oldOrderTotal = allLineItems.reduce((sum, item) => {
-    const itemTotal = parseFloat(item.unitPrice || "0") * (item.quantity || 0);
-    return sum + itemTotal;
-  }, 0);
+  const oldOrderTotal = await sumOrderLines(db, currentLineItem.orderId);
 
   const mergedPartId =
     data.partId !== undefined ? data.partId : currentLineItem.partId;
@@ -171,22 +170,37 @@ export async function updateLineItem(
     );
   }
 
-  const [updated] = await db
-    .update(orderLineItems)
-    .set(data)
-    .where(eq(orderLineItems.id, id))
-    .returning();
+  // An exact line total belongs to the price and quantity it was agreed for.
+  const repriced =
+    (data.quantity ?? currentLineItem.quantity) !== currentLineItem.quantity ||
+    roundMoney(mergedUnit) !== Number(currentLineItem.unitPrice);
 
-  // Update the order's totalPrice and get the new total
-  const newOrderTotal = await updateOrderTotal(updated.orderId);
+  const {
+    result: [updated],
+    total: newOrderTotal,
+  } = await changeOrderLines(currentLineItem.orderId, (tx) =>
+    tx
+      .update(orderLineItems)
+      .set({
+        ...data,
+        ...(repriced && data.totalPrice === undefined && { totalPrice: null }),
+      })
+      .where(eq(orderLineItems.id, id))
+      .returning(),
+  );
 
   // Create separate events for each field that changed
   const eventPromises: Promise<unknown>[] = [];
 
-  // Price change event
+  // Price change event. The amount can change while the rounded unit price stays.
+  const amountChanged =
+    updated.quantity === currentLineItem.quantity &&
+    roundMoney(extendedFromOrderLine(updated)) !==
+      roundMoney(extendedFromOrderLine(currentLineItem));
   if (
-    data.unitPrice !== undefined &&
-    data.unitPrice !== currentLineItem.unitPrice
+    amountChanged ||
+    (data.unitPrice !== undefined &&
+      data.unitPrice !== currentLineItem.unitPrice)
   ) {
     eventPromises.push(
       createEvent({
@@ -204,7 +218,7 @@ export async function updateLineItem(
           fieldChanged: "unitPrice",
           lineItem: {
             previousUnitPrice: currentLineItem.unitPrice,
-            newUnitPrice: data.unitPrice,
+            newUnitPrice: updated.unitPrice,
             quantity: updated.quantity,
           },
           orderTotals: {
@@ -365,11 +379,9 @@ export async function deleteLineItem(
     return; // Line item doesn't exist, nothing to delete
   }
 
-  // Delete the line item
-  await db.delete(orderLineItems).where(eq(orderLineItems.id, id));
-
-  // Update the order's totalPrice
-  const newTotal = await updateOrderTotal(lineItem.orderId);
+  const { total: newTotal } = await changeOrderLines(lineItem.orderId, (tx) =>
+    tx.delete(orderLineItems).where(eq(orderLineItems.id, id)),
+  );
 
   // Log event
   await createEvent({

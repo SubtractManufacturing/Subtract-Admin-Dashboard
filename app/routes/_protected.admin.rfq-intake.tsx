@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { useEffect, useState } from "react";
 import {
   json,
@@ -216,6 +217,7 @@ export async function action({ request }: ActionFunctionArgs) {
 function formatDateTime(value: string | Date | null) {
   if (!value) return "—";
   return new Date(value).toLocaleString("en-US", {
+    timeZone: APP_TIMEZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });

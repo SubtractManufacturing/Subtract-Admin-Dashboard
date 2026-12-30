@@ -1,8 +1,9 @@
 import type { User } from "@supabase/supabase-js";
+import { endOfAppCalendarDay } from "~/lib/business-days";
 import { db } from "~/lib/db";
 import { attachments, quoteAttachments } from "~/lib/db/schema";
 import { and, eq, inArray } from "drizzle-orm";
-import { getQuote } from "~/lib/quotes";
+import { getQuote, updateQuote } from "~/lib/quotes";
 import { getCustomer } from "~/lib/customers";
 import {
   validateQuoteCanBeSent,
@@ -189,6 +190,29 @@ export const quoteSendEmailHandler: EmailSendContextHandler = {
     });
   },
 
+  async afterAccepted(row) {
+    const quoteId = row.quoteId ?? quoteIdFromEntityId(row.entityId);
+    const quote = await getQuote(quoteId);
+    if (!quote) throw new Error(`Quote ${quoteId} could not be read`);
+    // Already Sent when the message waited for approval.
+    if (quote.status !== "RFQ" && quote.status !== "Draft") return;
+    // The customer has the offer and its payment link, so nothing may refuse this.
+    const sent = await updateQuote(
+      quoteId,
+      {
+        status: "Sent",
+        rejectionReason: null,
+        // The date in the message, which may have waited past midnight.
+        validUntil: endOfAppCalendarDay(row.createdAt, quote.expirationDays || 14),
+      },
+      {
+        userId: row.sentByUserId ?? undefined,
+        userEmail: row.sentByUserEmail ?? undefined,
+      },
+    );
+    if (!sent) throw new Error(`Quote ${quoteId} could not be marked Sent`);
+  },
+
   async afterSent(row) {
     const quoteId =
       row.quoteId ?? quoteIdFromEntityId(row.entityId);
@@ -208,21 +232,5 @@ export const quoteSendEmailHandler: EmailSendContextHandler = {
       userId: row.sentByUserId ?? undefined,
       userEmail: row.sentByUserEmail ?? undefined,
     });
-
-    const quote = await getQuote(quoteId);
-    if (quote?.status === "Sent") {
-      // Already moved when the message was queued for approval; delivery event only.
-      return;
-    }
-
-    const result = await transitionQuoteToSent(quoteId, {
-      userId: row.sentByUserId ?? undefined,
-      userEmail: row.sentByUserEmail ?? undefined,
-    });
-    if (!result.success) {
-      console.error(
-        `[afterSent:quote_send] Quote ${quoteId} transition failed: ${result.error}`,
-      );
-    }
   },
 };

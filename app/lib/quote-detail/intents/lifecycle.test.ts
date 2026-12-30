@@ -147,11 +147,8 @@ describe("editing an RFQ", () => {
   ])("%s promotes it to Draft first", async (intent, fields) => {
     const ctx = makeQuoteCtx({ quote: { status: "RFQ" } });
     await run(ctx, intent, fields);
-    expect(vi.mocked(ctx.deps.quotes.update).mock.calls[0]).toEqual([
-      7,
-      { status: "Draft" },
-      ctx.actor,
-    ]);
+    expect(ctx.deps.quotes.startDraft).toHaveBeenCalledWith(7, ctx.actor);
+    expect(ctx.deps.quotes.startDraft).toHaveBeenCalledBefore(vi.mocked(ctx.deps.quotes.update));
   });
 
   it("leaves a Draft alone", async () => {
@@ -178,6 +175,29 @@ describe("header fields", () => {
     expect((await run(ctx, "updateValidUntil")).status).toBe(400);
     expect((await run(ctx, "updateValidUntil", { validUntil: "not-a-date" })).status).toBe(400);
     expect(ctx.deps.quotes.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps the quote valid through the end of the chosen day, Eastern time", async () => {
+    const ctx = makeQuoteCtx();
+    await run(ctx, "updateValidUntil", { validUntil: "2026-12-31" });
+    expect(ctx.deps.quotes.update).toHaveBeenCalledWith(
+      7,
+      { validUntil: new Date("2027-01-01T04:59:59.999Z") },
+      ctx.actor,
+    );
+  });
+
+  it.each([
+    ["updateStatus", { status: "Dropped" }],
+    ["updateQuote", { expirationDays: "30" }],
+    ["updateNdaRequired", { ndaRequired: "true" }],
+    ["updateValidUntil", { validUntil: "2026-12-31" }],
+  ])("%s says when nothing was saved", async (intent, fields) => {
+    const ctx = makeQuoteCtx();
+    vi.mocked(ctx.deps.quotes.update).mockResolvedValue(null);
+    const res = await run(ctx, intent, fields);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/not (saved|changed)/);
   });
 
   it("clears the vendor when none is posted", async () => {

@@ -40,7 +40,7 @@ app/
 │   └── stripe/       # Checkout address import
 ├── emails/           # React Email layouts
 ├── hooks/            # useDownload, useMeshConversion
-└── test/             # Integration test seed helpers
+└── test/             # Test helpers, service mocks, route tests (see testing.md)
 
 scripts/
 └── worker.ts         # pg-boss consumer process
@@ -187,18 +187,9 @@ enqueue-outbound-email      → queue producer
 docs/email-template-merge-tokens.md
 ```
 
-36 of 36 test files target email, queue handlers, or closely related utilities.
+## Tests
 
-## Test coverage summary
-
-| Guarded | Unguarded |
-|---------|-----------|
-| `app/lib/email/**` | All route files |
-| Queue handler unit tests | `orders.ts`, `attachments.ts`, `parts.ts` |
-| `business-days`, `order-tracking`, stripe addresses | PDF stack, S3, `featureFlags.ts` |
-| `line-item-archive`, narrow integration tests | CAD/mesh end-to-end |
-
-Strategy: test deep lib modules before extracting god routes (ADR backlog).
+See [testing.md](testing.md) for the layers, the service mocks, and what runs on commit, push, pull request and nightly.
 
 ## Configuration surfaces
 
@@ -214,7 +205,9 @@ Feature flags default off for many shipped-adjacent features — see flag audit 
 
 | Workflow | Path | Purpose |
 |----------|------|---------|
-| PR Checks | `.github/workflows/pr-checks.yml` | Lint, typecheck, migrations, tests, Trivy |
+| PR Checks | `.github/workflows/pr-checks.yml` | Lint, typecheck, migrations, tests, browser tests, Trivy |
+| Docker Smoke | `.github/workflows/docker-smoke.yml` | Build and start the production image when it could have changed |
+| Nightly | `.github/workflows/nightly.yml` | All browsers, time zones, flaky tests, test audit, Docker, new CVEs |
 | PR Agent | `.github/workflows/pr-agent.yml` | OpenAI-powered PR review ([docs](pr-code-review.md)) |
 | Staging / production deploy | `.github/workflows/staging-deploy.yml`, `production-deploy.yml` | Docker → GHCR |
 | Release Please | `.github/workflows/release-please.yml` | Version bumps and changelogs |

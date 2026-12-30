@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   json,
   ActionFunctionArgs,
@@ -7,11 +8,13 @@ import {
 import { requireAuth } from "~/lib/auth.server";
 import { canUserUploadCadRevision } from "~/lib/featureFlags";
 import { createCadVersion, getLatestVersionNumber, backfillExistingCadFile } from "~/lib/cadVersions";
-import { handleCadRevision } from "~/lib/quote-part-mesh-converter.server";
-import { uploadFile } from "~/lib/s3.server";
+import { remakeMeshForNewCad } from "~/lib/quote-part-mesh-converter.server";
+import { extractS3Key, uploadFile } from "~/lib/s3.server";
+import { deleteUnreferencedFile } from "~/lib/attachments";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
-import { quoteParts } from "~/lib/db/schema";
+import { quoteParts, quotes } from "~/lib/db/schema";
+import { ACCEPTED_QUOTE_ERROR, isQuoteAccepted } from "~/lib/quote-detail/acceptance";
 import { eq } from "drizzle-orm";
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
@@ -36,10 +39,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
       id: quoteParts.id,
       partName: quoteParts.partName,
       quoteId: quoteParts.quoteId,
+      quoteStatus: quotes.status,
+      convertedToOrderId: quotes.convertedToOrderId,
       partFileUrl: quoteParts.partFileUrl,
       specifications: quoteParts.specifications,
     })
     .from(quoteParts)
+    .leftJoin(quotes, eq(quotes.id, quoteParts.quoteId))
     .where(eq(quoteParts.id, quotePartId))
     .limit(1);
 
@@ -47,6 +53,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json({ error: "Quote part not found" }, { status: 404 });
   }
 
+  if (isQuoteAccepted({ status: quotePart.quoteStatus ?? "", convertedToOrderId: quotePart.convertedToOrderId })) {
+    return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
+  }
+
+  let uploadedKey: string | null = null;
   try {
     // Parse multipart form data
     const uploadHandler = unstable_createMemoryUploadHandler({
@@ -74,10 +85,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const usesPlaceholderCad = specs.usesPlaceholderCad === true;
 
     if (quotePart.partFileUrl && !usesPlaceholderCad) {
-      const existingFileName = quotePart.partFileUrl.split("/").pop() || "original-file";
+      const existingKey = extractS3Key(quotePart.partFileUrl);
       await backfillExistingCadFile("quote_part", quotePartId, {
-        s3Key: quotePart.partFileUrl,
-        fileName: existingFileName,
+        s3Key: existingKey,
+        fileName: existingKey.split("/").pop() || "original-file",
       });
     }
 
@@ -93,14 +104,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
       .replace(/\s+/g, "-")
       .replace(/[^a-zA-Z0-9._-]/g, "");
 
-    // Upload to versioned S3 path
-    const s3Key = `quote-parts/${quotePartId}/source/v${nextVersion}/${sanitizedFileName}`;
+    // Two uploads at once get the same number here, so the folder is unique
+    const s3Key = `quote-parts/${quotePartId}/source/v${nextVersion}-${randomUUID()}/${sanitizedFileName}`;
     await uploadFile({
       key: s3Key,
       buffer,
       contentType: file.type || "application/octet-stream",
       fileName: sanitizedFileName,
     });
+    uploadedKey = s3Key;
 
     // Create version record
     const version = await createCadVersion(
@@ -118,11 +130,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     );
 
     // Handle revision workflow (delete old mesh, update CAD URL, trigger conversion)
-    await handleCadRevision(
+    await remakeMeshForNewCad(
       quotePartId,
       s3Key,
       user.id,
-      user.email || userDetails?.name || "unknown"
+      user.email || userDetails?.name || "unknown",
+      "revision"
     );
 
     if (usesPlaceholderCad) {
@@ -145,10 +158,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       entityId: quotePartId,
       eventType: "cad_revision_uploaded",
       eventCategory: "document",
-      title: `CAD file revised to v${nextVersion}`,
+      title: `CAD file revised to v${version.version}`,
       description: `Uploaded new revision: ${file.name}`,
       metadata: {
-        version: nextVersion,
+        version: version.version,
         fileName: file.name,
         fileSize: file.size,
         notes: notes || undefined,
@@ -165,11 +178,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
         eventType: "cad_revision_uploaded",
         eventCategory: "document",
         title: `CAD revised: ${quotePart.partName || "Part"}`,
-        description: `Uploaded v${nextVersion}: ${file.name}`,
+        description: `Uploaded v${version.version}: ${file.name}`,
         metadata: {
           quotePartId,
           partName: quotePart.partName,
-          version: nextVersion,
+          version: version.version,
           fileName: file.name,
         },
         userId: user.id,
@@ -179,10 +192,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     return json({
       success: true,
-      version: nextVersion,
+      version: version.version,
       versionId: version.id,
     });
   } catch (error) {
+    if (error instanceof Error && error.message === ACCEPTED_QUOTE_ERROR) {
+      // Accepted while this request ran.
+      await deleteUnreferencedFile(uploadedKey);
+      return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
+    }
     console.error("Error uploading CAD revision:", error);
     return json({
       error: error instanceof Error ? error.message : "Failed to upload revision",

@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { useEffect, useRef, useState } from "react";
 import { useFetcher, useRevalidator } from "@remix-run/react";
 import Button from "./Button";
@@ -5,6 +6,7 @@ import FileViewerModal from "./FileViewerModal";
 import { PasteAttachmentModal } from "./PasteAttachmentModal";
 import { SectionCard } from "./SectionCard";
 import { useDownload } from "~/hooks/useDownload";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import {
   defaultScreenshotFileName,
   extractImageFromClipboardEvent,
@@ -50,18 +52,18 @@ export function AttachmentsSection({
   onDeleteOverride,
   canDeleteProtected = false,
 }: AttachmentsSectionProps) {
-  const { download } = useDownload();
+  const { download, error: downloadError } = useDownload();
   const revalidator = useRevalidator();
   const uploadFetcher = useFetcher<UploadFetcherData>();
-  const deleteFetcher = useFetcher();
+  const deleteFetcher = useFetcher<{ error?: string }>();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const handledUploadIdRef = useRef<string | null>(null);
   const [fileModalOpen, setFileModalOpen] = useState(false);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [pastedFile, setPastedFile] = useState<File | null>(null);
   const [pastedFileName, setPastedFileName] = useState("");
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<{
     url: string;
     fileName: string;
@@ -85,6 +87,7 @@ export function AttachmentsSection({
     formData.append("entityType", String(entityType));
     formData.append("entityId", String(entityId));
 
+    setUploadError(null);
     uploadFetcher.submit(formData, {
       method: "post",
       encType: "multipart/form-data",
@@ -133,6 +136,7 @@ export function AttachmentsSection({
     const formData = new FormData();
     formData.append("intent", "deleteAttachment");
     formData.append("attachmentId", attachmentId);
+    setDeleteError(null);
     deleteFetcher.submit(formData, { method: "post" });
   };
 
@@ -152,6 +156,7 @@ export function AttachmentsSection({
     if (!date) return "--";
     const dateObj = typeof date === "string" ? new Date(date) : date;
     return dateObj.toLocaleDateString("en-US", {
+      timeZone: APP_TIMEZONE,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -186,29 +191,29 @@ export function AttachmentsSection({
     };
   }, [pasteModalOpen, readOnly]);
 
-  useEffect(() => {
-    const uploadData = uploadFetcher.data;
-    if (uploadFetcher.state === "idle" && uploadData?.error) {
+  useFetcherResult(uploadFetcher, (uploadData) => {
+    if (uploadData.error) {
       setUploadError(uploadData.error);
-    }
-
-    if (
-      uploadFetcher.state !== "idle" ||
-      !uploadData?.success ||
-      !uploadData.attachmentId ||
-      handledUploadIdRef.current === uploadData.attachmentId
-    ) {
       return;
     }
+    if (!uploadData.success) return;
 
-    handledUploadIdRef.current = uploadData.attachmentId;
     setPasteModalOpen(false);
     setPastedFile(null);
     setPastedFileName("");
     setPasteError(null);
     setUploadError(null);
     revalidator.revalidate();
-  }, [revalidator, uploadFetcher.data, uploadFetcher.state]);
+  });
+
+  useFetcherResult(deleteFetcher, (data) => setDeleteError(data.error ?? null));
+
+  // While the paste dialog is open it shows the upload error itself.
+  const sectionErrors = [
+    pasteModalOpen ? null : uploadError,
+    deleteError,
+    downloadError?.message,
+  ].filter(Boolean);
 
   return (
     <>
@@ -232,6 +237,15 @@ export function AttachmentsSection({
           )
         }
       >
+        {sectionErrors.map((message) => (
+          <p
+            key={message}
+            role="alert"
+            className="mb-3 text-sm text-red-600 dark:text-red-400"
+          >
+            {message}
+          </p>
+        ))}
         {attachments && attachments.length > 0 ? (
           <div className="space-y-3">
             {attachments.map((attachment) => {
@@ -256,6 +270,8 @@ export function AttachmentsSection({
                   onKeyDown={
                     viewable
                       ? (e) => {
+                          // Keys pressed on Download or Delete belong to those buttons.
+                          if (e.target !== e.currentTarget) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             handleViewFile(attachment);

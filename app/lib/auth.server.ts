@@ -1,5 +1,5 @@
 import { requireTraffic } from "./organizations/gate.server";
-import { createServerClient } from "./supabase.server";
+import { createServerClient, signOut } from "./supabase.server";
 import { redirect } from "@remix-run/node";
 import { syncStaffUser } from "./users";
 import { assertAuthorized } from "./authorization/authorize";
@@ -59,7 +59,7 @@ export async function requireStaff(request: Request) {
   }
 
   if (!gate.ok) {
-    await supabase.auth.signOut();
+    await signOut(request, { supabase, headers });
     throw redirect(
       `/login?error=${encodeURIComponent(STAFF_GATE_MESSAGES[gate.reason])}`,
       { headers },
@@ -102,7 +102,7 @@ export async function getOptionalAuth(request: Request) {
   }
 
   if (!gate.ok) {
-    await supabase.auth.signOut();
+    await signOut(request, { supabase, headers });
     return { user: null, userDetails: null, supabase, headers };
   }
 

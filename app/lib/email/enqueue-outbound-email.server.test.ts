@@ -69,6 +69,7 @@ vi.mock("~/lib/db", () => {
       from: vi.fn(() => chain),
       where: vi.fn(() => chain),
       limit: vi.fn(() => p),
+      for: vi.fn(() => p),
       then: p.then.bind(p),
       catch: p.catch.bind(p),
       finally: p.finally.bind(p),
@@ -82,6 +83,8 @@ vi.mock("~/lib/db", () => {
         returning: vi.fn(() => Promise.resolve([{ id: 42 }])),
       })),
     })),
+    execute: vi.fn(() => Promise.resolve([])),
+    select: vi.fn(() => makeChain([])),
   };
 
   return {
@@ -517,7 +520,7 @@ describe("enqueueOutboundUserEmail — bodyCopyOverrides", () => {
     expect(result.ok).toBe(true);
     const callArgs = mockRenderEmailTemplate.mock.calls[0];
     const props = callArgs[1] as { copy: { intro: string } };
-    expect(props.copy.intro).toContain("Acme");
+    expect(props.copy.intro).toContain("is attached.");
     expect(props.copy.intro).not.toContain("HACKED");
   });
 

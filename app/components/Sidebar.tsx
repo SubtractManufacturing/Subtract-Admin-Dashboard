@@ -342,6 +342,9 @@ export default function Sidebar({
                   <span>Dark mode</span>
                 </div>
                 <button
+                  role="switch"
+                  aria-checked={theme === "dark"}
+                  aria-label="Dark mode"
                   onClick={toggleTheme}
                   className="relative inline-flex items-center h-6 rounded-full w-11 transition-colors duration-200 focus:outline-none"
                   style={{ backgroundColor: theme === "dark" ? "#2563eb" : "#d1d5db" }}

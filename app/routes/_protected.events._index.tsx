@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import Breadcrumbs from "~/components/Breadcrumbs";
 import { json } from "@remix-run/node";
 import { useLoaderData, useNavigate, useFetcher } from "@remix-run/react";
@@ -12,6 +13,7 @@ import {
   restoreEvent,
   type EventFilters,
 } from "~/lib/events";
+import { toCsvCell } from "~/lib/bulk-export";
 import type { EventLog } from "~/lib/db/schema";
 import { getCustomers } from "~/lib/customers";
 import { getVendors } from "~/lib/vendors";
@@ -102,10 +104,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { user, userDetails, actor } = await requireAuth(request);
+  const { user, userDetails, actor, headers } = await requireAuth(request);
   if (!(await canUserAccessEvents(userDetails?.role))) {
-    throw new Response("Access Denied", { status: 403 });
+    throw withAuthHeaders(new Response("Access Denied", { status: 403 }), headers);
   }
+  const reply = (data: unknown, init?: ResponseInit) => withAuthHeaders(json(data, init), headers);
   const exclude = authorize(actor, "cutover.view").allowed ? undefined : CUTOVER_EVENT_ENTITY;
   const formData = await request.formData();
   const intent = formData.get("intent");
@@ -115,13 +118,13 @@ export async function action({ request }: ActionFunctionArgs) {
       case "viewDetails": {
         const eventId = formData.get("eventId") as string;
         const event = await getEventById(eventId, exclude);
-        return json({ event });
+        return reply({ event });
       }
 
       case "manualEvent": {
         if (formData.get("entityType") === CUTOVER_EVENT_ENTITY.entityType &&
             formData.get("entityId") === CUTOVER_EVENT_ENTITY.entityId) {
-          return json({ error: "Reserved event entity" }, { status: 403 });
+          return reply({ error: "Reserved event entity" }, { status: 403 });
         }
         const eventData = {
           entityType: formData.get("entityType") as string,
@@ -137,45 +140,46 @@ export async function action({ request }: ActionFunctionArgs) {
             | "manufacturing",
           title: formData.get("title") as string,
           description: (formData.get("description") as string) || undefined,
-          userEmail: (formData.get("userEmail") as string) || undefined,
+          userId: user.id,
+          userEmail: userDetails.email || undefined,
         };
 
         const newEvent = await createEvent(eventData);
-        return json({ success: true, event: newEvent });
+        return reply({ success: true, event: newEvent });
       }
 
       case "dismiss": {
         const eventId = formData.get("eventId") as string;
         if (!eventId) {
-          return json({ error: "Missing event ID" }, { status: 400 });
+          return reply({ error: "Missing event ID" }, { status: 400 });
         }
 
         const result = await dismissEvent(eventId, userDetails?.email, exclude);
         if (!result) {
-          return json({ error: "Event not found" }, { status: 404 });
+          return reply({ error: "Event not found" }, { status: 404 });
         }
 
-        return json({ success: true });
+        return reply({ success: true });
       }
 
       case "restore": {
         const eventId = formData.get("eventId") as string;
         if (!eventId) {
-          return json({ error: "Missing event ID" }, { status: 400 });
+          return reply({ error: "Missing event ID" }, { status: 400 });
         }
 
         const result = await restoreEvent(eventId, exclude);
         if (!result) {
-          return json({ error: "Event not found" }, { status: 404 });
+          return reply({ error: "Event not found" }, { status: 404 });
         }
 
-        return json({ success: true });
+        return reply({ success: true });
       }
 
       case "restoreOrder": {
         const orderId = formData.get("orderId") as string;
         if (!orderId) {
-          return json({ error: "Missing order ID" }, { status: 400 });
+          return reply({ error: "Missing order ID" }, { status: 400 });
         }
 
         await restoreOrder(parseInt(orderId), {
@@ -183,29 +187,32 @@ export async function action({ request }: ActionFunctionArgs) {
           userEmail: user?.email || userDetails?.email || undefined,
         });
 
-        return json({ success: true });
+        return reply({ success: true });
       }
 
       case "restoreQuote": {
         const quoteId = formData.get("quoteId") as string;
         if (!quoteId) {
-          return json({ error: "Missing quote ID" }, { status: 400 });
+          return reply({ error: "Missing quote ID" }, { status: 400 });
         }
 
-        await restoreQuote(parseInt(quoteId), {
+        const restored = await restoreQuote(parseInt(quoteId), {
           userId: user?.id,
           userEmail: user?.email || userDetails?.email || undefined,
         });
+        if (!restored) {
+          return reply({ error: "The quote could not be restored" }, { status: 500 });
+        }
 
-        return json({ success: true });
+        return reply({ success: true });
       }
 
       default:
-        return json({ error: "Unknown intent" }, { status: 400 });
+        return reply({ error: "Unknown intent" }, { status: 400 });
     }
   } catch (error) {
     console.error("Events action error:", error);
-    return json({ error: "Failed to process request" }, { status: 500 });
+    return reply({ error: "Failed to process request" }, { status: 500 });
   }
 }
 
@@ -472,7 +479,7 @@ export default function EventsPage() {
         event.userEmail || "System",
       ]),
     ]
-      .map((row) => row.map((cell: string | number) => `"${cell}"`).join(","))
+      .map((row) => row.map(toCsvCell).join(","))
       .join("\n");
 
     const blob = new Blob([csv], { type: "text/csv" });
@@ -762,8 +769,9 @@ export default function EventsPage() {
                     aria-label={`View details: ${event.title}`}
                   >
                     <td className={tableStyles.cell}>
-                      <div className="whitespace-nowrap max-md:text-sm max-md:text-gray-500 dark:max-md:text-gray-300">{new Date(event.createdAt).toLocaleString()}</div>
-                      <div className="hidden text-sm text-gray-600 dark:text-gray-300 md:block">
+                      <div className="whitespace-nowrap max-md:text-sm max-md:text-gray-500 dark:max-md:text-gray-300">{new Date(event.createdAt).toLocaleString("en-US", { timeZone: APP_TIMEZONE })}</div>
+                      {/* The clock moves on between the server and the browser. */}
+                      <div className="hidden text-sm text-gray-600 dark:text-gray-300 md:block" suppressHydrationWarning>
                         {formatTimeAgo(event.createdAt)}
                       </div>
                       {event.isDismissed && (
@@ -838,7 +846,7 @@ export default function EventsPage() {
                 Timestamp:
               </span>
               <span className="text-sm ml-2">
-                {new Date(selectedEvent.createdAt).toLocaleString()}
+                {new Date(selectedEvent.createdAt).toLocaleString("en-US", { timeZone: APP_TIMEZONE })}
               </span>
             </div>
             <div>
@@ -899,7 +907,7 @@ export default function EventsPage() {
                     <p>By: {selectedEvent.dismissedBy}</p>
                   )}
                   {selectedEvent.dismissedAt && (
-                    <p>At: {new Date(selectedEvent.dismissedAt).toLocaleString()}</p>
+                    <p>At: {new Date(selectedEvent.dismissedAt).toLocaleString("en-US", { timeZone: APP_TIMEZONE })}</p>
                   )}
                 </div>
               </div>

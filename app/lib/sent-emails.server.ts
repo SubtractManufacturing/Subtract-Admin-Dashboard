@@ -1,11 +1,11 @@
 import { db } from "./db";
 import { orders, sentEmails, users } from "./db/schema";
-import { and, asc, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import type { SentEmail } from "./db/schema";
-import type { EmailContextKey } from "./email/email-context-registry";
+import { EMAIL_CONTEXT, type EmailContextKey } from "./email/email-context-registry";
 
 /** Blocks a new send while one of these exists for (order, context). */
-const ORDER_CONTEXT_BLOCKING_STATUSES = [
+export const ORDER_CONTEXT_BLOCKING_STATUSES = [
   "queued",
   "sending",
   "pending_approval",
@@ -34,6 +34,47 @@ export async function hasBlockingOrderContextSend(
     )
     .limit(1);
   return row != null;
+}
+
+/**
+ * No email is still on its way after this long: the longest delay staff can set
+ * is a day, and retries add a few hours. Older releases left some rows behind.
+ * The worker refuses to send a quote after it, because its prices are unlocked by then.
+ */
+export const IN_FLIGHT_MS = 48 * 60 * 60_000;
+
+/**
+ * Why this quote's prices cannot change while an email offering them has yet to
+ * go out; null when none is waiting. The message was written when it was queued.
+ */
+export async function quoteEmailLockReason(
+  quoteId: number,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<string | null> {
+  const oldest = new Date(Date.now() - IN_FLIGHT_MS);
+  const waiting = await executor
+    .select({ status: sentEmails.status })
+    .from(sentEmails)
+    .where(
+      and(
+        eq(sentEmails.entityType, "quote"),
+        eq(sentEmails.entityId, String(quoteId)),
+        eq(sentEmails.contextKey, EMAIL_CONTEXT.QUOTE_SEND),
+        or(
+          eq(sentEmails.status, "pending_approval"),
+          // Retries refresh updatedAt, so a waiting email's age counts from its queueing.
+          and(
+            eq(sentEmails.status, "queued"),
+            or(gte(sentEmails.createdAt, oldest), gte(sentEmails.approvedAt, oldest)),
+          ),
+          and(eq(sentEmails.status, "sending"), gte(sentEmails.updatedAt, oldest)),
+        ),
+      ),
+    );
+  if (waiting.length === 0) return null;
+  return waiting.some((email) => email.status === "pending_approval")
+    ? "An email with this quote is waiting for approval, so its line items, prices and validity are locked. Reject that email first."
+    : "An email with this quote is about to be sent, so its line items, prices and validity are locked. Wait until it has gone out, then choose Actions > Revise Quote.";
 }
 
 type SentEmailListItemBase = Pick<

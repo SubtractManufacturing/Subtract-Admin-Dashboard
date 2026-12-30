@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { json } from "@remix-run/node";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { and, eq } from "drizzle-orm";
@@ -14,6 +15,7 @@ import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { isOutboundEmailEnabled } from "~/lib/featureFlags";
 import { getEmailSettings } from "~/lib/email/templates.server";
 import { sendApprovalPreviewToApproverInbox } from "~/lib/email/send-approval-preview-to-self.server";
+import { EMAIL_CONTEXT } from "~/lib/email/email-context-registry";
 import { sendEmailJob } from "~/lib/queue/producer.server";
 import { db } from "~/lib/db";
 import { sentEmails } from "~/lib/db/schema";
@@ -231,21 +233,49 @@ export async function action({ request }: ActionFunctionArgs) {
 
     const now = new Date();
     if (decision === "approve") {
-      const approved = await db
-        .update(sentEmails)
-        .set({
-          status: "queued",
-          approvedByUserId: user.id,
-          approvedAt: now,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(sentEmails.id, sentEmailId),
-            eq(sentEmails.status, "pending_approval"),
+      let approved: { id: number }[];
+      try {
+        // One transaction: if the queue refuses the job, the message goes back to
+        // awaiting approval and can be approved again.
+        approved = await db.transaction(async (tx) => {
+          const rows = await tx
+            .update(sentEmails)
+            .set({
+              status: "queued",
+              approvedByUserId: user.id,
+              approvedAt: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(sentEmails.id, sentEmailId),
+                eq(sentEmails.status, "pending_approval"),
+              ),
+            )
+            .returning({ id: sentEmails.id });
+          if (rows.length > 0) {
+            const jobId = await sendEmailJob(
+              { sentEmailId },
+              settings.outboundDelayMinutes,
+              tx,
+            );
+            if (jobId === null) throw new Error("The queue returned no job");
+          }
+          return rows;
+        });
+      } catch (e) {
+        console.error("[reviewOutboundEmail:approve]", e);
+        return withAuthHeaders(
+          json(
+            {
+              error:
+                "The email could not be queued, so nothing was sent. It is still awaiting approval. Please try again in a few minutes.",
+            },
+            { status: 503 },
           ),
-        )
-        .returning({ id: sentEmails.id });
+          headers,
+        );
+      }
       if (approved.length === 0) {
         return withAuthHeaders(
           json(
@@ -257,11 +287,6 @@ export async function action({ request }: ActionFunctionArgs) {
           ),
           headers,
         );
-      }
-      try {
-        await sendEmailJob({ sentEmailId }, settings.outboundDelayMinutes);
-      } catch (e) {
-        console.error("[reviewOutboundEmail:approve] sendEmailJob", e);
       }
       return withAuthHeaders(
         json({ success: true, result: "approved" as const }),
@@ -296,18 +321,23 @@ export async function action({ request }: ActionFunctionArgs) {
         headers,
       );
     }
-    if (row.entityType === "quote" && row.quoteId != null) {
+    let warning: string | undefined;
+    // Only the priced quote email moved its quote to Sent.
+    if (row.contextKey === EMAIL_CONTEXT.QUOTE_SEND && row.quoteId != null) {
       try {
-        await revertQuoteAfterPendingEmailRejection(row.quoteId, sentEmailId, {
+        const reverted = await revertQuoteAfterPendingEmailRejection(row.quoteId, sentEmailId, {
           userId: user.id,
           userEmail: user.email ?? userDetails.email ?? undefined,
         });
+        if (!reverted.success) throw new Error(reverted.error);
       } catch (e) {
         console.error("[reviewOutboundEmail:reject] revertQuote", e);
+        warning =
+          "The email was rejected, but its quote is still marked Sent. Open the quote and choose Actions > Revise Quote.";
       }
     }
     return withAuthHeaders(
-      json({ success: true, result: "rejected" as const }),
+      json({ success: true, result: "rejected" as const, warning }),
       headers,
     );
   }
@@ -441,7 +471,8 @@ function SummaryStrip({ counts }: { counts: SentEmailStatusCounts }) {
 
 function formatEmailDate(value: string | Date | null): string | null {
   if (!value) return null;
-  return new Date(value).toLocaleString(undefined, {
+  return new Date(value).toLocaleString("en-US", {
+    timeZone: APP_TIMEZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -634,6 +665,7 @@ function EmailRow({
     success?: boolean;
     error?: string;
     result?: string;
+    warning?: string;
   }>();
   const revalidator = useRevalidator();
   const lastRevalidatedKey = useRef<string | null>(null);
@@ -647,6 +679,7 @@ function EmailRow({
       return;
     }
     lastRevalidatedKey.current = key;
+    if (reviewFetcher.data.warning) alert(reviewFetcher.data.warning);
     revalidator.revalidate();
   }, [email.id, revalidator, reviewFetcher.data, reviewFetcher.state]);
 

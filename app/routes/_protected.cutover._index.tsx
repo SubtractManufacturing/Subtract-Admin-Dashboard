@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { repairLegacy, repairToken } from "~/lib/organizations/repair.server";
 import { drainSwitch, lastDrainId, resumeWrites, unlock } from "~/lib/organizations/unlock.server";
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
@@ -107,7 +108,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 const formatTime = (value: string | Date | null | undefined) =>
-  value ? new Date(value).toLocaleString("en-US") : "never";
+  value ? new Date(value).toLocaleString("en-US", { timeZone: APP_TIMEZONE }) : "never";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 

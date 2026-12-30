@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import {
   json,
   redirect,
@@ -201,7 +202,7 @@ export default function Groups() {
                 {group.approvedAt && (
                   <p className={muted}>
                     Last approved by {group.approvedBy} ·{" "}
-                    {new Date(group.approvedAt).toLocaleString("en-US")}
+                    {new Date(group.approvedAt).toLocaleString("en-US", { timeZone: APP_TIMEZONE })}
                   </p>
                 )}
                 {group.note && <p className="text-sm">{group.note}</p>}

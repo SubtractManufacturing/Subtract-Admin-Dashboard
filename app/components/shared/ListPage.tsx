@@ -30,7 +30,7 @@ export default function ListPage({
       <header className="[container-type:inline-size]">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 text-[13px] leading-5 text-gray-600 dark:text-gray-300">
           <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
-            <Link to="/" className="font-medium text-gray-500 hover:underline dark:text-gray-400">Dashboard</Link>
+            <Link to="/" className="font-medium hover:underline">Dashboard</Link>
             <ChevronRight aria-hidden="true" size={13} className="text-gray-400" />
             <span aria-current="page">{title}</span>
           </nav>

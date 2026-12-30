@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DayPicker, TZDate } from "react-day-picker";
 import type { DateRange } from "react-day-picker";
 import "react-day-picker/style.css";
@@ -105,8 +105,22 @@ function AlternatingClickRangeCalendar({
     () => to ?? from ?? minDate,
   );
 
+  // The range this calendar reported itself. Only a range set from outside (e.g.
+  // typed) starts the picking over; else the second click would never set the end.
+  const picked = useRef<{ from: Date; to: Date } | null>(null);
+  const pick = (next: { from: Date; to: Date }) => {
+    picked.current = next;
+    onRangeChange?.(next);
+  };
+
   useEffect(() => {
     if (from && to) {
+      if (
+        picked.current?.from.getTime() === from.getTime() &&
+        picked.current.to.getTime() === to.getTime()
+      ) {
+        return;
+      }
       setClickCount(2);
     } else if (!from && !to) {
       setClickCount(0);
@@ -134,14 +148,14 @@ function AlternatingClickRangeCalendar({
       const currentTo = to ? toAppCalendarDate(to) : clicked;
       const newTo =
         currentTo.getTime() < clicked.getTime() ? clicked : currentTo;
-      onRangeChange?.({ from: clicked, to: newTo });
+      pick({ from: clicked, to: newTo });
       return;
     }
 
     const currentFrom = from ? toAppCalendarDate(from) : clicked;
     const newFrom =
       clicked.getTime() < currentFrom.getTime() ? clicked : currentFrom;
-    onRangeChange?.({ from: newFrom, to: clicked });
+    pick({ from: newFrom, to: clicked });
   };
 
   const handleClear = () => {

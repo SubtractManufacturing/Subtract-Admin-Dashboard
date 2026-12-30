@@ -34,16 +34,15 @@ describe("note intents", () => {
     expect(notes.list).toHaveBeenCalledWith("order", "5");
   });
 
-  it("createNote requires content and author", async () => {
+  it("createNote requires content", async () => {
     const { notes, run } = setup();
-    expect((await run("createNote", { content: "hi" })).status).toBe(400);
-    expect((await run("createNote", { createdBy: "u" })).status).toBe(400);
+    expect((await run("createNote")).status).toBe(400);
     expect(notes.create).not.toHaveBeenCalled();
   });
 
-  it("createNote stamps entity and actor", async () => {
+  it("createNote is written by whoever is signed in, whatever name the form sends", async () => {
     const { notes, run } = setup();
-    const res = await run("createNote", { content: "hello", createdBy: "u1" });
+    const res = await run("createNote", { content: "hello", createdBy: "someone-else" });
     expect(await res.json()).toEqual({ note: { id: "n2" } });
     expect(notes.create).toHaveBeenCalledWith(
       { entityType: "quote", entityId: "9", content: "hello", createdBy: "u1" },

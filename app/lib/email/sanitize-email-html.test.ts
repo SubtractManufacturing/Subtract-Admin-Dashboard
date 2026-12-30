@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { describe, it, expect } from "vitest";
 import { sanitizeEmailHtml } from "./sanitize.server";
 
@@ -172,5 +173,37 @@ describe("sanitizeEmailHtml — edge cases", () => {
     const result = sanitizeEmailHtml("<p>Price: &lt;$100&gt;</p>");
     expect(result).toContain("&lt;");
     expect(result).toContain("&gt;");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Whatever a customer types
+// ---------------------------------------------------------------------------
+
+describe("sanitizeEmailHtml — hostile input in any combination", () => {
+  const fragment = fc.constantFrom(
+    "<script>", "</script>", "<scr<script>ipt>", "<img src=x onerror=alert(1)>", "<svg onload=alert(1)>",
+    '<a href="javascript:alert(1)">', '<a href="JaVaScRiPt&#58;alert(1)">', '<a href=" java\nscript:alert(1)">',
+    "</a>", "<p onclick='x()'>", "</p>", "<iframe srcdoc='<b>'>", "<style>@import url(x)</style>", "<!--", "-->",
+    "<math><mtext>", "<form action=//evil>", "<base href=//evil>", "<meta http-equiv=refresh>", '"', "'", "<", ">", "&lt;", "Tom & Co",
+  );
+  const active = /<\/?(script|svg|iframe|style|form|base|meta|math|object|embed)\b|<[^>]*\son\w+\s*=|<[^>]*(href|src)\s*=\s*"?\s*(java|vb)script/i;
+
+  it("never leaves markup that runs", async () => {
+    await fc.assert(
+      fc.property(fc.array(fc.oneof(fragment, fc.string({ maxLength: 6 })), { maxLength: 12 }), (pieces) => {
+        expect(sanitizeEmailHtml(pieces.join(""))).not.toMatch(active);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it.each([
+    [`<a href="java\nscript:alert(1)">x</a>`, "<a>x</a>"],
+    ["<scr<script>ipt>alert(1)</script>", "ipt&gt;alert(1)"],
+    [`<img src="javascript:alert(1)" alt="a">`, `<img alt="a" />`],
+    ["Tom & <Jerry>", "Tom &amp; "],
+  ])("%j becomes %j", (dirty, clean) => {
+    expect(sanitizeEmailHtml(dirty)).toBe(clean);
   });
 });

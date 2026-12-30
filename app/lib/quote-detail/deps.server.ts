@@ -4,7 +4,7 @@
  * nowhere else.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { startOfTodayInAppTz } from "~/lib/business-days";
 import { db } from "~/lib/db";
 import {
@@ -22,9 +22,10 @@ import {
 import {
   authorizeAttachmentDeletion,
   createAttachment,
-  deleteAttachment,
+  deleteAttachmentIfUnlinked,
   getAttachment,
 } from "~/lib/attachments";
+import { deleteQuotePartDrawing } from "~/lib/technical-drawings.server";
 import { isOutboundEmailEnabled, isStripePaymentLinksEnabled } from "~/lib/featureFlags";
 import {
   archiveQuoteLineItem,
@@ -36,6 +37,9 @@ import {
   convertQuoteToOrder,
   createQuoteLineItem,
   duplicateQuote,
+  lockEditableQuote,
+  lockUnacceptedQuote,
+  recalculateQuoteTotals,
   restoreQuote,
   updateQuote,
   updateQuoteLineItem,
@@ -44,6 +48,7 @@ import {
   ensureQuoteStripePaymentLink,
   transitionQuoteToSent,
 } from "~/lib/quotes.server";
+import { quoteEmailLockReason } from "~/lib/sent-emails.server";
 import { createPriceCalculation } from "~/lib/quotePriceCalculations";
 import {
   ensureDrawingOnlyQuotePartAssets,
@@ -66,6 +71,7 @@ export function createQuoteDeps(): QuoteDeps {
   return {
     quotes: {
       update: (id, updates, actor) => updateQuote(id, updates, actor),
+      startDraft: (id, actor) => updateQuote(id, { status: "Draft" }, actor, { status: "RFQ" }),
       archive: archiveQuote,
       restore: restoreQuote,
       convertToOrder: convertQuoteToOrder,
@@ -75,20 +81,24 @@ export function createQuoteDeps(): QuoteDeps {
       async transitionToSent(id, actor) {
         const ensured = await ensureQuoteStripePaymentLink(id, actor);
         if (!ensured.success) return ensured;
-        return transitionQuoteToSent(id, actor);
+        return transitionQuoteToSent(id, actor, ensured.linkTotal);
       },
       async resetToDraftForRevision(id) {
-        await db
-          .update(quotesTable)
-          .set({
-            status: "Draft",
-            stripePaymentLinkUrl: null,
-            stripePaymentLinkId: null,
-            stripePaymentLinkActive: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(quotesTable.id, id));
+        await db.transaction(async (tx) => {
+          await lockUnacceptedQuote(tx, id);
+          await tx
+            .update(quotesTable)
+            .set({
+              status: "Draft",
+              stripePaymentLinkUrl: null,
+              stripePaymentLinkId: null,
+              stripePaymentLinkActive: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(quotesTable.id, id));
+        });
       },
+      emailLockReason: (id) => quoteEmailLockReason(id),
       recalculateTotals: calculateQuoteTotals,
       savePriceCalculation: (data, userId) =>
         createPriceCalculation(data as NewPriceCalculation, userId as string),
@@ -114,11 +124,24 @@ export function createQuoteDeps(): QuoteDeps {
           ),
       create: (quoteId, data, actor) => createQuoteLineItem(quoteId, data, actor),
       update: (id, data, actor) => updateQuoteLineItem(id, data, actor),
-      async linkToPart(id, patch) {
-        await db
-          .update(quoteLineItems)
-          .set({ ...patch, updatedAt: new Date() })
-          .where(eq(quoteLineItems.id, id));
+      async linkToPart(id, quoteId, patch) {
+        await db.transaction(async (tx) => {
+          await lockEditableQuote(tx, quoteId);
+          const linked = await tx
+            .update(quoteLineItems)
+            .set({ ...patch, updatedAt: new Date() })
+            .where(
+              and(
+                eq(quoteLineItems.id, id),
+                eq(quoteLineItems.quoteId, quoteId),
+                eq(quoteLineItems.isArchived, false),
+                isNull(quoteLineItems.quotePartId),
+              ),
+            )
+            .returning({ id: quoteLineItems.id });
+          if (linked.length === 0) throw new Error(`Line item ${id} already has a part or was removed`);
+          await recalculateQuoteTotals(tx, quoteId);
+        });
       },
       archive: archiveQuoteLineItem,
       restore: restoreQuoteLineItem,
@@ -152,6 +175,13 @@ export function createQuoteDeps(): QuoteDeps {
           .returning();
         return row;
       },
+      async archive(id) {
+        const now = new Date();
+        await db
+          .update(quoteParts)
+          .set({ isArchived: true, archivedAt: now, updatedAt: now })
+          .where(eq(quoteParts.id, id));
+      },
       ensureDrawingOnlyAssets: (quotePartId, primary) =>
         ensureDrawingOnlyQuotePartAssets(quotePartId, {
           primaryDrawingBuffer: primary.buffer,
@@ -180,17 +210,14 @@ export function createQuoteDeps(): QuoteDeps {
       async linkDrawing(quotePartId, attachmentId) {
         await db.insert(quotePartDrawings).values({ quotePartId, attachmentId, version: 1 });
       },
-      async unlinkDrawing(attachmentId) {
-        await db
-          .delete(quotePartDrawings)
-          .where(eq(quotePartDrawings.attachmentId, attachmentId));
-      },
+      deleteDrawing: (attachmentId, quotePartId, quoteId, actor) =>
+        deleteQuotePartDrawing(attachmentId, quotePartId, quoteId, actor, { ...actor, quoteId }),
     },
 
     attachments: {
       get: getAttachment,
       create: (data, actor) => createAttachment(data, actor),
-      delete: (id, actor) => deleteAttachment(id, actor),
+      deleteIfUnlinked: deleteAttachmentIfUnlinked,
       findOnQuote: (attachmentId, quoteId, canDeleteProtected) =>
         authorizeAttachmentDeletion({
           attachmentId,

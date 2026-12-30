@@ -15,9 +15,10 @@ import {
 import { getLineItemArchiveRetentionDays } from "./developerSettings";
 import { createEvent } from "./events";
 import { computeHardDeleteAt } from "./line-item-archive";
-import { recalculateOrderTotal } from "./lineItems";
-import { calculateQuoteTotals } from "./quotes";
-import { deleteFile, extractS3Key } from "./s3.server";
+import { changeOrderLines, recalculateOrderTotal } from "./lineItems";
+import { calculateQuoteTotals, lockEditableQuote, recalculateQuoteTotals } from "./quotes";
+import { extractS3Key } from "./s3.server";
+import { deleteUnreferencedFile } from "./attachments";
 
 export type LineItemArchiveEventContext = {
   userId?: string;
@@ -76,6 +77,7 @@ export async function archiveQuoteLineItem(
   const { archivedAt, hardDeleteAt } = await buildArchiveTimestamps();
 
   await db.transaction(async (tx) => {
+    await lockEditableQuote(tx, quoteId);
     await tx
       .update(quoteLineItems)
       .set({
@@ -97,9 +99,8 @@ export async function archiveQuoteLineItem(
         })
         .where(eq(quoteParts.id, lineItemRow.quotePartId));
     }
+    await recalculateQuoteTotals(tx, quoteId);
   });
-
-  await calculateQuoteTotals(lineItemRow.quoteId);
 
   let partName = lineItemRow.name || "Unknown Part";
   if (lineItemRow.quotePartId) {
@@ -159,16 +160,16 @@ export async function archiveOrderLineItem(
 
   const { archivedAt, hardDeleteAt } = await buildArchiveTimestamps();
 
-  await db
-    .update(orderLineItems)
-    .set({
-      isArchived: true,
-      archivedAt,
-      hardDeleteAt,
-    })
-    .where(eq(orderLineItems.id, lineItemId));
-
-  const newTotal = await recalculateOrderTotal(lineItemRow.orderId);
+  const { total: newTotal } = await changeOrderLines(lineItemRow.orderId, (tx) =>
+    tx
+      .update(orderLineItems)
+      .set({
+        isArchived: true,
+        archivedAt,
+        hardDeleteAt,
+      })
+      .where(eq(orderLineItems.id, lineItemId)),
+  );
 
   await createEvent({
     entityType: "order",
@@ -216,6 +217,7 @@ export async function restoreQuoteLineItem(
   }
 
   await db.transaction(async (tx) => {
+    await lockEditableQuote(tx, quoteId);
     await tx
       .update(quoteLineItems)
       .set({
@@ -233,9 +235,8 @@ export async function restoreQuoteLineItem(
         })
         .where(eq(quoteParts.id, lineItemRow.quotePartId));
     }
+    await recalculateQuoteTotals(tx, quoteId);
   });
-
-  await calculateQuoteTotals(lineItemRow.quoteId);
 
   await createEvent({
     entityType: "quote",
@@ -279,12 +280,12 @@ export async function restoreOrderLineItem(
     throw new Error("Line item is not archived");
   }
 
-  await db
-    .update(orderLineItems)
-    .set(CLEAR_ARCHIVE_FIELDS)
-    .where(eq(orderLineItems.id, lineItemId));
-
-  const newTotal = await recalculateOrderTotal(lineItemRow.orderId);
+  const { total: newTotal } = await changeOrderLines(lineItemRow.orderId, (tx) =>
+    tx
+      .update(orderLineItems)
+      .set(CLEAR_ARCHIVE_FIELDS)
+      .where(eq(orderLineItems.id, lineItemId)),
+  );
 
   await createEvent({
     entityType: "order",
@@ -456,16 +457,7 @@ export async function hardDeleteQuoteLineItem(
   });
 
   for (const fileKey of filesToDelete) {
-    try {
-      await deleteFile(fileKey);
-    } catch (error: unknown) {
-      const err = error as { Code?: string; name?: string };
-      if (err?.Code === "NoSuchKey" || err?.name === "NoSuchKey") {
-        // ignore
-      } else {
-        console.error(`Error deleting S3 file ${fileKey}:`, error);
-      }
-    }
+    await deleteUnreferencedFile(fileKey);
   }
 
   await calculateQuoteTotals(lineItemRow.quoteId);

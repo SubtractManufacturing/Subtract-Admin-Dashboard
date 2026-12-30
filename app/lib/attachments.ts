@@ -1,9 +1,11 @@
 import { changeAccountFile } from "./organizations/files.server"
+import { isUuid } from "./organizations/types"
 import { db } from "./db/index.js"
-import { attachments, customerAttachments as legacyCustomerAttachments, vendorAttachments as legacyVendorAttachments, orderAttachments, quoteAttachments, organizationAttachments, partModels } from "./db/schema.js"
-import { eq, and, desc } from 'drizzle-orm'
+import { attachments, cadFileVersions, developerSettings, parts, quoteParts, customerAttachments as legacyCustomerAttachments, vendorAttachments as legacyVendorAttachments, orderAttachments, quoteAttachments, organizationAttachments, partDrawings, partModels, quotePartDrawings, sentEmailAttachments } from "./db/schema.js"
+import { eq, and, desc, sql } from 'drizzle-orm'
 import type { Attachment, NewAttachment } from "./db/schema.js"
 import { createEvent } from "./events.js"
+import { deleteFile, encodeS3KeyForUrl, extractS3Key } from "./s3.server.js"
 
 export type { Attachment }
 
@@ -49,6 +51,7 @@ export async function createAttachment(attachmentData: NewAttachment, eventConte
 }
 
 export async function getAttachment(id: string): Promise<Attachment | null> {
+  if (!isUuid(id)) return null
   try {
     const result = await db
       .select()
@@ -143,6 +146,94 @@ export async function deleteAttachmentByS3Key(s3Key: string, eventContext?: Atta
     }
   } catch (error) {
     throw new Error(`Failed to delete attachment by S3 key: ${error}`)
+  }
+}
+
+/**
+ * Whether any row still points at a stored file, whatever form it is stored in.
+ * Quotes, their orders and copies can share one object, so ask this after the
+ * row that gave the file up is gone, and before deleting the object.
+ */
+export async function isStoredFileReferenced(urlOrKey: string): Promise<boolean> {
+  const key = extractS3Key(urlOrKey)
+  const urlKey = encodeS3KeyForUrl(key)
+  const rows = await db.execute<{ value: string }>(sql`
+    select value from (
+      select ${attachments.s3Key} as value from ${attachments}
+      union all select ${attachments.thumbnailS3Key} from ${attachments}
+      union all select ${parts.partFileUrl} from ${parts}
+      union all select ${parts.partMeshUrl} from ${parts}
+      union all select ${parts.thumbnailUrl} from ${parts}
+      union all select ${quoteParts.partFileUrl} from ${quoteParts}
+      union all select ${quoteParts.partMeshUrl} from ${quoteParts}
+      union all select ${quoteParts.thumbnailUrl} from ${quoteParts}
+      union all select ${cadFileVersions.s3Key} from ${cadFileVersions}
+      union all select ${developerSettings.value} from ${developerSettings}
+    ) as stored
+    where position(${key} in value) > 0 or position(${urlKey} in value) > 0
+  `)
+  return [...rows].some((row) => extractS3Key(row.value) === key)
+}
+
+/**
+ * Deletes a stored file unless another row still uses it. Call it after the
+ * database has accepted the change that gave the file up. A failure only leaves
+ * an unused object behind, so it is logged and never thrown.
+ */
+export async function deleteUnreferencedFile(urlOrKey: string | null | undefined): Promise<void> {
+  if (!urlOrKey) return
+  try {
+    if (await isStoredFileReferenced(urlOrKey)) return
+    await deleteFile(extractS3Key(urlOrKey))
+  } catch (error) {
+    console.error(`Failed to delete stored file ${urlOrKey}:`, error)
+  }
+}
+
+/** Whether an Order, Quote, Part, Organization, email or pre-merge record still lists the attachment. */
+export async function isAttachmentLinked(attachmentId: string): Promise<boolean> {
+  const links = [
+    orderAttachments, quoteAttachments, organizationAttachments, partDrawings, quotePartDrawings,
+    partModels, sentEmailAttachments, legacyCustomerAttachments, legacyVendorAttachments,
+  ]
+  for (const link of links) {
+    const [row] = await db
+      .select({ id: link.attachmentId })
+      .from(link)
+      .where(eq(link.attachmentId, attachmentId))
+      .limit(1)
+    if (row) return true
+  }
+  return false
+}
+
+/**
+ * Deletes an attachment and its stored files once nothing lists it any more.
+ * Call it after removing the one link the user asked to remove. Returns whether
+ * the attachment was deleted.
+ */
+export async function deleteAttachmentIfUnlinked(attachmentId: string, eventContext?: AttachmentEventContext): Promise<boolean> {
+  if (await isAttachmentLinked(attachmentId)) return false
+  const attachment = await getAttachment(attachmentId)
+  if (!attachment) return false
+  await deleteAttachment(attachmentId, eventContext)
+  await deleteUnreferencedFile(attachment.s3Key)
+  await deleteUnreferencedFile(attachment.thumbnailS3Key)
+  return true
+}
+
+/**
+ * Drops a file that a part or quote part just gave up, with the attachment row
+ * recorded for it, if any. Whatever is still in use elsewhere stays.
+ */
+export async function discardStoredFile(urlOrKey: string | null | undefined, eventContext?: AttachmentEventContext): Promise<void> {
+  if (!urlOrKey) return
+  try {
+    const attachment = await getAttachmentByS3Key(extractS3Key(urlOrKey))
+    if (attachment) await deleteAttachmentIfUnlinked(attachment.id, eventContext)
+    else await deleteUnreferencedFile(urlOrKey)
+  } catch (error) {
+    console.error(`Failed to discard stored file ${urlOrKey}:`, error)
   }
 }
 

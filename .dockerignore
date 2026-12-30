@@ -39,6 +39,9 @@ tsconfig.tsbuildinfo
 # Testing
 coverage
 .nyc_output
+.stryker-tmp*
+reports
+e2e/.run
 **/*.test.*
 **/*.spec.*
 __tests__

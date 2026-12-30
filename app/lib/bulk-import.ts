@@ -9,6 +9,7 @@
  * ignored: the row's person is always the primary Contact.
  */
 
+import { fromCsvCell } from "./bulk-export";
 import { db } from "./db";
 import { accounts, organizations, type AccountType } from "./db/schema";
 import { and, eq, sql } from "drizzle-orm";
@@ -32,46 +33,54 @@ export type BulkImportPreviewRow = {
   error?: string;
 };
 
-function parseCSV(buffer: Buffer): Record<string, string>[] {
-  const text = buffer.toString("utf-8");
-  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
-  if (lines.length < 2) return [];
+/** Splits CSV text into rows of cells. A quoted cell may hold commas and line breaks. */
+function splitCSV(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
 
-  const parseLine = (line: string): string[] => {
-    const out: string[] = [];
-    let current = "";
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (c === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          current += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if ((c === "," && !inQuotes) || c === "\n") {
-        out.push(current.trim());
-        current = "";
-      } else {
-        current += c;
-      }
-    }
-    out.push(current.trim());
-    return out;
+  const endCell = () => {
+    row.push(fromCsvCell(cell.trim()));
+    cell = "";
+  };
+  const endRow = () => {
+    endCell();
+    if (row.length > 1 || row[0] !== "") rows.push(row); // skip blank lines
+    row = [];
   };
 
-  const headers = parseLine(lines[0]).map((h) => h.trim());
-  const rows: Record<string, string>[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const values = parseLine(lines[i]);
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else inQuotes = false;
+    } else if (c === '"' && cell.trim() === "") {
+      cell = "";
+      inQuotes = true;
+    } else if (c === ",") endCell();
+    else if (c === "\n") endRow();
+    else cell += c;
+  }
+  if (inQuotes) {
+    throw new Error(`The file ends inside a quoted cell. Check the quotation marks after row ${rows.length}.`);
+  }
+  endRow();
+  return rows;
+}
+
+function parseCSV(buffer: Buffer): Record<string, string>[] {
+  const [headers, ...lines] = splitCSV(buffer.toString("utf-8"));
+  return lines.map((values) => {
     const row: Record<string, string> = {};
     headers.forEach((h, j) => {
       row[h] = values[j] ?? "";
     });
-    rows.push(row);
-  }
-  return rows;
+    return row;
+  });
 }
 
 function normalizeKey(key: string): string {
@@ -193,6 +202,16 @@ export function validateVendorRow(
     discordId: getString(row.discordId),
   };
   return { ok: true, data };
+}
+
+/**
+ * What "modify" writes: only the cells the file filled in. A blank country in
+ * the file is not a wish for the US that validation defaults it to.
+ */
+export function filledInFields<T extends object>(row: Record<string, unknown>, validated: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(validated).filter(([key]) => getString(row[key]) !== null),
+  ) as Partial<T>;
 }
 
 /**

@@ -4,6 +4,7 @@ import type {
   QuoteLineItem,
   QuotePriceCalculation,
 } from "~/lib/db/schema";
+import { toleranceInInches } from "~/utils/tolerance";
 
 interface QuotePriceCalculatorModalProps {
   isOpen: boolean;
@@ -151,8 +152,21 @@ export default function QuotePriceCalculatorModal({
     setToolpathTouched(false);
   }, []);
 
-  // Load existing calculation or set defaults when part changes
+  // Load the saved calculation or the defaults when the calculator opens or moves
+  // to another part. A page refresh brings the same data as new objects, or the
+  // calculation saved a moment ago; neither may replace what is being typed.
+  const isEdited = useRef(false);
+  const loadedPart = useRef<string | null>(null);
   useEffect(() => {
+    if (!isOpen) {
+      loadedPart.current = null;
+      return;
+    }
+    if (loadedPart.current === currentPart?.id && isEdited.current) return;
+    loadedPart.current = currentPart?.id ?? null;
+    isEdited.current = false;
+
+    resetForm();
     if (existingCalculation) {
       // Load existing calculation values
       setToolpathGrandTotal(existingCalculation.toolpathGrandTotal || "");
@@ -187,19 +201,15 @@ export default function QuotePriceCalculatorModal({
       setToolingCost(existingCalculation.toolingCost || "");
       setShowTooling(!!existingCalculation.toolingCost);
       setNotes(existingCalculation.notes || "");
-      // Reset validation states when loading existing calculation
-      setShowValidation(false);
-      setToolpathTouched(false);
     } else if (currentPart) {
-      // Reset to defaults for new calculation
-      resetForm();
-
       // Set default tolerance multiplier based on part tolerance
       if (currentPart.tolerance) {
-        const tolerance = parseFloat(currentPart.tolerance);
+        const tolerance = toleranceInInches(currentPart.tolerance);
         let defaultMultiplier = 1.0;
 
-        if (tolerance >= 0.01) {
+        if (tolerance === null) {
+          // Unreadable: stay at standard; the form asks to check the multiplier.
+        } else if (tolerance >= 0.01) {
           defaultMultiplier = 0.75;
         } else if (tolerance >= 0.005) {
           defaultMultiplier = 1.0;
@@ -212,7 +222,7 @@ export default function QuotePriceCalculatorModal({
         setToleranceMultiplier(defaultMultiplier);
       }
     }
-  }, [currentPart, existingCalculation, resetForm]);
+  }, [isOpen, currentPart, existingCalculation, resetForm]);
 
   // Calculate prices
   const calculatePrices = useCallback(() => {
@@ -259,11 +269,15 @@ export default function QuotePriceCalculatorModal({
 
   const prices = calculatePrices();
 
-  const handleSave = () => {
+  /** Returns false when nothing was saved. */
+  const handleSave = (): boolean => {
+    // The page drops a save that arrives during another one
+    if (isSaving) return false;
+
     // Validate toolpath grand total
-    if (!toolpathGrandTotal || parseFloat(toolpathGrandTotal) <= 0) {
+    if (!(parseFloat(toolpathGrandTotal) > 0)) {
       setShowValidation(true);
-      return;
+      return false;
     }
 
     const calculation = {
@@ -310,16 +324,11 @@ export default function QuotePriceCalculatorModal({
     if (mode === "singlePart" || partIndex >= quoteParts.length - 1) {
       onClose();
     }
+    return true;
   };
 
   const handleNextPart = () => {
-    // Validate before saving
-    if (!toolpathGrandTotal || parseFloat(toolpathGrandTotal) <= 0) {
-      setShowValidation(true);
-      return;
-    }
-
-    handleSave();
+    if (!handleSave()) return;
     if (partIndex < quoteParts.length - 1) {
       const newIndex = partIndex + 1;
       setPartIndex(newIndex);
@@ -331,13 +340,11 @@ export default function QuotePriceCalculatorModal({
   // Handle Enter key to save and close
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey && e.target instanceof HTMLElement) {
-      // Don't trigger on textarea (which allows Enter for new lines)
-      if (e.target.tagName !== "TEXTAREA") {
+      // Don't trigger on textarea (which allows Enter for new lines) or on
+      // buttons (where Enter presses the button)
+      if (e.target.tagName !== "TEXTAREA" && e.target.tagName !== "BUTTON") {
         e.preventDefault();
-        if (toolpathGrandTotal) {
-          handleSave();
-          onClose();
-        }
+        if (handleSave()) onClose();
       }
     }
   };
@@ -363,6 +370,9 @@ export default function QuotePriceCalculatorModal({
         ref={modalContentRef}
         className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col"
         onKeyDown={handleKeyDown}
+        onChange={() => {
+          isEdited.current = true;
+        }}
         role="dialog"
         aria-modal="true"
         tabIndex={-1}
@@ -638,10 +648,19 @@ export default function QuotePriceCalculatorModal({
               Tolerance Multiplier: {toleranceMultiplier.toFixed(2)}x
               {currentPart?.tolerance && (
                 <span className="ml-2 text-xs text-gray-500">
-                  (Part tolerance: {currentPart.tolerance}&quot;)
+                  (Part tolerance: {currentPart.tolerance}
+                  {/\d$/.test(currentPart.tolerance) && <>&quot;</>})
                 </span>
               )}
             </label>
+            {currentPart?.tolerance &&
+              !existingCalculation &&
+              toleranceInInches(currentPart.tolerance) === null && (
+                <p className="mb-2 text-sm text-amber-700 dark:text-amber-300">
+                  This tolerance could not be read as a number, so no multiplier
+                  was chosen for it. Please check the multiplier.
+                </p>
+              )}
             <input
               type="range"
               min="0.75"
@@ -791,7 +810,10 @@ export default function QuotePriceCalculatorModal({
           <div className="px-6 py-4 flex justify-between items-center">
             <div className="flex items-center gap-4">
               <button
-                onClick={resetForm}
+                onClick={() => {
+                  isEdited.current = true;
+                  resetForm();
+                }}
                 className="px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md"
               >
                 Clear

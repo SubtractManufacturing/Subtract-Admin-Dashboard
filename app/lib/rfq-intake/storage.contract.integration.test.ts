@@ -9,7 +9,7 @@ import {
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
 import { Readable } from "node:stream";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { getS3Client } from "../s3.server";
 import { createAwsRfqStorage } from "./storage.server";
@@ -62,7 +62,7 @@ describe("AWS RFQ storage adapter contract", () => {
     await ensureBucket(INTAKE_BUCKET);
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     await deleteAll(INTAKE_BUCKET, PREFIX);
     await deleteAll(APP_BUCKET, CANONICAL_PREFIX);
   });

@@ -10,8 +10,7 @@ import {
   parts,
 } from "./db/schema";
 import { eq, and } from "drizzle-orm";
-import { getAttachment, deleteAttachment, type AttachmentEventContext } from "./attachments";
-import { deleteFile } from "./s3.server";
+import { getAttachment, deleteAttachmentIfUnlinked, type AttachmentEventContext } from "./attachments";
 import { createEvent } from "./events";
 
 type DrawingDeleteResult =
@@ -54,6 +53,9 @@ export async function deleteQuotePartDrawing(
   if (!attachment) {
     return { ok: false, error: "Drawing not found", status: 404 };
   }
+  if (attachment.isProtected && !eventContext.canDeleteProtected) {
+    return { ok: false, error: "This drawing is protected and cannot be deleted here", status: 403 };
+  }
 
   await db
     .delete(quotePartDrawings)
@@ -64,16 +66,7 @@ export async function deleteQuotePartDrawing(
       )
     );
 
-  try {
-    await deleteFile(attachment.s3Key);
-    if (attachment.thumbnailS3Key) {
-      await deleteFile(attachment.thumbnailS3Key);
-    }
-  } catch (e) {
-    console.error("deleteQuotePartDrawing: S3 delete error:", e);
-  }
-
-  await deleteAttachment(drawingId, eventContext);
+  await deleteAttachmentIfUnlinked(drawingId, eventContext);
 
   await createEvent({
     entityType: "quote",
@@ -130,6 +123,9 @@ export async function deleteOrderPartDrawing(
   if (!attachment) {
     return { ok: false, error: "Drawing not found", status: 404 };
   }
+  if (attachment.isProtected && !eventContext.canDeleteProtected) {
+    return { ok: false, error: "This drawing is protected and cannot be deleted here", status: 403 };
+  }
 
   await db
     .delete(partDrawings)
@@ -140,16 +136,7 @@ export async function deleteOrderPartDrawing(
       )
     );
 
-  try {
-    await deleteFile(attachment.s3Key);
-    if (attachment.thumbnailS3Key) {
-      await deleteFile(attachment.thumbnailS3Key);
-    }
-  } catch (e) {
-    console.error("deleteOrderPartDrawing: S3 delete error:", e);
-  }
-
-  await deleteAttachment(drawingId, eventContext);
+  await deleteAttachmentIfUnlinked(drawingId, eventContext);
 
   await createEvent({
     entityType: "order",

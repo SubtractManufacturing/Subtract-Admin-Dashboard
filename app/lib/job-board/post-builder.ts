@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { jobBoardDiscordFileName } from "./file-names";
 import { formatJobBoardNotifyRoleMention } from "./webhook";
 import {
@@ -38,6 +39,7 @@ function formatJobBoardDeliveryDate(
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: APP_TIMEZONE,
   });
 }
 

@@ -20,6 +20,9 @@ describe("parseQuantity", () => {
     expect(parseQuantity("0")).toBeNull();
     expect(parseQuantity("-2")).toBeNull();
     expect(parseQuantity("x")).toBeNull();
+    expect(parseQuantity("2.5")).toBeNull();
+    expect(parseQuantity("1,000")).toBeNull();
+    expect(parseQuantity("2147483648")).toBeNull();
     expect(parseQuantity(null)).toBeNull();
   });
 });
@@ -42,7 +45,7 @@ describe("parseQuoteLineItemUpdate", () => {
     for (const quantity of ["0", "-1", "abc"]) {
       expect(parseQuoteLineItemUpdate(form({ quantity }), standalone)).toEqual({
         ok: false,
-        error: "Invalid quantity",
+        error: "Quantity must be a whole number of 1 or more",
       });
     }
   });
@@ -53,6 +56,22 @@ describe("parseQuoteLineItemUpdate", () => {
       standalone,
     );
     expect(result).toEqual({ ok: true, value: { quantity: 5, unitPrice: 20 } });
+  });
+
+  it("keeps a total exact that does not divide by the quantity", () => {
+    const result = parseQuoteLineItemUpdate(
+      form({ quantity: "3", totalPrice: "$1,000.00" }),
+      standalone,
+    );
+    expect(result).toEqual({ ok: true, value: { quantity: 3, unitPrice: 1000 / 3 } });
+  });
+
+  it("refuses a line total too large to store", () => {
+    const result = parseQuoteLineItemUpdate(
+      form({ quantity: "1000", unitPrice: "99999999" }),
+      standalone,
+    );
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/too large/) });
   });
 
   it("prefers totalPrice over unitPrice", () => {

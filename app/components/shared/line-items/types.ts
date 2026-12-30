@@ -1,3 +1,4 @@
+import { extendedFromOrderLine, roundMoney } from "~/lib/lineItemPricing";
 import type { LineItemWithPart } from "~/lib/lineItems";
 
 export interface NormalizedDrawing {
@@ -33,7 +34,7 @@ export interface NormalizedLineItem {
   notes?: string;
   quantity: number;
   unitPrice: string;
-  totalPrice?: string;
+  totalPrice: string;
   part?: NormalizedPart;
 }
 
@@ -83,7 +84,7 @@ export function normalizeOrderLineItems(
     notes: lineItem.notes || undefined,
     quantity: lineItem.quantity || 0,
     unitPrice: lineItem.unitPrice || "0",
-    totalPrice: undefined,
+    totalPrice: roundMoney(extendedFromOrderLine(lineItem)).toFixed(2),
     part: part
       ? {
           id: part.id,

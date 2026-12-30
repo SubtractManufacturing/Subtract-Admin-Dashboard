@@ -4,6 +4,7 @@ import Button from "~/components/shared/Button";
 import Modal from "~/components/shared/Modal";
 import { CARRIERS, detectCarrier } from "~/lib/carriers";
 import { CarrierBadge } from "~/components/orders/CarrierBadge";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 
 export type OrderTrackingActionData = {
   error?: string;
@@ -98,6 +99,7 @@ export default function OrderTrackingModal({
   );
   const [showOverrideConfirm, setShowOverrideConfirm] = useState(false);
   const [hasSubmitted, setHasSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const isSubmitting = fetcher.state !== "idle";
 
   // Per-row debounce timers for carrier auto-detection
@@ -110,7 +112,9 @@ export default function OrderTrackingModal({
     setRows(buildInitialRows(existingTrackingNumbers));
     setShowOverrideConfirm(false);
     setHasSubmitted(false);
-  }, [isOpen, existingTrackingNumbers]);
+    setSubmitError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a page refresh must not discard unsaved rows
+  }, [isOpen]);
 
   // Clean up all debounce timers when modal closes
   useEffect(() => {
@@ -120,16 +124,12 @@ export default function OrderTrackingModal({
     timers.clear();
   }, [isOpen]);
 
-  useEffect(() => {
-    if (
-      isOpen &&
-      hasSubmitted &&
-      fetcher.state === "idle" &&
-      fetcher.data?.success
-    ) {
-      onClose();
-    }
-  }, [fetcher.data, fetcher.state, hasSubmitted, isOpen, onClose]);
+  // The order page ships through the same fetcher while this dialog is closed.
+  useFetcherResult(fetcher, (data) => {
+    if (!isOpen) return;
+    if (data.success) onClose();
+    else setSubmitError(data.error ?? "Tracking numbers could not be saved.");
+  });
 
   const activeRows = useMemo(() => rows.filter((row) => !row.deleted), [rows]);
 
@@ -317,6 +317,7 @@ export default function OrderTrackingModal({
       formData.append("skipTrackingOverride", "true");
     }
 
+    setSubmitError(null);
     fetcher.submit(formData, { method: "post" });
     setShowOverrideConfirm(false);
   };
@@ -330,7 +331,7 @@ export default function OrderTrackingModal({
     <>
       <Modal
         isOpen={isOpen}
-        onClose={onClose}
+        onClose={isSubmitting ? () => undefined : onClose}
         title={mode === "advance" ? "Ship Order" : "Tracking Numbers"}
         size="lg"
       >
@@ -347,9 +348,9 @@ export default function OrderTrackingModal({
             </div>
           )}
 
-          {hasSubmitted && fetcher.data?.error && (
-            <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
-              {fetcher.data.error}
+          {submitError && (
+            <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+              {submitError}
             </div>
           )}
 
@@ -381,6 +382,7 @@ export default function OrderTrackingModal({
                     }
                     disabled={row.deleted || disabled || isSubmitting}
                     placeholder="Enter tracking number"
+                    aria-label="Tracking number"
                     className={`min-w-0 flex-1 rounded-md border px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:cursor-not-allowed dark:bg-gray-700 dark:text-gray-100 ${
                       row.deleted
                         ? "border-red-200 bg-red-50 text-red-700 line-through dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
@@ -403,6 +405,7 @@ export default function OrderTrackingModal({
                         </div>
                       ) : (
                         <select
+                          aria-label="Carrier"
                           value={row.carrier}
                           onChange={(event) =>
                             updateRowCarrier(row.localId, event.target.value)
@@ -438,6 +441,7 @@ export default function OrderTrackingModal({
                       }
                       disabled={disabled || isSubmitting}
                       placeholder="Carrier name"
+                      aria-label="Carrier name"
                       className={`min-w-0 w-[130px] rounded-md border px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:cursor-not-allowed dark:bg-gray-700 dark:text-gray-100 ${
                         rowsWithCarrierError.has(row.localId) &&
                         !row.customCarrierName.trim()

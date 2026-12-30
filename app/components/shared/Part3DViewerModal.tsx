@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { Part3DViewer } from "~/components/shared/Part3DViewer";
 import { PartAssetAdminTrigger } from "~/components/admin/PartAssetAdminFlyout";
 import {
@@ -8,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useFetcher } from "@remix-run/react";
+import { useBodyScrollLock } from "~/hooks/useBodyScrollLock";
 import { useDownload } from "~/hooks/useDownload";
 
 // Extensions supported by the mesh conversion pipeline (must match conversion-service.server.ts)
@@ -251,24 +253,7 @@ export function Part3DViewerModal({
     }
   }, [restoreFetcher.state, restoreFetcher.data, onRevisionComplete, onClose]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const isNestedModal = document.body.style.overflow === "hidden";
-    const originalOverflow = !isNestedModal
-      ? document.body.style.overflow
-      : null;
-
-    if (!isNestedModal) {
-      document.body.style.overflow = "hidden";
-    }
-
-    return () => {
-      if (!isNestedModal && originalOverflow !== null) {
-        document.body.style.overflow = originalOverflow;
-      }
-    };
-  }, [isOpen]);
+  useBodyScrollLock(isOpen);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -330,7 +315,7 @@ export function Part3DViewerModal({
     if (diffMins < 60) return `${diffMins}m ago`;
     if (diffHours < 24) return `${diffHours}h ago`;
     if (diffDays < 7) return `${diffDays}d ago`;
-    return date.toLocaleDateString();
+    return date.toLocaleDateString("en-US", { timeZone: APP_TIMEZONE });
   };
 
   if (!isOpen) return null;

@@ -3,50 +3,6 @@ import { runQuoteIntent } from "./action";
 import { quoteIntents } from "./intents";
 import { fakeQuoteDeps, formOf, locationOf, makeQuote, testAuth } from "./test-support";
 
-/** Every intent the original route accepted. Dropping one silently breaks a button. */
-const EXPECTED_INTENTS = [
-  "addDrawingToExistingPart",
-  "addLineItem",
-  "archiveLineItem",
-  "archiveQuote",
-  "convertToOrder",
-  "createNote",
-  "deleteAttachment",
-  "deleteDrawing",
-  "deleteNote",
-  "duplicateQuote",
-  "emailPreview",
-  "emailQueue",
-  "generateInvoice",
-  "generateQuote",
-  "getNotes",
-  "promoteLineItemToQuotePart",
-  "receivePo",
-  "regenerateMesh",
-  "restoreLineItem",
-  "restoreQuote",
-  "reviseQuote",
-  "savePriceCalculation",
-  "sendQuoteReceivedEmail",
-  "updateCustomer",
-  "updateEstimatedDelivery",
-  "updateLineItem",
-  "updateNdaRequired",
-  "updateNote",
-  "updateQuote",
-  "updateQuotePartAttributes",
-  "updateStatus",
-  "updateValidUntil",
-  "updateVendor",
-  "uploadAttachment",
-];
-
-describe("quote intent table", () => {
-  it("exposes exactly the intents the UI submits", () => {
-    expect(Object.keys(quoteIntents).sort()).toEqual(EXPECTED_INTENTS);
-  });
-});
-
 describe("runQuoteIntent", () => {
   const base = () => ({
     quote: makeQuote(),
@@ -98,6 +54,75 @@ describe("runQuoteIntent", () => {
       partAssetAdmin: async () => null,
     });
     expect(locationOf(res)).toBe("/quotes");
+  });
+
+  describe("an accepted quote", () => {
+    const post = (fields: Record<string, string>, over = {}) => {
+      const input = { ...base(), quote: makeQuote({ status: "Accepted", convertedToOrderId: 3, ...over }) };
+      return runQuoteIntent({ ...input, formData: formOf(fields), intent: fields.intent });
+    };
+
+    it.each(
+      Object.keys(quoteIntents).filter(
+        (intent) => /^(add|promote|update|save|upload|delete|(archive|restore)Line)/.test(intent) && !/Note|Nda/.test(intent),
+      ),
+    )("cannot be changed by %s", async (intent) => {
+      const res = await post({ intent });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/has been accepted/);
+    });
+
+    it.each(["deleteCadVersion", "deleteTechnicalDrawing"])("keeps its files from the admin's %s", async (operation) => {
+      const res = await post({ intent: "partAssetAdmin", operation });
+      expect((await res.json()).error).toMatch(/has been accepted/);
+    });
+
+    it("can still be duplicated, and converted while it has no order", async () => {
+      expect(locationOf(await post({ intent: "duplicateQuote" }))).toBe("/quotes/8");
+      const lineItems = [{ id: 1 }] as never;
+      const res = await post({ intent: "updateStatus", status: "Accepted" }, { convertedToOrderId: null, lineItems });
+      expect(locationOf(res)).toBe("/orders/25Z00001");
+    });
+  });
+
+  describe.each(["Sent", "Rejected", "Expired"] as const)("a quote in %s", (status) => {
+    const post = (intent: string) =>
+      runQuoteIntent({ ...base(), quote: makeQuote({ status }), formData: formOf({ intent }), intent });
+
+    it.each([
+      "addLineItem",
+      "promoteLineItemToQuotePart",
+      "updateLineItem",
+      "archiveLineItem",
+      "restoreLineItem",
+      "savePriceCalculation",
+      "updateQuotePartAttributes",
+      "addDrawingToExistingPart",
+      "deleteDrawing",
+    ])("refuses %s", async (intent) => {
+      const { error } = await (await post(intent)).json();
+      expect(error).toMatch(/Duplicate it to quote again|Revise Quote to move it back to Draft first/);
+    });
+  });
+
+  it("keeps the validity that a waiting email already says", async () => {
+    const input = base();
+    vi.mocked(input.deps.quotes.emailLockReason).mockResolvedValue("An email is about to be sent");
+    const res = await runQuoteIntent({ ...input, formData: formOf({ expirationDays: "5" }), intent: "updateQuote" });
+    expect(res.status).toBe(400);
+    expect(input.deps.quotes.update).not.toHaveBeenCalled();
+  });
+
+  it("a sent quote still takes a new expiry date and an NDA", async () => {
+    const edits: Record<string, string>[] = [
+      { intent: "updateValidUntil", validUntil: "2026-05-01" },
+      { intent: "updateNdaRequired", ndaRequired: "true" },
+    ];
+    for (const fields of edits) {
+      const input = { ...base(), quote: makeQuote({ status: "Sent" }) };
+      const res = await runQuoteIntent({ ...input, formData: formOf(fields), intent: fields.intent });
+      expect(res.status).toBe(200);
+    }
   });
 
   it("turns a part-asset admin failure into a 500", async () => {

@@ -3,10 +3,7 @@
  * to an existing line, edit, archive and restore.
  */
 import { json } from "@remix-run/node";
-import {
-  parseUnitPriceInput,
-  quotePositiveSubtotalExcluding,
-} from "~/lib/lineItemPricing";
+import { priceLine, quotePositiveSubtotalExcluding } from "~/lib/lineItemPricing";
 import {
   badRequest,
   notFound,
@@ -15,8 +12,10 @@ import {
 } from "~/lib/route-actions/core";
 import { ensureDraft, redirectToQuote, type QuoteCtx } from "../context";
 import {
+  exactUnitPrice,
   parseQuantity,
   parseQuoteLineItemUpdate,
+  QUANTITY_ERROR,
   readNewQuoteLineItemFields,
 } from "../line-item-form";
 import { createQuotePartFromUpload } from "../part-intake";
@@ -28,6 +27,9 @@ type Ctx = QuoteCtx<
     "quotes" | "lineItems" | "parts" | "files" | "events" | "drawingUploads" | "ids"
   >
 >;
+
+const NOT_SAVED =
+  "The line item was not saved. The quote may be too large or may have changed: reload the page and try again.";
 
 const toId = (raw: FormDataEntryValue | null): number | null => {
   if (raw === null || raw === "") return null;
@@ -47,7 +49,7 @@ async function addOrPromoteLineItem(
   await ensureDraft(ctx);
 
   const fields = readNewQuoteLineItemFields(formData);
-  if (!fields.name || !fields.quantity || !fields.unitPrice) {
+  if (!fields.name || !fields.quantity || !(fields.totalPrice || fields.unitPrice)) {
     return badRequest("Missing required fields");
   }
 
@@ -74,25 +76,26 @@ async function addOrPromoteLineItem(
     }
   }
 
+  let quotePartId: string | null = null;
   try {
     // Validate quantity and price before any file is stored or part created,
     // so a typo cannot leave an orphaned part behind.
     const quantity = parseQuantity(fields.quantity);
-    if (quantity === null) return badRequest("Invalid quantity");
+    if (quantity === null) return badRequest(QUANTITY_ERROR);
 
     const positiveSubtotal = promote
       ? 0
       : quotePositiveSubtotalExcluding(
-          await ctx.deps.lineItems.list(ctx.quote.id, "all"),
+          await ctx.deps.lineItems.list(ctx.quote.id, "active"),
         );
-    const unit = parseUnitPriceInput(fields.unitPrice, {
-      quantity,
-      positiveSubtotal,
-      isPartLinked: promote || !!file,
-    });
-    if (!unit.ok) return badRequest(unit.error);
+    const price = priceLine(
+      fields.totalPrice
+        ? { totalPrice: fields.totalPrice }
+        : { unitPrice: fields.unitPrice },
+      { quantity, positiveSubtotal, isPartLinked: promote || !!file },
+    );
+    if (!price.ok) return badRequest(price.error);
 
-    let quotePartId: string | null = null;
     if (file) {
       const created = await createQuotePartFromUpload(ctx, file, fields, formData);
       if (!created.ok) return created.response;
@@ -100,15 +103,17 @@ async function addOrPromoteLineItem(
     }
 
     if (promote && promoteLineItemId !== null) {
-      await ctx.deps.lineItems.linkToPart(promoteLineItemId, {
+      await ctx.deps.lineItems.linkToPart(promoteLineItemId, ctx.quote.id, {
         quotePartId,
         name: fields.name.trim() || null,
         description: fields.description.trim() || null,
         notes: fields.notes.trim() || null,
         quantity,
-        unitPrice: unit.unitPrice.toFixed(2),
-        totalPrice: (quantity * unit.unitPrice).toFixed(2),
+        unitPrice: price.unitPrice,
+        totalPrice: price.totalPrice,
       });
+      const linkedPartId = quotePartId;
+      quotePartId = null; // In use from here on, whatever fails next.
       await ctx.deps.events.create({
         entityType: "quote",
         entityId: String(ctx.quote.id),
@@ -118,29 +123,35 @@ async function addOrPromoteLineItem(
         description: `Attached a manufacturing part to line item ${
           fields.name.trim() || promoteLineItemId
         }`,
-        metadata: { lineItemId: promoteLineItemId, quotePartId },
+        metadata: { lineItemId: promoteLineItemId, quotePartId: linkedPartId },
         userId: ctx.actor.userId,
         userEmail: ctx.actor.userEmail,
-      });
+      }).catch((error) => console.error("Error recording the linked part:", error));
     } else {
-      await ctx.deps.lineItems.create(
+      const created = await ctx.deps.lineItems.create(
         ctx.quote.id,
         {
           quotePartId: quotePartId || undefined,
           name: fields.name || undefined,
           quantity,
-          unitPrice: unit.unitPrice,
+          unitPrice: exactUnitPrice(price, quantity),
           description: fields.description || undefined,
           notes: fields.notes || undefined,
         },
         ctx.actor,
       );
+      if (!created) {
+        if (quotePartId) await ctx.deps.parts.archive(quotePartId);
+        return badRequest(NOT_SAVED);
+      }
     }
 
+    quotePartId = null; // Its line is saved.
     await ctx.deps.quotes.recalculateTotals(ctx.quote.id);
     return redirectToQuote(ctx.quote);
   } catch (error) {
     console.error("Error adding line item:", error);
+    if (quotePartId) await ctx.deps.parts.archive(quotePartId);
     return serverError("Failed to add line item");
   }
 }
@@ -171,7 +182,8 @@ export const lineItemIntents: IntentTable<Ctx> = {
     });
     if (!parsed.ok) return badRequest(parsed.error);
 
-    await ctx.deps.lineItems.update(lineItemId, parsed.value, ctx.actor);
+    const updated = await ctx.deps.lineItems.update(lineItemId, parsed.value, ctx.actor);
+    if (!updated) return badRequest(NOT_SAVED);
     const totals = await ctx.deps.quotes.recalculateTotals(ctx.quote.id);
     return json({ success: true, totals });
   },

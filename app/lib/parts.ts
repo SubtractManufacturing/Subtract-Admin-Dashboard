@@ -6,7 +6,7 @@ import type { Part } from "./db/schema.js"
 import { detectFileFormat, isConversionEnabled } from "./conversion-service.server.js"
 import { convertPartToMesh } from "./mesh-converter.server.js"
 import { createEvent } from "./events.js"
-import { getDownloadUrl } from "./s3.server.js"
+import { extractS3Key, getDownloadUrl } from "./s3.server.js"
 
 export type { Part }
 
@@ -349,7 +349,9 @@ export async function getPartMeshUrl(partId: string): Promise<{ url: string } | 
     const meshUrl = part.partMeshUrl
 
     // Handle different URL formats
-    if (meshUrl.includes("/storage/v1/")) {
+    if (!meshUrl.startsWith("http")) {
+      key = extractS3Key(meshUrl)
+    } else if (meshUrl.includes("/storage/v1/")) {
       // Supabase storage URL format
       const urlParts = meshUrl.split("/storage/v1/s3/")
       if (urlParts[1]) {

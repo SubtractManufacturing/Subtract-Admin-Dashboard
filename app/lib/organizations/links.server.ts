@@ -19,6 +19,15 @@ export async function legacyIdFor(
   return row.legacyId;
 }
 
+/**
+ * Lock a customer account before writing rows that point at it. The insert's
+ * foreign key takes a weaker lock and copying the addresses then asks for this
+ * one, so two writes for one customer would deadlock.
+ */
+export async function lockCustomerAccount(tx: Tx, id: string) {
+  await tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, id)).for("update");
+}
+
 type Links = {
   customerAccountId?: string | null;
   vendorAccountId?: string | null;
@@ -81,6 +90,8 @@ export async function saveLinks<T extends Linked>(
     const table = entity === "orders" ? orders : quotes;
     const [previous] = id === null ? [] : await tx.select({ customer: table.customerAccountId })
       .from(table).where(eq(table.id, Number(id))).for("update");
+    if (request.customerAccountId && request.customerAccountId !== previous?.customer)
+      await lockCustomerAccount(tx, request.customerAccountId);
     const result = await write({});
     const row = result[0];
     if (row && (!previous || previous.customer !== row.customerAccountId)) {

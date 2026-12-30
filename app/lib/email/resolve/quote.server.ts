@@ -13,6 +13,7 @@ import {
 } from "./formatters";
 import {
   addBusinessDays,
+  endOfAppCalendarDay,
   formatLeadTimeBusinessDays,
   startOfTodayInAppTz,
 } from "~/lib/business-days";
@@ -167,8 +168,14 @@ export async function resolveQuoteTokens(entityId: string): Promise<ResolvedToke
     tokens.paymentLinkUrl = quote.stripePaymentLinkUrl;
   }
 
-  if (quote.validUntil) {
-    const formatted = formatDate(quote.validUntil);
+  // Sending starts the validity anew, so on an unsent quote a stored date is
+  // left over from before it was revised (see updateQuote).
+  const validUntil =
+    quote.status === "RFQ" || quote.status === "Draft"
+      ? endOfAppCalendarDay(new Date(), quote.expirationDays || 14)
+      : quote.validUntil;
+  if (validUntil) {
+    const formatted = formatDate(validUntil);
     if (formatted) tokens.validUntil = formatted;
   }
 

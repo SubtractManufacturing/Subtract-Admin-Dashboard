@@ -79,10 +79,8 @@ export const attachmentIntents: IntentTable<Ctx> = {
     );
     if (!onOrder) return notFound("Attachment not found on this Order");
 
-    // Unlink first so a failed file delete cannot leave a dangling link.
     await ctx.deps.attachments.unlinkFromOrder(ctx.order.id, attachmentId, actor);
-    await ctx.deps.files.delete(onOrder.s3Key);
-    await ctx.deps.attachments.delete(attachmentId, actor);
+    await ctx.deps.attachments.deleteIfUnlinked(attachmentId, actor);
 
     return redirect(orderHref(ctx.order));
   },

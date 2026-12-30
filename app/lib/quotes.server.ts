@@ -9,6 +9,11 @@ export type TransitionResult =
   | { success: true }
   | { success: false; error: string };
 
+const NOT_SENT: TransitionResult = {
+  success: false,
+  error: "The quote was not marked as sent. Reload the page and try again.",
+};
+
 export async function validateQuoteCanBeSent(
   quoteId: number
 ): Promise<TransitionResult> {
@@ -36,8 +41,9 @@ export async function validateQuoteCanBeSent(
 /** Creates or reuses an active Stripe payment link without changing quote status (e.g. before rendering send-email). */
 export async function ensureQuoteStripePaymentLink(
   quoteId: number,
-  eventContext: QuoteEventContext
-): Promise<TransitionResult> {
+  eventContext: QuoteEventContext,
+  isRetry = false
+): Promise<TransitionResult & { linkTotal?: string | null }> {
   const stripeOn = await isStripePaymentLinksEnabled();
   if (!stripeOn) {
     return { success: true };
@@ -73,7 +79,7 @@ export async function ensureQuoteStripePaymentLink(
       if (
         await paymentLinkMatchesTotal(quote.stripePaymentLinkId, quote.total!)
       ) {
-        return { success: true };
+        return { success: true, linkTotal: quote.total };
       }
       await deactivateQuotePaymentLink(quote.stripePaymentLinkId);
     } catch (e) {
@@ -83,7 +89,9 @@ export async function ensureQuoteStripePaymentLink(
         error: `Could not verify the existing payment link: ${msg}`,
       };
     }
-    await updateQuote(quoteId, { stripePaymentLinkActive: false }, eventContext);
+    await updateQuote(quoteId, { stripePaymentLinkActive: false }, eventContext, {
+      stripePaymentLinkId: quote.stripePaymentLinkId,
+    });
   }
 
   let paymentLink: { url: string; id: string };
@@ -107,17 +115,27 @@ export async function ensureQuoteStripePaymentLink(
       stripePaymentLinkActive: true,
       rejectionReason: null,
     },
-    eventContext
+    eventContext,
+    // While Stripe made the link, the quote may have been repriced or have got
+    // another link, which may already be in an email.
+    { total: quote.total, stripePaymentLinkId: quote.stripePaymentLinkId }
   );
   if (!updated) {
+    await deactivateQuotePaymentLink(paymentLink.id).catch((error) =>
+      console.error(`Could not retire unused payment link ${paymentLink.id}:`, error),
+    );
+    // Start over once: that checks what the stored link charges.
+    if (!isRetry) return ensureQuoteStripePaymentLink(quoteId, eventContext, true);
     return { success: false, error: "Failed to save payment link" };
   }
-  return { success: true };
+  return { success: true, linkTotal: quote.total };
 }
 
 export async function transitionQuoteToSent(
   quoteId: number,
-  eventContext: QuoteEventContext
+  eventContext: QuoteEventContext,
+  /** What the quote's payment link charges: refuse when the total changed since. */
+  linkTotal?: string | null
 ): Promise<TransitionResult> {
   const preflight = await validateQuoteCanBeSent(quoteId);
   if (!preflight.success) {
@@ -143,7 +161,7 @@ export async function transitionQuoteToSent(
         totalDollars: quote.total!,
         customerId: quote.customerAccountId,
       });
-      await updateQuote(
+      const sent = await updateQuote(
         quoteId,
         {
           status: "Sent",
@@ -152,18 +170,20 @@ export async function transitionQuoteToSent(
           stripePaymentLinkActive: true,
           rejectionReason: null,
         },
-        eventContext
+        eventContext,
+        { total: linkTotal ?? quote.total }
       );
-      return { success: true };
+      return sent ? { success: true } : NOT_SENT;
     }
   }
 
-  await updateQuote(
+  const sent = await updateQuote(
     quoteId,
     { status: "Sent", rejectionReason: null },
-    eventContext
+    eventContext,
+    { total: linkTotal ?? quote.total }
   );
-  return { success: true };
+  return sent ? { success: true } : NOT_SENT;
 }
 
 /**
@@ -221,7 +241,7 @@ export async function revertQuoteAfterPendingEmailRejection(
     previousStatus = "Draft";
   }
 
-  await updateQuote(
+  const reverted = await updateQuote(
     quoteId,
     {
       status: previousStatus,
@@ -229,5 +249,7 @@ export async function revertQuoteAfterPendingEmailRejection(
     },
     eventContext,
   );
-  return { success: true };
+  return reverted
+    ? { success: true }
+    : { success: false, error: "The quote could not be returned to " + previousStatus };
 }

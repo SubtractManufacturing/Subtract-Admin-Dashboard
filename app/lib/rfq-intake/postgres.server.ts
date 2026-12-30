@@ -36,6 +36,29 @@ function rfqImportFailureTitle(receiptNumber: string | null, receiptKey: string)
     : `RFQ import failed: ${receiptKey}`;
 }
 
+type LedgerTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** A receipt number belongs to the first intake package that used it. */
+async function isReceiptNumberTaken(
+  tx: LedgerTransaction,
+  receiptNumber: string,
+  receiptKey: string,
+): Promise<boolean> {
+  const [owner] = await tx
+    .select({ receiptKey: rfqImportLedger.receiptKey })
+    .from(rfqImportLedger)
+    .where(eq(rfqImportLedger.receiptNumber, receiptNumber))
+    .limit(1);
+  return owner !== undefined && owner.receiptKey !== receiptKey;
+}
+
+function receiptNumberReusedError() {
+  return new IntakeValidationError(
+    "Receipt number was reused by a different intake package",
+    "security",
+  );
+}
+
 export async function getRfqLedgerSummaries(
   receiptKeys: string[],
 ): Promise<Map<string, ImportLedgerSummary>> {
@@ -122,6 +145,13 @@ export function createPostgresRfqPersistence(input: {
         .where(eq(rfqImportLedger.receiptKey, receipt.receiptKey))
         .for("update")
         .limit(1);
+      if (
+        !ledger?.receiptNumber &&
+        receipt.receiptNumber &&
+        (await isReceiptNumberTaken(tx, receipt.receiptNumber, receipt.receiptKey))
+      ) {
+        throw receiptNumberReusedError();
+      }
       if (!ledger) {
         const inserted = await tx
           .insert(rfqImportLedger)
@@ -141,17 +171,6 @@ export function createPostgresRfqPersistence(input: {
           .for("update")
           .limit(1);
       } else if (!ledger.receiptNumber && receipt.receiptNumber) {
-        const [receiptNumberOwner] = await tx
-          .select({ id: rfqImportLedger.id })
-          .from(rfqImportLedger)
-          .where(eq(rfqImportLedger.receiptNumber, receipt.receiptNumber))
-          .limit(1);
-        if (receiptNumberOwner && receiptNumberOwner.id !== ledger.id) {
-          throw new IntakeValidationError(
-            "Receipt number was reused by a different intake package",
-            "security",
-          );
-        }
         [ledger] = await tx
           .update(rfqImportLedger)
           .set({
@@ -164,10 +183,7 @@ export function createPostgresRfqPersistence(input: {
       }
       if (!ledger) throw new Error("RFQ import ledger claim failed");
       if (ledger.receiptKey !== receipt.receiptKey || ledger.sessionId !== receipt.sessionId) {
-        throw new IntakeValidationError(
-          "Receipt number was reused by a different intake package",
-          "security",
-        );
+        throw receiptNumberReusedError();
       }
       let receivedEventId: string | null = null;
       if (createdLedger) {
@@ -482,27 +498,23 @@ export function createPostgresRfqPersistence(input: {
         .where(eq(rfqImportLedger.receiptKey, input.receipt.receiptKey))
         .for("update")
         .limit(1);
+      // The number stays with the package that used it first. The failure is still
+      // recorded, without the number, so that staff see the request.
+      const ownReceiptNumber =
+        input.receipt.receiptNumber &&
+        !ledger?.receiptNumber &&
+        (await isReceiptNumberTaken(
+          tx,
+          input.receipt.receiptNumber,
+          input.receipt.receiptKey,
+        ))
+          ? null
+          : input.receipt.receiptNumber;
       if (!ledger) {
-        if (input.receipt.receiptNumber) {
-          const [receiptNumberOwner] = await tx
-            .select({ receiptKey: rfqImportLedger.receiptKey })
-            .from(rfqImportLedger)
-            .where(eq(rfqImportLedger.receiptNumber, input.receipt.receiptNumber))
-            .limit(1);
-          if (
-            receiptNumberOwner &&
-            receiptNumberOwner.receiptKey !== input.receipt.receiptKey
-          ) {
-            throw new IntakeValidationError(
-              "Receipt number was reused by a different intake package",
-              "security",
-            );
-          }
-        }
         const inserted = await tx
           .insert(rfqImportLedger)
           .values({
-            receiptNumber: input.receipt.receiptNumber,
+            receiptNumber: ownReceiptNumber,
             sessionId: input.receipt.sessionId,
             receiptKey: input.receipt.receiptKey,
             status: "pending",
@@ -560,7 +572,7 @@ export function createPostgresRfqPersistence(input: {
           status: input.nextAttemptAt ? "retry_scheduled" : "permanent_failure",
           attemptCount: input.attemptCount,
           processingStartedAt: null,
-          receiptNumber: knownReceiptNumber,
+          receiptNumber: ledger.receiptNumber ?? ownReceiptNumber,
           firstFailureAt: ledger.firstFailureAt ?? input.now,
           lastFailureAt: input.now,
           nextAttemptAt: input.nextAttemptAt,
@@ -709,7 +721,9 @@ export async function resetRfqImportForRetryByReceiptKey(
   const [updated] = await db
     .update(rfqImportLedger)
     .set({
-      status: "pending",
+      // Once the Quote exists only the source files are left to remove; importing
+      // again would fail on the Quote that is already there.
+      status: sql`case when ${rfqImportLedger.quoteId} is null then 'pending' else 'cleanup_pending' end::${sql.raw(rfqImportLedger.status.getSQLType())}`,
       attemptCount: 0,
       processingStartedAt: null,
       nextAttemptAt: now,
@@ -717,7 +731,21 @@ export async function resetRfqImportForRetryByReceiptKey(
       errorDetail: null,
       updatedAt: now,
     })
-    .where(eq(rfqImportLedger.receiptKey, receiptKey))
+    .where(
+      and(
+        eq(rfqImportLedger.receiptKey, receiptKey),
+        // Resetting a running import would let a second one start next to it.
+        inArray(rfqImportLedger.status, ["retry_scheduled", "permanent_failure"]),
+      ),
+    )
     .returning({ receiptKey: rfqImportLedger.receiptKey });
-  return updated?.receiptKey ?? null;
+  if (updated) return updated.receiptKey;
+
+  // Pending, running, cleaning up or done: queueing the receipt again is enough.
+  const [existing] = await db
+    .select({ receiptKey: rfqImportLedger.receiptKey })
+    .from(rfqImportLedger)
+    .where(eq(rfqImportLedger.receiptKey, receiptKey))
+    .limit(1);
+  return existing?.receiptKey ?? null;
 }

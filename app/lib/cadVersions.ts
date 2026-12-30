@@ -7,10 +7,11 @@
  */
 
 import { db } from "./db";
-import { cadFileVersions, type CadFileVersion } from "./db/schema";
-import { eq, and, desc } from "drizzle-orm";
-import { deleteFile, extractS3Key } from "./s3.server";
+import { cadFileVersions, parts, quoteParts, quotes, type CadFileVersion } from "./db/schema";
+import { eq, and, desc, sql } from "drizzle-orm";
+import { deleteUnreferencedFile } from "./attachments";
 import { createEvent } from "./events";
+import { ACCEPTED_QUOTE_ERROR, isQuoteAccepted } from "./quote-detail/acceptance";
 
 export type CadEntityType = "quote_part" | "part";
 
@@ -19,6 +20,49 @@ export interface CreateCadVersionInput {
   fileName: string;
   fileSize: number;
   contentType: string;
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Runs a change of one entity's version list after any other such change has finished. */
+function changeVersions<T>(
+  entityType: string,
+  entityId: string,
+  change: (tx: Tx) => Promise<T>
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`cad-versions:${entityType}:${entityId}`}))`
+    );
+    return change(tx);
+  });
+}
+
+/**
+ * Puts a new current version on its part in the same transaction, so the part
+ * always has the file its history calls current. Accepting a quote locks it too:
+ * the order gets either this file or none of the change, and "pending" keeps the
+ * quote from being accepted before the mesh is remade.
+ */
+async function putOnPart(tx: Tx, entityType: string, partId: string, s3Key: string): Promise<void> {
+  if (entityType === "part") {
+    await tx
+      .update(parts)
+      .set({ partFileUrl: s3Key, meshConversionStatus: "pending", updatedAt: new Date() })
+      .where(eq(parts.id, partId));
+    return;
+  }
+  const [quote] = await tx
+    .select({ status: quotes.status, convertedToOrderId: quotes.convertedToOrderId })
+    .from(quotes)
+    .innerJoin(quoteParts, eq(quoteParts.quoteId, quotes.id))
+    .where(eq(quoteParts.id, partId))
+    .for("update", { of: quotes });
+  if (quote && isQuoteAccepted(quote)) throw new Error(ACCEPTED_QUOTE_ERROR);
+  await tx
+    .update(quoteParts)
+    .set({ partFileUrl: s3Key, conversionStatus: "pending", updatedAt: new Date() })
+    .where(eq(quoteParts.id, partId));
 }
 
 /**
@@ -57,6 +101,7 @@ export async function getCurrentCadVersion(
         eq(cadFileVersions.isCurrentVersion, true)
       )
     )
+    .orderBy(desc(cadFileVersions.version))
     .limit(1);
   return version;
 }
@@ -84,39 +129,45 @@ export async function createCadVersion(
   uploadedByEmail: string,
   notes?: string
 ): Promise<CadFileVersion> {
-  // Get next version number
-  const nextVersion = (await getLatestVersionNumber(entityType, entityId)) + 1;
-
-  // Unset current flag on all existing versions
-  await db
-    .update(cadFileVersions)
-    .set({ isCurrentVersion: false })
-    .where(
-      and(
-        eq(cadFileVersions.entityType, entityType),
-        eq(cadFileVersions.entityId, entityId)
-      )
+  return changeVersions(entityType, entityId, async (tx) => {
+    const ofEntity = and(
+      eq(cadFileVersions.entityType, entityType),
+      eq(cadFileVersions.entityId, entityId)
     );
+    const [latest] = await tx
+      .select({ version: cadFileVersions.version })
+      .from(cadFileVersions)
+      .where(ofEntity)
+      .orderBy(desc(cadFileVersions.version))
+      .limit(1);
 
-  // Insert new version as current
-  const [newVersion] = await db
-    .insert(cadFileVersions)
-    .values({
-      entityType,
-      entityId,
-      version: nextVersion,
-      isCurrentVersion: true,
-      s3Key: file.s3Key,
-      fileName: file.fileName,
-      fileSize: file.fileSize,
-      contentType: file.contentType,
-      uploadedBy,
-      uploadedByEmail,
-      notes,
-    })
-    .returning();
+    // Unset current flag on all existing versions
+    await tx
+      .update(cadFileVersions)
+      .set({ isCurrentVersion: false })
+      .where(ofEntity);
 
-  return newVersion;
+    // Insert new version as current
+    const [newVersion] = await tx
+      .insert(cadFileVersions)
+      .values({
+        entityType,
+        entityId,
+        version: (latest?.version ?? 0) + 1,
+        isCurrentVersion: true,
+        s3Key: file.s3Key,
+        fileName: file.fileName,
+        fileSize: file.fileSize,
+        contentType: file.contentType,
+        uploadedBy,
+        uploadedByEmail,
+        notes,
+      })
+      .returning();
+
+    await putOnPart(tx, entityType, entityId, file.s3Key);
+    return newVersion;
+  });
 }
 
 /**
@@ -138,25 +189,31 @@ export async function restoreVersion(
     throw new Error("Version not found");
   }
 
-  // Unset current flag on all versions for this entity
-  await db
-    .update(cadFileVersions)
-    .set({ isCurrentVersion: false })
-    .where(
-      and(
-        eq(cadFileVersions.entityType, versionToRestore.entityType),
-        eq(cadFileVersions.entityId, versionToRestore.entityId)
-      )
-    );
+  const { entityType, entityId } = versionToRestore;
+  return changeVersions(entityType, entityId, async (tx) => {
+    // Unset current flag on all versions for this entity
+    await tx
+      .update(cadFileVersions)
+      .set({ isCurrentVersion: false })
+      .where(
+        and(
+          eq(cadFileVersions.entityType, entityType),
+          eq(cadFileVersions.entityId, entityId)
+        )
+      );
 
-  // Set restored version as current
-  const [updatedVersion] = await db
-    .update(cadFileVersions)
-    .set({ isCurrentVersion: true })
-    .where(eq(cadFileVersions.id, versionId))
-    .returning();
+    // Set restored version as current
+    const [updatedVersion] = await tx
+      .update(cadFileVersions)
+      .set({ isCurrentVersion: true })
+      .where(eq(cadFileVersions.id, versionId))
+      .returning();
 
-  return updatedVersion;
+    // Deleted since it was read: throwing brings the current version back.
+    if (!updatedVersion) throw new Error("Version not found");
+    await putOnPart(tx, entityType, entityId, updatedVersion.s3Key);
+    return updatedVersion;
+  });
 }
 
 /**
@@ -190,7 +247,17 @@ export async function deleteCadVersion(
   if (!version) {
     return { ok: false, error: "Version not found", status: 404 };
   }
-  if (version.isCurrentVersion) {
+  // The condition also covers a version that was restored a moment ago.
+  const [deleted] = await db
+    .delete(cadFileVersions)
+    .where(
+      and(
+        eq(cadFileVersions.id, versionId),
+        eq(cadFileVersions.isCurrentVersion, false)
+      )
+    )
+    .returning({ id: cadFileVersions.id });
+  if (!deleted) {
     return {
       ok: false,
       error: "Cannot delete the current CAD version. Restore another version or upload a revision first.",
@@ -198,14 +265,8 @@ export async function deleteCadVersion(
     };
   }
 
-  const key = extractS3Key(version.s3Key);
-  try {
-    await deleteFile(key);
-  } catch (e) {
-    console.error(`deleteCadVersion: S3 delete failed for ${key}:`, e);
-  }
-
-  await db.delete(cadFileVersions).where(eq(cadFileVersions.id, versionId));
+  // A copied quote or an order can share the file.
+  await deleteUnreferencedFile(version.s3Key);
 
   const entityType =
     version.entityType === "quote_part" ? "quote_part" : "part";
@@ -261,36 +322,46 @@ export async function backfillExistingCadFile(
     contentType?: string;
   } | null
 ): Promise<CadFileVersion | null> {
-  // Check if version history already exists
-  const versionCount = await getCadVersionCount(entityType, entityId);
-  if (versionCount > 0) {
-    // Already has version history, no backfill needed
-    return null;
-  }
-
   // Check if there's an existing file to backfill
   if (!existingFile?.s3Key) {
     // No existing file, no backfill needed
     return null;
   }
 
-  // Create v1 record for the existing file
-  const [backfilledVersion] = await db
-    .insert(cadFileVersions)
-    .values({
-      entityType,
-      entityId,
-      version: 1,
-      isCurrentVersion: true, // Will be unset when new version is created
-      s3Key: existingFile.s3Key,
-      fileName: existingFile.fileName,
-      fileSize: existingFile.fileSize || null,
-      contentType: existingFile.contentType || "application/octet-stream",
-      uploadedBy: null, // Unknown - uploaded before version tracking
-      uploadedByEmail: null,
-      notes: "Original file (uploaded before version history)",
-    })
-    .returning();
+  return changeVersions(entityType, entityId, async (tx) => {
+    const [existingVersion] = await tx
+      .select({ id: cadFileVersions.id })
+      .from(cadFileVersions)
+      .where(
+        and(
+          eq(cadFileVersions.entityType, entityType),
+          eq(cadFileVersions.entityId, entityId)
+        )
+      )
+      .limit(1);
+    if (existingVersion) {
+      // Already has version history, no backfill needed
+      return null;
+    }
 
-  return backfilledVersion;
+    // Create v1 record for the existing file
+    const [backfilledVersion] = await tx
+      .insert(cadFileVersions)
+      .values({
+        entityType,
+        entityId,
+        version: 1,
+        isCurrentVersion: true, // Will be unset when new version is created
+        s3Key: existingFile.s3Key,
+        fileName: existingFile.fileName,
+        fileSize: existingFile.fileSize || null,
+        contentType: existingFile.contentType || "application/octet-stream",
+        uploadedBy: null, // Unknown - uploaded before version tracking
+        uploadedByEmail: null,
+        notes: "Original file (uploaded before version history)",
+      })
+      .returning();
+
+    return backfilledVersion;
+  });
 }

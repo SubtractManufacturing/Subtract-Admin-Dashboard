@@ -1,4 +1,4 @@
-import { getFileInfo } from "~/lib/s3.server";
+import { extractS3Key, getFileInfo } from "~/lib/s3.server";
 
 /**
  * Extracts the original filename from various sources:
@@ -7,7 +7,7 @@ import { getFileInfo } from "~/lib/s3.server";
  * 3. S3 key pattern matching as fallback
  */
 export async function getOriginalFilename(
-  s3Key: string,
+  s3KeyOrUrl: string,
   attachmentFilename?: string | null
 ): Promise<string | null> {
   // 1. Use attachment filename if available
@@ -16,6 +16,7 @@ export async function getOriginalFilename(
   }
 
   try {
+    const s3Key = extractS3Key(s3KeyOrUrl);
     // 2. Try S3 metadata
     const fileInfo = await getFileInfo(s3Key);
     const metadataFilename = fileInfo.metadata?.originalFileName || fileInfo.metadata?.originalfilename;

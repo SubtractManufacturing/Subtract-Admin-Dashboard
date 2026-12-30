@@ -28,7 +28,7 @@ export async function ensureDraft(
   ctx: QuoteCtx<Pick<QuoteDeps, "quotes">>,
 ): Promise<void> {
   if (ctx.quote.status === "RFQ") {
-    await ctx.deps.quotes.update(ctx.quote.id, { status: "Draft" }, ctx.actor);
+    await ctx.deps.quotes.startDraft(ctx.quote.id, ctx.actor);
   }
 }
 

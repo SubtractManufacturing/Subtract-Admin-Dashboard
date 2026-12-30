@@ -1,3 +1,5 @@
+import { documentCustomer } from "~/lib/document-addresses";
+import { printedDescription } from "~/lib/printed-description";
 import React, { useEffect } from "react";
 import type { OrderWithRelations } from "~/lib/orders";
 import type { Part, OrderLineItem } from "~/lib/db/schema";
@@ -11,6 +13,7 @@ import {
   extractBillingAddress,
   extractShippingAddress,
   isAddressComplete,
+  isAddressMeaningfullyEmpty,
 } from "~/lib/address-utils";
 
 export const PURCHASE_ORDER_PDF_PRESETS = [
@@ -68,14 +71,12 @@ export function PurchaseOrderPdfTemplate({
       const currentText = target.textContent?.trim() || '';
 
       if (defaultText) {
-        if (currentText === '') {
-          target.textContent = defaultText;
-          target.classList.add('placeholder-text');
-        } else if (currentText !== defaultText) {
-          target.classList.remove('placeholder-text');
-        } else {
-          target.classList.add('placeholder-text');
-        }
+        if (currentText === '') target.textContent = defaultText;
+        // The PDF dialog removes "placeholder-text"; a default value has to be printed.
+        const isHint =
+          target.textContent?.trim() === defaultText &&
+          !target.hasAttribute("data-default-is-value");
+        target.classList.toggle("placeholder-text", isHint);
       }
     };
 
@@ -686,8 +687,12 @@ export function PurchaseOrderPdfTemplate({
               )}
               {/* Shipping Address */}
               {order.customer && (() => {
-                const shippingAddress = extractShippingAddress(order.customer);
-                const hasShippingAddress = isAddressComplete(shippingAddress);
+                const shippingAddress = extractShippingAddress(
+                  documentCustomer(order, order.customer),
+                );
+                const hasShippingAddress = order.addressSnapshotAt
+                  ? !isAddressMeaningfullyEmpty(shippingAddress)
+                  : isAddressComplete(shippingAddress);
 
                 if (hasShippingAddress) {
                   return (
@@ -720,7 +725,7 @@ export function PurchaseOrderPdfTemplate({
                           contentEditable={editable}
                           suppressContentEditableWarning
                         >
-                          {shippingAddress.city}, {shippingAddress.state} {shippingAddress.postalCode}
+                          {[[shippingAddress.city, shippingAddress.state].filter(Boolean).join(", "), shippingAddress.postalCode].filter(Boolean).join(" ")}
                         </span>
                       </p>
                       {shippingAddress.country && shippingAddress.country !== "US" && (
@@ -772,7 +777,8 @@ export function PurchaseOrderPdfTemplate({
               <tbody>
                 {shopPoLineItems.map((item, index) => {
                   const part = parts.find((p) => p?.id === item.partId);
-                  const notesContent = item.description || item.notes || part?.notes || "";
+                  // The line's own notes are internal, as on the quote and invoice.
+                  const notesContent = printedDescription(item.description, part?.notes);
                   return (
                     <React.Fragment key={`line-item-${item.id || index}`}>
                       <tr>
@@ -827,6 +833,7 @@ export function PurchaseOrderPdfTemplate({
                             contentEditable={editable}
                             suppressContentEditableWarning
                             data-default-text="Yes"
+                            data-default-is-value
                           >
                             Yes
                           </span>

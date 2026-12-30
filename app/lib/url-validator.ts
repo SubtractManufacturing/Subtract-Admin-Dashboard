@@ -1,51 +1,7 @@
 /**
- * Validates and sanitizes redirect URLs to prevent open redirect vulnerabilities
- */
-export function isValidRedirectUrl(url: string | null, request: Request): boolean {
-  if (!url) return false;
-
-  try {
-    // Parse the URL
-    const redirectUrl = new URL(url, request.url);
-    const currentUrl = new URL(request.url);
-
-    // Only allow redirects to the same origin
-    if (redirectUrl.origin !== currentUrl.origin) {
-      return false;
-    }
-
-    // Additional checks for suspicious patterns
-    const suspiciousPatterns = [
-      /javascript:/i,
-      /data:/i,
-      /vbscript:/i,
-      /file:/i,
-      /about:/i,
-      /%0d/i,
-      /%0a/i,
-      /\\x/i,
-      /\0/,          // Null bytes
-      /%00/i,        // URL encoded null
-      // eslint-disable-next-line no-control-regex
-      /[\x00-\x1f]/, // Control characters
-      /on\w+=/i,     // Event handlers
-    ];
-
-    for (const pattern of suspiciousPatterns) {
-      if (pattern.test(url)) {
-        return false;
-      }
-    }
-
-    return true;
-  } catch (error) {
-    // Invalid URL
-    return false;
-  }
-}
-
-/**
- * Gets a safe redirect URL, defaulting to fallback if the provided URL is invalid
+ * Where to send someone after signing in or following an email link. Only a
+ * path on this site is accepted; the path is returned as a browser resolves
+ * it, so what was checked is what the browser follows.
  */
 export function getSafeRedirectUrl(
   url: string | null,
@@ -53,27 +9,27 @@ export function getSafeRedirectUrl(
   fallback: string = "/"
 ): string {
   if (!url) return fallback;
-  
-  // If it's already a relative path starting with /, it's safe
-  if (url.startsWith("/") && !url.startsWith("//")) {
-    // Additional validation for relative paths
-    const suspiciousPatterns = [
-      /\.\.\//, // Directory traversal
-      /%2e%2e/i, // URL encoded directory traversal
-      /\/{3,}/, // Multiple slashes
-    ];
-    
-    for (const pattern of suspiciousPatterns) {
-      if (pattern.test(url)) {
-        return fallback;
-      }
-    }
-    
-    return url;
+
+  // One leading slash. Browsers read "\" as "/" and drop tabs and line breaks,
+  // so "/\evil.example" and "/<tab>/evil.example" would be other sites.
+  // eslint-disable-next-line no-control-regex
+  if (!/^\/(?!\/)/.test(url) || /[\\\x00-\x1f\x7f]/.test(url)) return fallback;
+
+  const suspiciousPatterns = [
+    /\.\.\//, // Directory traversal
+    /%2e%2e/i, // URL encoded directory traversal
+    /\/{3,}/, // Multiple slashes
+  ];
+  if (suspiciousPatterns.some((pattern) => pattern.test(url))) return fallback;
+
+  try {
+    const { origin, pathname, search, hash } = new URL(url, request.url);
+    // "/./" segments are gone now, so "/.//evil.example" shows itself here.
+    if (origin !== new URL(request.url).origin || pathname.startsWith("//")) return fallback;
+    return pathname + search + hash;
+  } catch {
+    return fallback;
   }
-  
-  // For absolute URLs, validate thoroughly
-  return isValidRedirectUrl(url, request) ? url : fallback;
 }
 
 /**
@@ -95,6 +51,7 @@ export const ALLOWED_AUTH_REDIRECTS = [
  * Checks if a path is in the allowed list of auth redirects
  */
 export function isAllowedAuthRedirect(path: string): boolean {
+  if (path.startsWith("//")) return false;
   return ALLOWED_AUTH_REDIRECTS.some(allowed => 
     path === allowed || path.startsWith(allowed + "/") || path.startsWith(allowed + "?")
   );

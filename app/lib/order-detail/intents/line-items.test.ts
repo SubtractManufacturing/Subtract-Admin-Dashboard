@@ -15,6 +15,7 @@ const line = (over: Partial<OrderLineRow> = {}): OrderLineRow => ({
   partId: null,
   quantity: 2,
   unitPrice: "50.00",
+  totalPrice: null,
   ...over,
 });
 
@@ -32,6 +33,7 @@ describe("createLineItem", () => {
         description: "d",
         quantity: 3,
         unitPrice: "10.00",
+        totalPrice: "30.00",
         partId: null,
         notes: "n",
       },
@@ -45,6 +47,31 @@ describe("createLineItem", () => {
       const res = await run(makeOrderCtx(), "createLineItem", { ...fields, [missing]: "" });
       expect(await res.json()).toEqual({ error: "Missing required fields" });
     }
+  });
+
+  it.each(["-2", "0", "2.5", "3 pcs", "1e3", "99999999999"])("refuses %j as a quantity", async (quantity) => {
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(line());
+    const file = new File(["step"], "a.step");
+    for (const intent of ["createLineItem", "createLineItemWithUpload", "updateLineItem"]) {
+      const res = await run(ctx, intent, { ...fields, lineItemId: "5", file, quantity });
+      expect(await res.json()).toEqual({ error: "Quantity must be a whole number of 1 or more" });
+    }
+    expect(ctx.deps.lineItems.create).not.toHaveBeenCalled();
+    expect(ctx.deps.lineItems.update).not.toHaveBeenCalled();
+    expect(ctx.deps.files.upload).not.toHaveBeenCalled();
+  });
+
+  it.each(["12abc", "Infinity", "1e999"])("refuses %j as a price", async (unitPrice) => {
+    const ctx = makeOrderCtx();
+    expect((await run(ctx, "createLineItem", { ...fields, unitPrice })).status).toBe(400);
+    expect(ctx.deps.lineItems.create).not.toHaveBeenCalled();
+  });
+
+  it("still takes a plain negative price as a discount on a line without a part", async () => {
+    const ctx = makeOrderCtx();
+    await run(ctx, "createLineItem", { ...fields, unitPrice: "-10" });
+    expect(vi.mocked(ctx.deps.lineItems.create).mock.calls[0][0].unitPrice).toBe("-10.00");
   });
 
   it("treats a blank partId as no part, and keeps a real one", async () => {
@@ -100,7 +127,7 @@ describe("createLineItemWithUpload", () => {
     expect(vi.mocked(ctx.deps.files.upload).mock.calls[0][0].key).toMatch(/^parts\/\d+-my-part\.step$/);
     expect(ctx.deps.parts.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        customerId: testUuid(3),
+        customerAccountId: testUuid(3),
         partName: "Setup",
         notes: "careful",
         material: "6061",
@@ -141,6 +168,19 @@ describe("createLineItemWithUpload", () => {
     expect(await res.json()).toEqual({ error: "Failed to create line item with uploaded part" });
     spy.mockRestore();
   });
+
+  it("undoes everything stored when the line cannot be added", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.create).mockRejectedValue(new Error("db"));
+    expect((await run(ctx, "createLineItemWithUpload", upload)).status).toBe(500);
+    expect(ctx.deps.parts.discardUpload).toHaveBeenCalledExactlyOnceWith(12, [
+      expect.stringMatching(/^parts\/\d+-my-part\.step$/),
+      expect.stringMatching(/^parts\/part-1\/drawings\/\d+-0-d\.pdf$/),
+      expect.stringMatching(/d\.pdf\.thumb\.png$/),
+    ]);
+    spy.mockRestore();
+  });
 });
 
 describe("updateLineItem", () => {
@@ -160,9 +200,34 @@ describe("updateLineItem", () => {
     await run(ctx, "updateLineItem", edit);
     expect(ctx.deps.lineItems.update).toHaveBeenCalledWith(
       5,
-      { name: "New", description: "d", quantity: 4, unitPrice: "12.50", notes: null },
+      { name: "New", description: "d", quantity: 4, unitPrice: "12.50", totalPrice: "50.00", notes: null },
       ctx.actor,
     );
+  });
+
+  it("leaves the exact total alone when the posted price and quantity are the stored ones", async () => {
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(
+      line({ quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" }),
+    );
+    const row = { ...edit, quantity: "1000", unitPrice: "1.23" };
+    await run(ctx, "updateLineItem", row);
+    await run(ctx, "updateLineItem", { ...row, quantity: "500" });
+    await run(ctx, "updateLineItem", { ...row, totalPrice: "1230.00" });
+    const saved = vi.mocked(ctx.deps.lineItems.update).mock.calls.map(([, data]) => data);
+    expect(saved[0]).not.toHaveProperty("totalPrice");
+    expect(saved[1]).toMatchObject({ quantity: 500, unitPrice: "1.23", totalPrice: "615.00" });
+    expect(saved[2]).toMatchObject({ unitPrice: "1.23", totalPrice: "1230.00" });
+  });
+
+  it("sizes and stores a percent discount exactly", async () => {
+    const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(line({ id: 5 }));
+    vi.mocked(ctx.deps.lineItems.list).mockResolvedValue([
+      line({ id: 6, quantity: 1000, unitPrice: "1.23", totalPrice: "1234.50" }),
+    ]);
+    await run(ctx, "updateLineItem", { ...edit, quantity: "7", unitPrice: "10%" });
+    expect(vi.mocked(ctx.deps.lineItems.update).mock.calls[0][1]).toMatchObject({ unitPrice: "-17.64", totalPrice: "-123.45" });
   });
 
   it("changes the part only when partId is posted", async () => {
@@ -195,6 +260,7 @@ describe("updateLineItem", () => {
 describe("notes, archive and restore", () => {
   it("updateLineItemNote writes only the note", async () => {
     const ctx = makeOrderCtx();
+    vi.mocked(ctx.deps.lineItems.find).mockResolvedValue(line());
     await run(ctx, "updateLineItemNote", { lineItemId: "5", notes: "rush" });
     expect(ctx.deps.lineItems.update).toHaveBeenCalledWith(5, { notes: "rush" }, ctx.actor);
     await run(ctx, "updateLineItemNote", { lineItemId: "5", notes: "" });

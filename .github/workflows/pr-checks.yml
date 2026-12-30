@@ -1,13 +1,18 @@
 name: PR Checks
 
+# Every push to a pull request, and again on master after a merge: two pull
+# requests that pass alone can still break together. What is slow or depends on
+# the calendar runs in nightly.yml; see docs/testing.md.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  push:
+    branches: [master]
 
 # Cancel in-progress runs for the same branch
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -35,6 +40,8 @@ jobs:
 
   migrations:
     name: Migration Check
+    # Compares with the pull request's base branch.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
 
     services:
@@ -142,20 +149,6 @@ jobs:
     name: Tests (Vitest + Postgres)
     runs-on: ubuntu-latest
 
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: test_db
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -169,41 +162,66 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Start disposable S3Mock
-        run: |
-          docker run --detach --name rfq-s3mock \
-            --publish 9090:9090 \
-            --env COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=rfq-contract,rfq-intake-contract \
-            adobe/s3mock
-          for attempt in {1..30}; do
-            if curl --fail --silent http://localhost:9090/favicon.ico >/dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs rfq-s3mock
-          exit 1
+      - name: Start Postgres and S3Mock, apply migrations
+        run: npm run test:services:up
 
-      - name: Apply migrations to test database
-        run: npm run db:migrate
-        env:
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
-
-      - name: Run tests (unit + integration)
+      - name: Run tests (unit + integration) with the coverage floor
         run: npm run test:ci
-        env:
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/test_db
-          S3_ENDPOINT: http://localhost:9090
-          S3_REGION: us-east-1
-          S3_ACCESS_KEY_ID: test
-          S3_SECRET_ACCESS_KEY: test
-          S3_BUCKET: rfq-contract
-          INTAKE_S3_ENDPOINT: http://localhost:9090
-          INTAKE_S3_REGION: us-east-1
-          INTAKE_S3_ACCESS_KEY_ID: test
-          INTAKE_S3_SECRET_ACCESS_KEY: test
-          INTAKE_S3_BUCKET: rfq-intake-contract
-          RFQ_S3_LIST_PAGE_SIZE: "2"
+
+      - name: Summarize coverage
+        if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
+        run: |
+          {
+            printf '## Coverage\n\n| | %% |\n|---|---|\n'
+            jq -r '.total | to_entries[] | select(.key != "branchesTrue") | "| \(.key) | \(.value.pct) |"' coverage/coverage-summary.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 7
+
+  e2e:
+    name: End to end (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Start Postgres and S3Mock
+        run: npm run test:services:up
+
+      - name: Build
+        run: npm run build
+
+      - name: Run browser tests
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/.run/
+          include-hidden-files: true
+          retention-days: 7
 
   security:
     name: Security Scan

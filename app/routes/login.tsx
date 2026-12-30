@@ -115,11 +115,11 @@ export default function Login() {
     const refreshToken = params.get("refresh_token");
     const type = params.get("type");
 
-    if (accessToken && type === "invite") {
+    if (accessToken && (type === "invite" || type === "recovery")) {
       try {
         sessionStorage.setItem(
           "sb-invite-tokens",
-          JSON.stringify({ access_token: accessToken, refresh_token: refreshToken })
+          JSON.stringify({ access_token: accessToken, refresh_token: refreshToken, type })
         );
       } catch {
         return;

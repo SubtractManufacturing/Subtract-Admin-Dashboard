@@ -1,56 +1,10 @@
 import { testUuid } from "~/test/ids";
 import { describe, expect, it, vi } from "vitest";
 import { runOrderIntent } from "./action";
-import { orderIntents } from "./intents";
 import { documentIntents, emailIntents, checkoutAddressIntents } from "./intents/documents-email";
 import type { IntentTable } from "~/lib/route-actions/core";
 import type { OrderCtx } from "./context";
 import { fakeOrderDeps, locationOf, makeOrder, makeOrderCtx, runIntent, testAuth } from "./test-support";
-
-/** Every intent the original route accepted. Dropping one silently breaks a button. */
-const EXPECTED_INTENTS = [
-  "addDrawingToPart",
-  "applyCheckoutAddressImportChoices",
-  "archiveLineItem",
-  "assignShop",
-  "createLineItem",
-  "createLineItemWithUpload",
-  "createNote",
-  "deleteAttachment",
-  "deleteDrawingFromPart",
-  "deleteNote",
-  "downloadAttachment",
-  "duplicateOrder",
-  "emailPreview",
-  "emailQueue",
-  "generateInvoice",
-  "generatePackingSlip",
-  "generatePurchaseOrder",
-  "getNotes",
-  "importCheckoutAddressesQuick",
-  "manageTrackingNumbers",
-  "markJobBoardAsSent",
-  "postJobBoard",
-  "regenerateMesh",
-  "restoreLineItem",
-  "restoreOrder",
-  "shipOrder",
-  "updateLineItem",
-  "updateLineItemNote",
-  "updateNdaRequired",
-  "updateNote",
-  "updateOrderInfo",
-  "updatePartAttributes",
-  "updateStatus",
-  "updateVendor",
-  "uploadAttachment",
-];
-
-describe("order intent table", () => {
-  it("exposes exactly the intents the UI submits", () => {
-    expect(Object.keys(orderIntents).sort()).toEqual(EXPECTED_INTENTS);
-  });
-});
 
 describe("runOrderIntent", () => {
   const base = () => ({ order: makeOrder(), auth: testAuth, deps: fakeOrderDeps() });

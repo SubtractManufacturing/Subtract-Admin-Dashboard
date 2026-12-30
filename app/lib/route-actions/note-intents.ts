@@ -40,7 +40,8 @@ export const noteIntents: IntentTable<NoteIntentContext> = {
 
   async createNote({ entityRef, actor, deps }, formData) {
     const content = text(formData, "content");
-    const createdBy = text(formData, "createdBy");
+    // The author is whoever is signed in, never a name the form supplies.
+    const createdBy = actor.userId;
     if (!content || !createdBy) return badRequest("Missing required fields");
 
     const note = await deps.notes.create(

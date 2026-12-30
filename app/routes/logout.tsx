@@ -1,12 +1,12 @@
 import { ActionFunctionArgs, redirect } from "@remix-run/node";
-import { createServerClient } from "~/lib/supabase.server";
+import { createServerClient, signOut } from "~/lib/supabase.server";
 import { withAuthHeaders } from "~/lib/auth.server";
 
 export async function action({ request }: ActionFunctionArgs) {
   const { supabase, headers } = createServerClient(request);
   
   // Sign out the user
-  await supabase.auth.signOut();
+  await signOut(request, { supabase, headers });
   
   return withAuthHeaders(redirect("/login"), headers);
 }

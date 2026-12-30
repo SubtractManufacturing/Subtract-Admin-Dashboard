@@ -39,6 +39,11 @@ export interface EmailSendContextHandler {
     row: SentEmail,
     auth: EmailEnqueueAuth,
   ): Promise<void>;
+  /**
+   * Once the provider has the message, while the row still says "sending": state
+   * that must change before the email counts as sent (a quote's prices stay locked).
+   */
+  afterAccepted?(row: SentEmail): Promise<void>;
   afterSent(row: SentEmail): Promise<void>;
 }
 

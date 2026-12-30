@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FetcherWithComponents } from "@remix-run/react";
 import Button from "~/components/shared/Button";
 import Modal from "~/components/shared/Modal";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import { CUSTOMER_PO_FILE_ACCEPT } from "~/lib/customer-po";
 
 export type ReceivePoActionData = {
@@ -22,7 +23,7 @@ export default function ReceivePoModal({
 }: ReceivePoModalProps) {
   const [poNumber, setPoNumber] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [clientError, setClientError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const isSubmitting = fetcher.state !== "idle";
 
@@ -30,27 +31,31 @@ export default function ReceivePoModal({
     if (!isOpen) {
       setPoNumber("");
       setFile(null);
-      setClientError(null);
+      setError(null);
     }
   }, [isOpen]);
 
-  const serverError =
-    fetcher.data?.error ||
-    (fetcher.data?.validationErrors?.length
-      ? fetcher.data.validationErrors.join(" ")
-      : null);
+  useFetcherResult(fetcher, (result) => {
+    setError(result.error || result.validationErrors?.join(" ") || null);
+  });
+
+  // Closing would hide the answer of a running request.
+  const handleClose = () => {
+    if (!isSubmitting) onClose();
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setClientError(null);
+    if (isSubmitting) return;
+    setError(null);
 
     const trimmed = poNumber.trim();
     if (!trimmed) {
-      setClientError("PO number is required.");
+      setError("PO number is required.");
       return;
     }
     if (!file) {
-      setClientError("Customer PO file is required.");
+      setError("Customer PO file is required.");
       return;
     }
 
@@ -65,7 +70,7 @@ export default function ReceivePoModal({
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Receive PO" size="md">
+    <Modal isOpen={isOpen} onClose={handleClose} title="Receive PO" size="md">
       <form onSubmit={handleSubmit} className="space-y-4">
         <p className="text-sm text-gray-600 dark:text-gray-400">
           Upload the customer&apos;s purchase order and enter the PO number.
@@ -115,9 +120,9 @@ export default function ReceivePoModal({
           ) : null}
         </div>
 
-        {(clientError || serverError) && (
+        {error && (
           <div className="rounded-md bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-300">
-            {clientError || serverError}
+            {error}
           </div>
         )}
 
@@ -125,7 +130,7 @@ export default function ReceivePoModal({
           <Button
             type="button"
             variant="secondary"
-            onClick={onClose}
+            onClick={handleClose}
             disabled={isSubmitting}
           >
             Cancel

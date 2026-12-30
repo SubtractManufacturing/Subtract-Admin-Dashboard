@@ -1,5 +1,6 @@
 import {
   validateInterpolatedButtonLinksInCopy,
+  type ButtonValue,
 } from "~/emails/layout-definition";
 import {
   coerceLegacyEmailLayoutSlug,
@@ -17,6 +18,11 @@ import {
   getEmailMergeFieldsMap,
   resolveEmailTemplateForContext,
 } from "~/lib/email/templates.server";
+import {
+  expandSnippets,
+  markMergeValues,
+  toSubjectLine,
+} from "~/lib/email/merge-values.server";
 import { sanitizeEmailHtml } from "~/lib/email/sanitize.server";
 import { wrapSimpleMarkdownPlainTextAsHtml } from "~/lib/email/simple-markdown-plain-html.server";
 import { getEmailSendHandler } from "~/lib/email/email-send-context-registry.server";
@@ -24,7 +30,7 @@ import {
   getEmailContextMeta,
   type EmailContextKey,
 } from "~/lib/email/email-context-registry";
-import { validateMergeTokens } from "~/lib/email/resolve";
+import { extractPlaceholderKeys, validateMergeTokens } from "~/lib/email/resolve";
 import { resolveActorMergeTokens } from "~/lib/email/resolve/actor-merge.server";
 import { resolveToAddressFromTemplate } from "~/lib/email/resolve-to-address.server";
 import type { EmailEnqueueAuth } from "~/lib/email/handlers/quote-send-email.server";
@@ -47,22 +53,43 @@ function fail(status: number, error: string): BuildEmailContentResult {
   return { ok: false, status, error };
 }
 
+function isButtonCopy(value: unknown): value is ButtonValue {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "buttonLabel" in value &&
+    "link" in value
+  );
+}
+
 export function collectBodyCopyStrings(copy: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (const value of Object.values(copy)) {
     if (typeof value === "string") {
       out.push(value);
-    } else if (
-      value &&
-      typeof value === "object" &&
-      "buttonLabel" in value &&
-      "link" in value
-    ) {
-      const btn = value as { buttonLabel: string; link: string };
-      out.push(btn.buttonLabel, btn.link);
+    } else if (isButtonCopy(value)) {
+      out.push(value.buttonLabel, value.link);
     }
   }
   return out;
+}
+
+function mapCopyStrings(
+  copy: Record<string, unknown>,
+  map: (text: string) => string,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(copy).map(([slotId, value]) => {
+      if (typeof value === "string") return [slotId, map(value)];
+      if (isButtonCopy(value)) {
+        return [
+          slotId,
+          { buttonLabel: map(value.buttonLabel), link: map(value.link) },
+        ];
+      }
+      return [slotId, value];
+    }),
+  );
 }
 
 function getPublicAssetUrl(path: string): string {
@@ -161,11 +188,8 @@ export async function buildEmailContent({
   }
 
   const actorTokens = resolveActorMergeTokens(auth);
-  const stringProps: Record<string, string> = {
-    ...mergeFields,
-    ...mergeProps,
-    ...actorTokens,
-  };
+  const values: Record<string, string> = { ...mergeProps, ...actorTokens };
+  const stringProps: Record<string, string> = { ...mergeFields, ...values };
 
   const layoutSlug = templateData.layoutSlug;
   const bodyParse = parseBodyCopyForLayout(
@@ -211,11 +235,47 @@ export async function buildEmailContent({
     return fail(400, tokenValidationError);
   }
 
-  const interpolatedCopy = interpolateLayoutCopy(mergedCopy, stringProps);
+  // A value wins over a snippet of the same name.
+  const snippets = Object.fromEntries(
+    Object.entries(mergeFields).filter(([key]) => !Object.hasOwn(values, key)),
+  );
+  const subjectTemplate = expandSnippets(subject, snippets);
+  const copyTemplate = mapCopyStrings(mergedCopy, (text) =>
+    expandSnippets(text, snippets),
+  );
+  const unresolvedSnippets = [
+    ...extractPlaceholderKeys([
+      subjectTemplate,
+      ...collectBodyCopyStrings(copyTemplate),
+    ]),
+  ].filter((key) => Object.hasOwn(snippets, key));
+  if (unresolvedSnippets.length > 0) {
+    return fail(
+      400,
+      `Email contains unresolved placeholders: ${unresolvedSnippets
+        .map((key) => `{{${key}}}`)
+        .join(", ")}`,
+    );
+  }
+
+  const { markers, fillHtml, fillText } = markMergeValues(values);
+  // Our own payment link has to stay a working link wherever the template puts it.
+  if (values.paymentLinkUrl) markers.paymentLinkUrl = values.paymentLinkUrl;
+
+  const interpolatedCopy = interpolateLayoutCopy(copyTemplate, markers);
+  for (const [slotId, slot] of Object.entries(copyTemplate)) {
+    // Links are checked and used as they are; React escapes the attribute.
+    if (isButtonCopy(slot)) {
+      interpolatedCopy[slotId] = {
+        ...(interpolatedCopy[slotId] as ButtonValue),
+        link: interpolateTemplateString(slot.link, values),
+      };
+    }
+  }
 
   const linkPolicyError = validateInterpolatedButtonLinksInCopy(
     definition,
-    interpolatedCopy as Record<string, unknown>,
+    interpolatedCopy,
   );
   if (linkPolicyError) {
     return fail(400, linkPolicyError);
@@ -223,33 +283,17 @@ export async function buildEmailContent({
 
   const props = buildEmailLayoutProps(layoutSlug, interpolatedCopy);
 
-  let { html: rawHtml, text: textBody } = await renderEmailTemplate(
-    layoutSlug,
-    props,
-  );
-
-  rawHtml = interpolateTemplateString(rawHtml, stringProps);
-  textBody = interpolateTemplateString(textBody, stringProps);
-
+  const rendered = await renderEmailTemplate(layoutSlug, props);
+  const textBody = fillText(rendered.text);
   const canonicalLayout = coerceLegacyEmailLayoutSlug(layoutSlug) as TemplateSlug;
-  if (canonicalLayout === "simple-markdown") {
-    rawHtml = wrapSimpleMarkdownPlainTextAsHtml(textBody);
-  }
+  const rawHtml =
+    canonicalLayout === "simple-markdown"
+      ? wrapSimpleMarkdownPlainTextAsHtml(textBody)
+      : fillHtml(rendered.html);
 
-  const subjectResolved = interpolateTemplateString(subject, stringProps);
-
-  const unresolvedInBody = [
-    ...(rawHtml.match(/\{\{\w+\}\}/g) ?? []),
-    ...(textBody.match(/\{\{\w+\}\}/g) ?? []),
-    ...(subjectResolved.match(/\{\{\w+\}\}/g) ?? []),
-  ];
-  if (unresolvedInBody.length > 0) {
-    const unique = [...new Set(unresolvedInBody)];
-    return fail(
-      400,
-      `Email contains unresolved placeholders: ${unique.join(", ")}`,
-    );
-  }
+  const subjectResolved = toSubjectLine(
+    interpolateTemplateString(subjectTemplate, values),
+  );
 
   return {
     ok: true,

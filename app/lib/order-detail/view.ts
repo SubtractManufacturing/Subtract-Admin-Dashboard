@@ -3,6 +3,7 @@
  * delivery banner, status labels and colours, progress, vendor-pay share.
  * Pure and client-safe, so the rules are testable without rendering the page.
  */
+import { APP_TIMEZONE } from "~/lib/business-days";
 
 export type OrderPriority = "Critical" | "High" | "Normal";
 
@@ -137,5 +138,5 @@ export function formatOrderMoney(amount: string | null | undefined): string {
 export function formatOrderDate(date: Date | string | null | undefined): string {
   if (!date) return "--";
   const d = typeof date === "string" ? new Date(date) : date;
-  return d.toLocaleDateString("en-US", { year: "numeric", month: "numeric", day: "numeric" });
+  return d.toLocaleDateString("en-US", { timeZone: APP_TIMEZONE, year: "numeric", month: "numeric", day: "numeric" });
 }

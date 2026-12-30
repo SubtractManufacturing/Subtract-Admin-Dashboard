@@ -1,0 +1,2 @@
+# Types and every unit test. Integration and browser tests run in CI (docs/testing.md).
+npm run typecheck && npm test

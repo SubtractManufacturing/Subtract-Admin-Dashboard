@@ -79,8 +79,10 @@ export const attachmentIntents: IntentTable<Ctx> = {
     if (!onQuote) return notFound("Attachment not found on this Quote");
 
     await ctx.deps.attachments.unlinkFromQuote(ctx.quote.id, attachmentId);
-    await ctx.deps.files.delete(onQuote.s3Key);
-    await ctx.deps.attachments.delete(attachmentId, { ...ctx.actor, canDeleteProtected });
+    await ctx.deps.attachments.deleteIfUnlinked(attachmentId, {
+      ...ctx.actor,
+      canDeleteProtected,
+    });
 
     return redirect(`/quotes/${ctx.quote.id}`);
   },

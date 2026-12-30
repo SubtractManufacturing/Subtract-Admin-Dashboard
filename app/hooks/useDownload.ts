@@ -15,6 +15,23 @@ interface UseDownloadReturn {
   error: Error | null;
 }
 
+/** The file name in a Content-Disposition header, or null. */
+function filenameFrom(disposition: string | null): string | null {
+  if (!disposition) return null;
+  // RFC 5987 form, sent for names the plain parameter cannot carry
+  const encoded = disposition.match(/filename\*\s*=\s*UTF-8'[^']*'([^;\s]+)/i);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      // fall through to the plain parameter
+    }
+  }
+  const quoted = disposition.match(/filename\s*=\s*"((?:\\.|[^"\\])*)"/i);
+  if (quoted) return quoted[1].replace(/\\(.)/g, "$1") || null;
+  return disposition.match(/filename\s*=\s*([^;"]+)/i)?.[1].trim() || null;
+}
+
 /**
  * Hook for triggering file downloads without opening a new tab.
  *
@@ -66,12 +83,9 @@ export function useDownload(options?: UseDownloadOptions): UseDownloadReturn {
         }
 
         // Extract filename from Content-Disposition header
-        const disposition = response.headers.get("Content-Disposition");
-        const filenameMatch = disposition?.match(
-          /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/
-        );
         const filename =
-          filenameMatch?.[1]?.replace(/['"]/g, "") || fallbackFilename;
+          filenameFrom(response.headers.get("Content-Disposition")) ||
+          fallbackFilename;
 
         // Create blob and trigger download
         const blob = await response.blob();

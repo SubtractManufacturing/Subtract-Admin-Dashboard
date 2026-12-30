@@ -125,20 +125,17 @@ export async function resolveEmailTemplateForContext(
 export async function findConflictingTemplateForContextKey(
   contextKey: EmailContextKey,
   excludeTemplateId?: number
-): Promise<{ id: number; name: string; slug: string } | null> {
+): Promise<{ id: number; name: string; slug: string; isArchived: boolean } | null> {
   const rows = await db
     .select({
       id: emailTemplates.id,
       name: emailTemplates.name,
       slug: emailTemplates.slug,
+      // The unique index on context_key counts archived templates too.
+      isArchived: emailTemplates.isArchived,
     })
     .from(emailTemplates)
-    .where(
-      and(
-        eq(emailTemplates.contextKey, contextKey),
-        eq(emailTemplates.isArchived, false)
-      )
-    )
+    .where(eq(emailTemplates.contextKey, contextKey))
     .limit(5);
 
   const conflict = rows.find((r) => r.id !== excludeTemplateId);

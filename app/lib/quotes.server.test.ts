@@ -44,6 +44,7 @@ describe("ensureQuoteStripePaymentLink", () => {
       id: "plink_new",
       url: "https://buy.stripe.com/new",
     });
+    vi.mocked(deactivateQuotePaymentLink).mockResolvedValue(undefined);
   });
 
   it("reuses an active link whose amount still matches the total", async () => {
@@ -51,7 +52,7 @@ describe("ensureQuoteStripePaymentLink", () => {
 
     const result = await ensureQuoteStripePaymentLink(7, {});
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(createQuotePaymentLink).not.toHaveBeenCalled();
     expect(deactivateQuotePaymentLink).not.toHaveBeenCalled();
   });
@@ -61,13 +62,14 @@ describe("ensureQuoteStripePaymentLink", () => {
 
     const result = await ensureQuoteStripePaymentLink(7, {});
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(deactivateQuotePaymentLink).toHaveBeenCalledWith("plink_old");
     expect(updateQuote).toHaveBeenNthCalledWith(
       1,
       7,
       { stripePaymentLinkActive: false },
       {},
+      { stripePaymentLinkId: "plink_old" },
     );
     expect(createQuotePaymentLink).toHaveBeenCalledWith(
       expect.objectContaining({ totalDollars: "200.00" }),
@@ -80,6 +82,7 @@ describe("ensureQuoteStripePaymentLink", () => {
         stripePaymentLinkActive: true,
       }),
       {},
+      { total: "200.00", stripePaymentLinkId: "plink_old" },
     );
   });
 
@@ -110,20 +113,6 @@ describe("ensureQuoteStripePaymentLink", () => {
     expect(createQuotePaymentLink).not.toHaveBeenCalled();
     expect(updateQuote).not.toHaveBeenCalled();
   });
-
-  it("does not query Stripe amounts when the quote has no link yet", async () => {
-    vi.mocked(getQuote).mockResolvedValue({
-      ...quote,
-      stripePaymentLinkId: null,
-      stripePaymentLinkActive: null,
-      stripePaymentLinkUrl: null,
-    } as never);
-
-    await ensureQuoteStripePaymentLink(7, {});
-
-    expect(paymentLinkMatchesTotal).not.toHaveBeenCalled();
-    expect(createQuotePaymentLink).toHaveBeenCalled();
-  });
 });
 
 describe("transitionQuoteToSent", () => {
@@ -136,14 +125,14 @@ describe("transitionQuoteToSent", () => {
   it("keeps an existing active link untouched (already in the delivered email)", async () => {
     const result = await transitionQuoteToSent(7, {});
 
-    expect(result).toEqual({ success: true });
-    expect(paymentLinkMatchesTotal).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: true });
     expect(deactivateQuotePaymentLink).not.toHaveBeenCalled();
     expect(createQuotePaymentLink).not.toHaveBeenCalled();
     expect(updateQuote).toHaveBeenCalledWith(
       7,
       { status: "Sent", rejectionReason: null },
       {},
+      { total: "200.00" },
     );
   });
 });

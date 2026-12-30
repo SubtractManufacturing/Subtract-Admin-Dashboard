@@ -59,6 +59,22 @@ describe("RFQ outbound webhook settings", () => {
     );
   });
 
+  it("sends a username and password from the URL as a Basic header", async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(
+      sendRfqTestEvent("https://intake:p%40ss@hooks.example.com/rfq?x=1", fetcher),
+    ).resolves.toEqual({ ok: true, status: 204 });
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://hooks.example.com/rfq?x=1",
+      expect.objectContaining({
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Basic ${btoa("intake:p@ss")}`,
+        },
+      }),
+    );
+  });
+
   it("treats a redirect response as a failed delivery", async () => {
     const fetcher = vi.fn().mockResolvedValue(
       new Response(null, {

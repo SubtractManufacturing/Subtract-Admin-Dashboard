@@ -169,9 +169,9 @@ describe("RFQ importer with Postgres persistence", () => {
     }>(sql`
       select q.source_receipt_number, q.created_by_id, q.nda_required, c.email customer_email,
         (select count(*)::int from quote_parts where quote_id = q.id) part_count,
-        (select quantity from quote_line_items where quote_id = q.id limit 1) quantity,
-        (select unit_price from quote_line_items where quote_id = q.id limit 1) unit_price,
-        (select specifications from quote_parts where quote_id = q.id limit 1) part_specifications,
+        (select quantity from quote_line_items where quote_id = q.id order by sort_order limit 1) quantity,
+        (select unit_price from quote_line_items where quote_id = q.id order by sort_order limit 1) unit_price,
+        (select specifications from quote_parts where quote_id = q.id order by part_number limit 1) part_specifications,
         (select count(*)::int from quote_part_drawings qpd join quote_parts qp on qp.id = qpd.quote_part_id where qp.quote_id = q.id) drawing_count,
         (select count(*)::int from quote_attachments qa join attachments a on a.id = qa.attachment_id where qa.quote_id = q.id and a.is_protected) archive_count,
         (select content from notes where entity_type = 'quote' and entity_id = q.id::text limit 1) note_content

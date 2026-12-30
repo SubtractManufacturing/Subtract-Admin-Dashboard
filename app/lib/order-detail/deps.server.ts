@@ -3,18 +3,20 @@
  * Postgres, S3, Discord, Stripe and the email queue meet the intent handlers
  * here and nowhere else.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "~/lib/db";
 import {
   attachments as attachmentsTable,
   orderLineItems,
   partDrawings,
+  partModels,
   parts,
 } from "~/lib/db/schema";
 import {
   authorizeAttachmentDeletion,
   createAttachment,
-  deleteAttachment,
+  deleteAttachmentIfUnlinked,
+  deleteUnreferencedFile,
   getAttachment,
   linkAttachmentToOrder,
   unlinkAttachmentFromOrder,
@@ -27,12 +29,10 @@ import {
   archiveOrderLineItem,
   restoreOrderLineItem,
 } from "~/lib/line-item-archive.server";
-import { createLineItem, updateLineItem } from "~/lib/lineItems";
+import { createLineItem, recalculateOrderTotal, updateLineItem } from "~/lib/lineItems";
 import { duplicateOrder, restoreOrder, updateOrder } from "~/lib/orders";
 import {
-  addTrackingNumbers,
-  deleteTrackingNumbers,
-  updateTrackingNumbers,
+  applyTrackingChanges,
   willHaveTrackingNumbersAfterChanges,
 } from "~/lib/order-tracking";
 import { createPart, getPart } from "~/lib/parts";
@@ -65,7 +65,10 @@ export function createOrderDeps(): OrderDeps {
         return row ?? null;
       },
       list: (orderId) =>
-        db.select().from(orderLineItems).where(eq(orderLineItems.orderId, orderId)),
+        db
+          .select()
+          .from(orderLineItems)
+          .where(and(eq(orderLineItems.orderId, orderId), eq(orderLineItems.isArchived, false))),
       create: (data, actor) => createLineItem(data as NewOrderLine, actor),
       update: (id, data, actor) => updateLineItem(id, data, actor),
       archive: archiveOrderLineItem,
@@ -98,18 +101,38 @@ export function createOrderDeps(): OrderDeps {
       async linkDrawing(partId, attachmentId) {
         await db.insert(partDrawings).values({ partId, attachmentId, version: 1 });
       },
-      async unlinkDrawing(attachmentId) {
-        await db.delete(partDrawings).where(eq(partDrawings.attachmentId, attachmentId));
+      async unlinkDrawing(partId, attachmentId) {
+        const removed = await db
+          .delete(partDrawings)
+          .where(and(eq(partDrawings.partId, partId), eq(partDrawings.attachmentId, attachmentId)))
+          .returning({ id: partDrawings.attachmentId });
+        return removed.length > 0;
+      },
+      async discardUpload(orderId, storedKeys) {
+        const removedLines = await db.transaction(async (tx) => {
+          const madeParts = tx
+            .select({ id: parts.id })
+            .from(parts)
+            .where(inArray(parts.partFileUrl, storedKeys));
+          const lines = await tx
+            .delete(orderLineItems)
+            .where(inArray(orderLineItems.partId, madeParts))
+            .returning({ id: orderLineItems.id });
+          await tx.delete(partDrawings).where(inArray(partDrawings.partId, madeParts));
+          await tx.delete(partModels).where(inArray(partModels.partId, madeParts));
+          await tx.delete(parts).where(inArray(parts.partFileUrl, storedKeys));
+          await tx.delete(attachmentsTable).where(inArray(attachmentsTable.s3Key, storedKeys));
+          return lines.length;
+        });
+        if (removedLines > 0) await recalculateOrderTotal(orderId);
+        for (const key of storedKeys) await deleteUnreferencedFile(key);
       },
     },
 
     attachments: {
       get: getAttachment,
       create: (data, actor) => createAttachment(data, actor),
-      delete: (id, actor) => deleteAttachment(id, actor),
-      async removeRecord(id) {
-        await db.delete(attachmentsTable).where(eq(attachmentsTable.id, id));
-      },
+      deleteIfUnlinked: deleteAttachmentIfUnlinked,
       findOnOrder: (attachmentId, orderId, actor) =>
         authorizeAttachmentDeletion({
           attachmentId,
@@ -122,9 +145,7 @@ export function createOrderDeps(): OrderDeps {
     },
 
     tracking: {
-      add: addTrackingNumbers,
-      remove: deleteTrackingNumbers,
-      update: updateTrackingNumbers,
+      apply: applyTrackingChanges,
       willHaveAfterChanges: willHaveTrackingNumbersAfterChanges,
     },
 

@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { loadTransactionAddresses } from "~/lib/transaction-addresses.server";
 import { isUuid } from "~/lib/organizations/types";
 import { json, unstable_parseMultipartFormData, type ActionFunctionArgs, type LoaderFunctionArgs, type UploadHandler } from "@remix-run/node";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
-import { createQuoteWithParts, type QuoteInput, type QuoteEventContext } from "~/lib/quotes";
+import { createQuoteWithParts, newPartsProblem, type NewQuotePart, type QuoteInput, type QuoteEventContext } from "~/lib/quotes";
+import { parseQuantity } from "~/lib/quote-detail/line-item-form";
 import { createCustomer, getCustomers, getCustomer } from "~/lib/customers";
 import { createEvent } from "~/lib/events";
 import { isOutboundEmailEnabled } from "~/lib/featureFlags";
@@ -63,7 +65,7 @@ export async function action({ request }: ActionFunctionArgs) {
         buffer = Buffer.concat(chunks);
       }
 
-      const fileKey = `${Date.now()}-${filename}`;
+      const fileKey = randomUUID();
       files.set(fileKey, { buffer, fileName: filename });
       return fileKey;
     };
@@ -74,6 +76,62 @@ export async function action({ request }: ActionFunctionArgs) {
       userId: user?.id,
       userEmail: user?.email || userDetails?.name || undefined,
     };
+
+    let partCount = parseInt(String(formData.get("partsCount") ?? ""), 10);
+    if (Number.isNaN(partCount)) {
+      partCount = Array.from(formData.keys()).filter(
+        (key) => key.startsWith("parts[") && key.includes("][file]")
+      ).length;
+    }
+
+    const partsData: NewQuotePart[] = [];
+    for (let i = 0; i < partCount; i++) {
+      const fileKey = formData.get(`parts[${i}][file]`) as string | null;
+      const file = fileKey ? files.get(fileKey) : undefined;
+
+      const drawings: Array<{ buffer: Buffer; fileName: string }> = [];
+      let drawingIndex = 0;
+      while (formData.get(`parts[${i}][drawings][${drawingIndex}]`)) {
+        const drawingKey = formData.get(
+          `parts[${i}][drawings][${drawingIndex}]`
+        ) as string;
+        const drawing = files.get(drawingKey);
+        if (drawing) {
+          drawings.push(drawing);
+        }
+        drawingIndex++;
+      }
+
+      const modeRaw = formData.get(`parts[${i}][mode]`) as string | null;
+      const mode:
+        | "cad"
+        | "drawing_only"
+        | "cad_with_drawings"
+        | undefined =
+        modeRaw === "drawing_only" ||
+        modeRaw === "cad_with_drawings" ||
+        modeRaw === "cad"
+          ? modeRaw
+          : undefined;
+      const quantityRaw = String(formData.get(`parts[${i}][quantity]`) ?? "").trim();
+
+      partsData.push({
+        file: file?.buffer,
+        fileName: file?.fileName,
+        partName: formData.get(`parts[${i}][name]`) as string,
+        material: formData.get(`parts[${i}][material]`) as string,
+        tolerances: formData.get(`parts[${i}][tolerances]`) as string,
+        surfaceFinish: formData.get(`parts[${i}][surfaceFinish]`) as string,
+        quantity: quantityRaw ? (parseQuantity(quantityRaw) ?? 0) : 1,
+        notes: formData.get(`parts[${i}][notes]`) as string,
+        drawings: drawings.length > 0 ? drawings : undefined,
+        mode,
+      });
+    }
+
+    // Before the customer is created, so that trying again does not make two.
+    const problem = newPartsProblem(partsData);
+    if (problem) return json({ error: problem }, { status: 400 });
 
     let customerId: string;
     const shouldCreateCustomer = formData.get("createCustomer") === "true";
@@ -125,58 +183,7 @@ export async function action({ request }: ActionFunctionArgs) {
       createdById: user?.id,
     };
 
-    let partCount = parseInt(String(formData.get("partsCount") ?? ""), 10);
-    if (Number.isNaN(partCount)) {
-      partCount = Array.from(formData.keys()).filter(
-        (key) => key.startsWith("parts[") && key.includes("][file]")
-      ).length;
-    }
-
-    const partsData = [];
-    for (let i = 0; i < partCount; i++) {
-      const fileKey = formData.get(`parts[${i}][file]`) as string | null;
-      const file = fileKey ? files.get(fileKey) : undefined;
-
-      const drawings: Array<{ buffer: Buffer; fileName: string }> = [];
-      let drawingIndex = 0;
-      while (formData.get(`parts[${i}][drawings][${drawingIndex}]`)) {
-        const drawingKey = formData.get(
-          `parts[${i}][drawings][${drawingIndex}]`
-        ) as string;
-        const drawing = files.get(drawingKey);
-        if (drawing) {
-          drawings.push(drawing);
-        }
-        drawingIndex++;
-      }
-
-      const modeRaw = formData.get(`parts[${i}][mode]`) as string | null;
-      const mode:
-        | "cad"
-        | "drawing_only"
-        | "cad_with_drawings"
-        | undefined =
-        modeRaw === "drawing_only" ||
-        modeRaw === "cad_with_drawings" ||
-        modeRaw === "cad"
-          ? modeRaw
-          : undefined;
-
-      partsData.push({
-        file: file?.buffer,
-        fileName: file?.fileName,
-        partName: formData.get(`parts[${i}][name]`) as string,
-        material: formData.get(`parts[${i}][material]`) as string,
-        tolerances: formData.get(`parts[${i}][tolerances]`) as string,
-        surfaceFinish: formData.get(`parts[${i}][surfaceFinish]`) as string,
-        quantity: parseInt(formData.get(`parts[${i}][quantity]`) as string) || 1,
-        notes: formData.get(`parts[${i}][notes]`) as string,
-        drawings: drawings.length > 0 ? drawings : undefined,
-        mode,
-      });
-    }
-
-    const result = await createQuoteWithParts(quoteData, partsData, context);
+    const result =await createQuoteWithParts(quoteData, partsData, context);
 
     if (!result.success) {
       return json(

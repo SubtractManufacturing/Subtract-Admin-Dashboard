@@ -17,15 +17,26 @@ import {
   diffAttributes,
   normalizeAttribute,
 } from "~/lib/route-actions/part-attribute-changes";
-import { redirectToQuote, type QuoteCtx } from "../context";
+import { json } from "@remix-run/node";
+import {
+  canDeleteProtectedAttachments,
+  redirectToQuote,
+  type QuoteCtx,
+} from "../context";
 import { startMeshConversionInBackground } from "../part-intake";
 import type { QuoteDeps } from "../ports";
 
 type Ctx = QuoteCtx<
-  Pick<QuoteDeps, "parts" | "events" | "drawingUploads" | "attachments" | "files">
+  Pick<QuoteDeps, "parts" | "events" | "drawingUploads" | "attachments">
 >;
 
 const ATTRIBUTE_FIELDS = ["material", "tolerance", "finish"] as const;
+
+/** The part, only when it is on this Quote. */
+async function findPart(ctx: Ctx, id: string) {
+  const part = await ctx.deps.parts.find(id);
+  return part?.quoteId === ctx.quote.id ? part : null;
+}
 
 export const partIntents: IntentTable<Ctx> = {
   async updateQuotePartAttributes(ctx, formData) {
@@ -34,7 +45,7 @@ export const partIntents: IntentTable<Ctx> = {
       return badRequest("Quote part ID is required");
     }
 
-    const current = await ctx.deps.parts.find(quotePartId);
+    const current = await findPart(ctx, quotePartId);
     if (!current) return notFound("Quote part not found");
 
     const next = {
@@ -72,7 +83,7 @@ export const partIntents: IntentTable<Ctx> = {
       return badRequest("Part ID is required");
     }
 
-    const part = await ctx.deps.parts.find(partId);
+    const part = await findPart(ctx, partId);
     if (!part) return notFound("Quote part not found");
 
     if (ctx.deps.parts.usesPlaceholderCad(part.specifications)) {
@@ -98,6 +109,7 @@ export const partIntents: IntentTable<Ctx> = {
     if (typeof quotePartId !== "string" || !quotePartId || drawings.length === 0) {
       return badRequest("Missing quote part ID or drawings");
     }
+    if (!(await findPart(ctx, quotePartId))) return notFound("Quote part not found");
 
     try {
       await uploadDrawings(ctx.deps.drawingUploads, {
@@ -124,13 +136,14 @@ export const partIntents: IntentTable<Ctx> = {
       return badRequest("Missing drawing or quote part ID");
     }
 
-    await ctx.deps.parts.unlinkDrawing(drawingId);
+    // Deleting something already gone is a no-op, not an error.
+    if (!(await ctx.deps.attachments.get(drawingId))) return redirectToQuote(ctx.quote);
 
-    const attachment = await ctx.deps.attachments.get(drawingId);
-    if (attachment) {
-      await ctx.deps.files.delete(attachment.s3Key);
-      await ctx.deps.attachments.delete(drawingId, ctx.actor);
-    }
+    const result = await ctx.deps.parts.deleteDrawing(drawingId, quotePartId, ctx.quote.id, {
+      ...ctx.actor,
+      canDeleteProtected: canDeleteProtectedAttachments(ctx.auth),
+    });
+    if (!result.ok) return json({ error: result.error }, { status: result.status });
     return redirectToQuote(ctx.quote);
   },
 };

@@ -2,10 +2,11 @@ import { json, ActionFunctionArgs } from "@remix-run/node";
 import { requireAuth } from "~/lib/auth.server";
 import { canUserUploadCadRevision } from "~/lib/featureFlags";
 import { restoreVersion, getCadVersionById, getCurrentCadVersion } from "~/lib/cadVersions";
-import { handleVersionRestore } from "~/lib/quote-part-mesh-converter.server";
+import { remakeMeshForNewCad } from "~/lib/quote-part-mesh-converter.server";
 import { createEvent } from "~/lib/events";
 import { db } from "~/lib/db";
-import { quoteParts } from "~/lib/db/schema";
+import { quoteParts, quotes } from "~/lib/db/schema";
+import { ACCEPTED_QUOTE_ERROR, isQuoteAccepted } from "~/lib/quote-detail/acceptance";
 import { eq } from "drizzle-orm";
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -28,13 +29,20 @@ export async function action({ request, params }: ActionFunctionArgs) {
       id: quoteParts.id,
       partName: quoteParts.partName,
       quoteId: quoteParts.quoteId,
+      quoteStatus: quotes.status,
+      convertedToOrderId: quotes.convertedToOrderId,
     })
     .from(quoteParts)
+    .leftJoin(quotes, eq(quotes.id, quoteParts.quoteId))
     .where(eq(quoteParts.id, quotePartId))
     .limit(1);
 
   if (!quotePart) {
     return json({ error: "Quote part not found" }, { status: 404 });
+  }
+
+  if (isQuoteAccepted({ status: quotePart.quoteStatus ?? "", convertedToOrderId: quotePart.convertedToOrderId })) {
+    return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
   }
 
   try {
@@ -70,11 +78,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     await restoreVersion(versionId);
 
     // Handle version restore workflow (delete mesh, update CAD URL, trigger conversion)
-    await handleVersionRestore(
+    await remakeMeshForNewCad(
       quotePartId,
       versionToRestore.s3Key,
       user.id,
-      user.email || userDetails?.name || "unknown"
+      user.email || userDetails?.name || "unknown",
+      "restore"
     );
 
     // Log event on quote_part
@@ -121,6 +130,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       restoredVersion: versionToRestore.version,
     });
   } catch (error) {
+    if (error instanceof Error && error.message === ACCEPTED_QUOTE_ERROR) {
+      // Accepted while this request ran.
+      return json({ error: ACCEPTED_QUOTE_ERROR }, { status: 400 });
+    }
     console.error("Error restoring CAD version:", error);
     return json({
       error: error instanceof Error ? error.message : "Failed to restore version",

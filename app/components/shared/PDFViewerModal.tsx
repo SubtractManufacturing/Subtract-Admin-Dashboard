@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useBodyScrollLock } from "~/hooks/useBodyScrollLock";
 
 interface PDFViewerModalProps {
   isOpen: boolean;
@@ -12,6 +13,8 @@ export default function PDFViewerModal({ isOpen, onClose, pdfUrl, fileName }: PD
   const [error, setError] = useState(false);
   const [lastPdfUrl, setLastPdfUrl] = useState<string>('');
 
+  useBodyScrollLock(isOpen);
+
   useEffect(() => {
     if (isOpen) {
       // Only set loading if PDF URL changed
@@ -20,9 +23,6 @@ export default function PDFViewerModal({ isOpen, onClose, pdfUrl, fileName }: PD
         setError(false);
         setLastPdfUrl(pdfUrl);
       }
-      
-      // Prevent body scroll when modal is open
-      document.body.style.overflow = 'hidden';
       
       // Add escape key listener
       const handleEscape = (e: KeyboardEvent) => {
@@ -34,11 +34,7 @@ export default function PDFViewerModal({ isOpen, onClose, pdfUrl, fileName }: PD
       
       return () => {
         document.removeEventListener('keydown', handleEscape);
-        document.body.style.overflow = 'unset';
       };
-    } else {
-      // Re-enable body scroll when modal is closed
-      document.body.style.overflow = 'unset';
     }
   }, [isOpen, onClose, pdfUrl, lastPdfUrl]);
 

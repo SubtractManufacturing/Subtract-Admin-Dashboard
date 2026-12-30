@@ -1,0 +1,52 @@
+name: Docker Smoke
+
+# Most of a build is slow and rarely breaks, so pull requests only run this when
+# they touch something that ends up in the image. Nightly runs it regardless.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - start.sh
+      - package.json
+      - package-lock.json
+      - drizzle.config.ts
+      - scripts/build-worker.mjs
+      - scripts/cutover-startup.ts
+      - scripts/docker-smoke.mjs
+      - scripts/healthcheck.mjs
+      - scripts/patch-remix-router.mjs
+      - scripts/prepare-husky.mjs
+      - scripts/worker.ts
+      - app/lib/db/client.ts
+      - app/lib/env.server.ts
+      - .github/workflows/docker-smoke.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Build and start the production image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start Postgres and S3Mock
+        run: npm run test:services:up
+
+      - name: Build, start and check the image
+        run: npm run test:docker

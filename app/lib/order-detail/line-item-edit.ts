@@ -2,12 +2,12 @@
  * What happens when someone edits one cell of an Order line item inline: the
  * form fields to post, or the reason the edit is refused.
  *
- * Pure and client-safe. Unlike a Quote, an Order line stores no line total, so
- * the whole row is posted each time and the server recomputes the totals.
+ * Pure and client-safe. The whole row is posted each time; the line total goes
+ * with it only when the price was edited, and the server recomputes the rest.
  */
 import {
   orderPositiveSubtotalExcluding,
-  parseUnitPriceInput,
+  priceLine,
 } from "~/lib/lineItemPricing";
 
 export type LineItemEditField =
@@ -26,6 +26,7 @@ export type EditableOrderLine = {
   notes: string | null;
   quantity: number;
   unitPrice: string | null;
+  totalPrice: string | null;
 };
 
 export type OrderLineEditPlan =
@@ -35,6 +36,16 @@ export type OrderLineEditPlan =
   | { kind: "reject"; message: string }
   /** Post `fields` to the `updateLineItem` intent. */
   | { kind: "save"; fields: Record<string, string> };
+
+export const QUANTITY_ERROR = "Quantity must be a whole number of 1 or more";
+
+/** A quantity as typed, or null when it is not a whole number of 1 or more. */
+export function parseQuantity(raw: string): number | null {
+  const value = raw.trim();
+  const quantity = /^\d+$/.test(value) ? Number(value) : 0;
+  // The column is a 32-bit integer.
+  return quantity >= 1 && quantity <= 2_147_483_647 ? quantity : null;
+}
 
 export function planOrderLineItemEdit(
   lines: readonly EditableOrderLine[],
@@ -49,27 +60,27 @@ export function planOrderLineItemEdit(
     return { kind: "reject", message: "Name is required" };
   }
 
-  // An unusable quantity keeps the stored one rather than failing the save.
-  const quantity =
-    field === "quantity" ? parseInt(value, 10) || existing.quantity : existing.quantity;
+  // A blank or zero quantity keeps the stored one rather than failing the save.
+  let quantity = existing.quantity;
+  if (field === "quantity" && parseInt(value, 10)) {
+    const parsed = parseQuantity(value);
+    if (parsed === null) return { kind: "reject", message: QUANTITY_ERROR };
+    quantity = parsed;
+  }
 
   let unitPrice = existing.unitPrice || "0";
-  if (field === "unitPrice") {
-    const parsed = parseUnitPriceInput(value.trim(), {
+  let totalPrice: string | undefined;
+  // Saving the cell as it was must not reprice a line whose total does not
+  // divide by its quantity.
+  if (field === "unitPrice" && value.trim() !== existing.unitPrice) {
+    const priced = priceLine({ unitPrice: value }, {
       quantity,
       // Discount lines are capped by what the other lines add up to.
-      positiveSubtotal: orderPositiveSubtotalExcluding(
-        lines.map((line) => ({
-          id: line.id,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice ?? "0",
-        })),
-        lineItemId,
-      ),
+      positiveSubtotal: orderPositiveSubtotalExcluding([...lines], lineItemId),
       isPartLinked: !!existing.partId,
     });
-    if (!parsed.ok) return { kind: "reject", message: parsed.error };
-    unitPrice = parsed.unitPrice.toFixed(2);
+    if (!priced.ok) return { kind: "reject", message: priced.error };
+    ({ unitPrice, totalPrice } = priced);
   }
 
   const fields: Record<string, string> = {
@@ -81,6 +92,7 @@ export function planOrderLineItemEdit(
     quantity: quantity.toString(),
     unitPrice,
   };
+  if (totalPrice !== undefined) fields.totalPrice = totalPrice;
   if (existing.partId) fields.partId = existing.partId;
 
   return { kind: "save", fields };

@@ -1,4 +1,9 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import type { EventLog } from "~/lib/events";
+
+/** Order dates are stored as midnight in the shop's zone, so they are read there too. */
+const formatDay = (value: unknown) =>
+  new Date(value as string | number).toLocaleDateString(undefined, { timeZone: APP_TIMEZONE });
 
 /**
  * Transforms event titles and descriptions for the timeline component
@@ -31,10 +36,20 @@ export function formatEventForTimeline(event: EventLog): {
       const field = updatedFields[0];
       const change = changes ? changes[field] : undefined;
 
+      if (field === "vendorPay") {
+        const { previousVendorPay, newVendorPay } = metadata.changes as Record<string, unknown>;
+        const formatter = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+        const amount = (value: unknown) => (value == null ? "Not set" : formatter.format(Number(value)));
+        return {
+          title: "Vendor Pay Updated",
+          description: `${amount(previousVendorPay)} → ${amount(newVendorPay)}`
+        };
+      }
+
       // Legacy field name shipDate — events from v1.4.2 and earlier
       if ((field === "deliveryDate" || field === "shipDate") && change) {
-        const oldDate = change.old ? new Date(change.old as string | number).toLocaleDateString() : "Not set";
-        const newDate = change.new ? new Date(change.new as string | number).toLocaleDateString() : "Not set";
+        const oldDate = change.old ? formatDay(change.old) : "Not set";
+        const newDate = change.new ? formatDay(change.new) : "Not set";
         return {
           title: "Delivery Date Updated",
           description: `${oldDate} → ${newDate}`
@@ -42,8 +57,8 @@ export function formatEventForTimeline(event: EventLog): {
       }
 
       if (field === "dueDate" && change) {
-        const oldDate = change.old ? new Date(change.old as string | number).toLocaleDateString() : "Not set";
-        const newDate = change.new ? new Date(change.new as string | number).toLocaleDateString() : "Not set";
+        const oldDate = change.old ? formatDay(change.old) : "Not set";
+        const newDate = change.new ? formatDay(change.new) : "Not set";
         return {
           title: "Delivery Date Updated",
           description: `${oldDate} → ${newDate}`
@@ -80,7 +95,7 @@ export function formatEventForTimeline(event: EventLog): {
         description: updatedFields.map(field => {
           const change = changes ? changes[field] : undefined;
           if (field.endsWith("Date") && change && change.old && change.new) {
-            return `${field}: ${new Date(change.old as string | number).toLocaleDateString()} → ${new Date(change.new as string | number).toLocaleDateString()}`;
+            return `${field}: ${formatDay(change.old)} → ${formatDay(change.new)}`;
           }
           return field;
         }).join(", ")

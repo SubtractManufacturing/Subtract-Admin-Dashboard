@@ -1,0 +1,1 @@
+ALTER TABLE "order_line_items" ADD COLUMN "total_price" numeric(10, 2);

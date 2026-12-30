@@ -1,7 +1,8 @@
 import { json, LoaderFunctionArgs } from "@remix-run/node";
 import { requireAuth } from "~/lib/auth.server";
 import { getCadVersions, backfillExistingCadFile } from "~/lib/cadVersions";
-import { getDownloadUrl } from "~/lib/s3.server";
+import { extractS3Key, getDownloadUrl } from "~/lib/s3.server";
+import { quotePartUsesPlaceholderCad } from "~/lib/quote-part-assets.server";
 import { db } from "~/lib/db";
 import { quoteParts } from "~/lib/db/schema";
 import { eq } from "drizzle-orm";
@@ -19,6 +20,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     .select({
       id: quoteParts.id,
       partFileUrl: quoteParts.partFileUrl,
+      specifications: quoteParts.specifications,
     })
     .from(quoteParts)
     .where(eq(quoteParts.id, quotePartId))
@@ -29,14 +31,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }
 
   try {
-    // Backfill existing file as v1 if no version history exists
-    if (quotePart.partFileUrl) {
-      let s3Key = quotePart.partFileUrl;
-      // Handle proxy URLs if present
-      if (s3Key.startsWith('/attachments/s3/')) {
-        s3Key = s3Key.substring('/attachments/s3/'.length);
-      }
-
+    // Backfill existing file as v1 if no version history exists. A drawing-only
+    // part shows the placeholder model, which is not its CAD.
+    if (quotePart.partFileUrl && !quotePartUsesPlaceholderCad(quotePart.specifications)) {
+      const s3Key = extractS3Key(quotePart.partFileUrl);
       const fileName = s3Key.split('/').pop() || 'original-file';
       
       await backfillExistingCadFile("quote_part", quotePartId, {

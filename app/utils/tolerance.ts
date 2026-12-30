@@ -27,3 +27,30 @@ export function formatToleranceValue(value: string): string {
 export function initToleranceOnFocus(currentValue: string): string {
   return currentValue ? currentValue : "±";
 }
+
+/** What to store: the "±" that focusing the field puts there is not a tolerance. */
+export function toleranceToSave(value: string): string {
+  return value.trim() === "±" ? "" : value;
+}
+
+const SIGN = /^(?:±|\+\s*\/?\s*-|-\s*\/\s*\+)\s*/;
+const AMOUNT = /^(\d+(?:[.,]\d+)?|[.,]\d+)\s*(.*)$/;
+const INCH = /^(?:"|″|”|''|in\.?|inch|inches)$/;
+
+/**
+ * Reads a plain symmetric tolerance ("±0.010", "+/- 0.005\"", ".01", "0.25mm")
+ * as inches. Returns null when it is anything else, such as "ISO 2768-m",
+ * "+0.005/-0.002" or a bare number too large to be meant in inches.
+ */
+export function toleranceInInches(value: string): number | null {
+  const match = AMOUNT.exec(value.trim().toLowerCase().replace(SIGN, ""));
+  if (!match) return null;
+  const amount = parseFloat(match[1].replace(",", "."));
+  const unit = match[2].trim();
+  if (!(amount > 0)) return null;
+
+  // 0.25 mm is the metric way to write 0.010", so round to thousandths.
+  if (unit === "mm") return Math.round((amount / 25.4) * 1000) / 1000;
+  if (INCH.test(unit)) return amount;
+  return unit === "" && amount <= 0.1 ? amount : null;
+}

@@ -1,4 +1,6 @@
-import { PgBoss } from "pg-boss";
+import { fromDrizzle, PgBoss } from "pg-boss";
+import { sql } from "drizzle-orm";
+import type { db } from "../db";
 import { getQueueDatabaseUrl, PGBOSS_MAX_CONNECTIONS } from "../db/connection-string.server";
 import {
   CAD_CONVERSION_OPTIONS,
@@ -23,7 +25,12 @@ let producerPromise: Promise<PgBoss> | null = global.__pgBossProducer ?? null;
 
 function getProducer(): Promise<PgBoss> {
   if (!producerPromise) {
-    producerPromise = initProducer();
+    producerPromise = initProducer().catch((error) => {
+      // Do not keep a failed start: the next send must be able to try again.
+      producerPromise = null;
+      global.__pgBossProducer = undefined;
+      throw error;
+    });
     if (process.env.NODE_ENV !== "production") {
       global.__pgBossProducer = producerPromise;
     }
@@ -78,15 +85,24 @@ export async function sendCadConversionJob(
   });
 }
 
+/** What a drizzle transaction offers; pg-boss lives in the same database, so a job can commit with it. */
+type JobTransaction = Pick<typeof db, "execute">;
+
+/**
+ * With `tx`, the job exists only if that transaction commits, so a message can
+ * never be "queued" without a job behind it.
+ */
 export async function sendEmailJob(
   payload: SendEmailPayload,
-  delayMinutes: number = 0
+  delayMinutes: number = 0,
+  tx?: JobTransaction,
 ): Promise<string | null> {
   const producer = await getProducer();
   const options: Record<string, unknown> = { ...SEND_EMAIL_OPTIONS };
   if (delayMinutes > 0) {
     options.startAfter = delayMinutes * 60; // pg-boss startAfter is in seconds
   }
+  if (tx) options.db = fromDrizzle(tx, sql);
   return producer.send(QUEUES.SEND_EMAIL, payload, options);
 }
 

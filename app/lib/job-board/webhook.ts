@@ -30,6 +30,12 @@ export function validateJobBoardWebhookUrl(
       error: "URL must be a Discord incoming webhook",
     };
   }
+  if (url.username || url.password) {
+    return {
+      ok: false,
+      error: "Webhook URL must not contain a username or password",
+    };
+  }
   return { ok: true, url: value };
 }
 
@@ -53,8 +59,10 @@ export function discordWebhookMessageEditUrl(
   webhookUrl: string,
   messageId: string,
 ): string {
-  const base = webhookUrl.replace(/\/$/, "");
-  return `${base}/messages/${messageId}`;
+  // Keeps the query: a webhook that posts to a thread needs its ?thread_id= to edit too.
+  const url = new URL(webhookUrl);
+  url.pathname = `${url.pathname.replace(/\/$/, "")}/messages/${messageId}`;
+  return url.toString();
 }
 
 export function validateJobBoardNotifyRoleId(

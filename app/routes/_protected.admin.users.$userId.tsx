@@ -1,6 +1,8 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import { json, redirect, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import { useFetcher, useLoaderData, useRevalidator } from "@remix-run/react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useFetcherResult } from "~/hooks/useFetcherResult";
 import AdminPageHeader from "~/components/admin/PageHeader";
 import Button from "~/components/admin/Button";
 import Modal from "~/components/shared/Modal";
@@ -73,6 +75,7 @@ function roleBadgeClass(role: User["role"]) {
 
 function formatDate(date: Date | string) {
   return new Date(date).toLocaleString("en-US", {
+    timeZone: APP_TIMEZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -233,12 +236,11 @@ export default function UserDetailRoute() {
   const [selectedRole, setSelectedRole] = useState<User["role"]>(targetUser.role);
   const [modalIntent, setModalIntent] = useState<ManageIntent | null>(null);
 
-  useEffect(() => {
-    if (fetcher.state === "idle" && fetcher.data?.success) {
-      setModalIntent(null);
-      revalidator.revalidate();
-    }
-  }, [fetcher.state, fetcher.data, revalidator]);
+  useFetcherResult(fetcher, (result) => {
+    if (!result.success) return;
+    setModalIntent(null);
+    revalidator.revalidate();
+  });
 
   const roleOptions = useMemo(() => {
     const options: User["role"][] = ["User", "Admin", "Dev"];

@@ -1,4 +1,4 @@
-function escapeHtmlEntities(s: string): string {
+export function escapeHtmlEntities(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

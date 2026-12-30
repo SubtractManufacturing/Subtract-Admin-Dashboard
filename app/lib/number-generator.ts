@@ -1,15 +1,20 @@
 import { db } from "./db/index.js"
 import { orders, quotes } from "./db/schema.js"
-import { like, eq } from 'drizzle-orm'
+import { like, eq, sql } from 'drizzle-orm'
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type Executor = typeof db | Tx
 
 type NumberType = 'order' | 'quote'
 
 interface GenerateNumberOptions {
   type: NumberType
   year?: number
+  executor?: Executor
 }
 
-export async function generateHumanReadableNumber({ type, year }: GenerateNumberOptions): Promise<string> {
+/** The next free number as of now. Nothing is reserved: to insert it, use {@link allocateOrderNumber}. */
+export async function generateHumanReadableNumber({ type, year, executor = db }: GenerateNumberOptions): Promise<string> {
   const currentYear = year || new Date().getFullYear()
   const yearSuffix = currentYear.toString().slice(-2)
   
@@ -20,73 +25,65 @@ export async function generateHumanReadableNumber({ type, year }: GenerateNumber
   let currentLetter = letterSequence[0] // Start with 'Z'
   let currentNumber = 1
   
-  try {
-    // Find ALL numbers for this year and find the highest sequence
-    // We need to check all records because we must order by the actual number value, not createdAt
-    const table = type === 'order' ? orders : quotes
-    
-    const allRecords = await db
-      .select()
-      .from(table)
-      .where(like(type === 'order' ? orders.orderNumber : quotes.quoteNumber, `${yearSuffix}%`))
-    
-    if (allRecords.length > 0) {
-      // Find the record with the highest sequence number
-      let highestLetter = 'Z'
-      let highestLetterIndex = 0
-      let highestSequence = 0
-      
-      for (const record of allRecords) {
-        const numberValue = type === 'order' 
-          ? (record as { orderNumber: string }).orderNumber 
-          : (record as { quoteNumber: string }).quoteNumber
-        
-        // Parse the number - supports both base format (25Z01001) and suffixed format (25Z01001-B)
-        // The suffix (e.g., -A, -B, -AB) is optional and used for related orders
-        const match = numberValue.match(/^(\d{2})([A-Z])(\d{5})(?:-[A-Z]+)?$/)
-        if (match) {
-          const [, numberYear, letter, sequence] = match
-          
-          if (numberYear === yearSuffix) {
-            const letterIndex = letterSequence.indexOf(letter)
-            const sequenceNum = parseInt(sequence, 10)
-            
-            // Compare: higher letter index means further in sequence (Z=0, Y=1, etc.)
-            // A higher letter index OR same letter with higher sequence wins
-            // Note: We compare base sequences only - suffixes like -A, -B are variants of the same base
-            if (letterIndex > highestLetterIndex || 
-                (letterIndex === highestLetterIndex && sequenceNum > highestSequence)) {
-              highestLetterIndex = letterIndex
-              highestLetter = letter
-              highestSequence = sequenceNum
-            }
-          }
-        }
-      }
-      
-      // Increment from the highest found
-      if (highestSequence >= 99999) {
-        // Need to move to the next letter
-        if (highestLetterIndex < letterSequence.length - 1) {
-          currentLetter = letterSequence[highestLetterIndex + 1]
-          currentNumber = 1
-        } else {
-          throw new Error(`Maximum number reached for year ${currentYear}`)
-        }
-      } else if (highestSequence > 0) {
-        currentLetter = highestLetter
-        currentNumber = highestSequence + 1
-      }
+  // Find ALL numbers for this year and find the highest sequence
+  // We need to check all records because we must order by the actual number value, not createdAt
+  const column = type === 'order' ? orders.orderNumber : quotes.quoteNumber
+  const existing = await executor
+    .select({ number: column })
+    .from(type === 'order' ? orders : quotes)
+    .where(like(column, `${yearSuffix}%`))
+
+  // Find the record with the highest sequence number
+  let highestLetterIndex = 0
+  let highestSequence = 0
+
+  for (const { number } of existing) {
+    // Parse the number - supports both base format (25Z01001) and suffixed format (25Z01001-B)
+    // The suffix (e.g., -A, -B, -AB) is optional and used for related orders
+    const match = number.match(/^\d{2}([A-Z])(\d{5})(?:-[A-Z]+)?$/)
+    if (!match) continue
+    const letterIndex = letterSequence.indexOf(match[1])
+    const sequence = parseInt(match[2], 10)
+
+    // Compare: higher letter index means further in sequence (Z=0, Y=1, etc.)
+    // A higher letter index OR same letter with higher sequence wins
+    // Note: We compare base sequences only - suffixes like -A, -B are variants of the same base
+    if (letterIndex > highestLetterIndex ||
+        (letterIndex === highestLetterIndex && sequence > highestSequence)) {
+      highestLetterIndex = letterIndex
+      highestSequence = sequence
     }
-  } catch (error) {
-    console.error('Error generating number:', error)
-    // Fall back to starting fresh
   }
-  
+
+  // Increment from the highest found
+  if (highestSequence >= 99999) {
+    // Need to move to the next letter
+    if (highestLetterIndex >= letterSequence.length - 1) {
+      throw new Error(`Maximum number reached for year ${currentYear}`)
+    }
+    currentLetter = letterSequence[highestLetterIndex + 1]
+  } else if (highestSequence > 0) {
+    currentLetter = letterSequence[highestLetterIndex]
+    currentNumber = highestSequence + 1
+  }
+
   // Format the number (5 digits with leading zeros)
   const formattedNumber = currentNumber.toString().padStart(5, '0')
   
   return `${yearSuffix}${currentLetter}${formattedNumber}`
+}
+
+/**
+ * The order number to insert in this transaction. Allocations wait for each
+ * other until commit, across every web process, so two orders never share one
+ * (`order_number` has no unique constraint to catch it).
+ *
+ * Call it right before the insert, after locking the quote and the customer
+ * account and after any file copying: everyone else waits from here on.
+ */
+export async function allocateOrderNumber(tx: Tx, year?: number): Promise<string> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('order-number'))`)
+  return generateHumanReadableNumber({ type: 'order', year, executor: tx })
 }
 
 export async function getNextOrderNumber(year?: number): Promise<string> {
@@ -152,19 +149,39 @@ export function nextQuoteNumberFromExisting(existing: string[], now = new Date()
   return `${prefix}${letter}${String(sequence + 1).padStart(3, '0')}`
 }
 
-export async function getNextQuoteNumber(): Promise<string> {
+export async function getNextQuoteNumber(executor: Executor = db): Promise<string> {
   const now = new Date()
   const year = now.getFullYear().toString().slice(-2)
   const month = (now.getMonth() + 1).toString()
 
-  try {
-    const latestQuotes = await db
-      .select({ quoteNumber: quotes.quoteNumber })
-      .from(quotes)
-      .where(like(quotes.quoteNumber, `Q${year}${month}-%`))
-    return nextQuoteNumberFromExisting(latestQuotes.map((quote) => quote.quoteNumber), now)
-  } catch (error) {
-    console.error('Error generating quote number:', error)
-    return `Q${year}${month}-A100`
+  const latestQuotes = await executor
+    .select({ quoteNumber: quotes.quoteNumber })
+    .from(quotes)
+    .where(like(quotes.quoteNumber, `Q${year}${month}-%`))
+  return nextQuoteNumberFromExisting(latestQuotes.map((quote) => quote.quoteNumber), now)
+}
+
+/**
+ * Make everyone who numbers a quote wait until this transaction ends. Take it
+ * before the customer account's lock; the RFQ import (`rfq-intake/postgres.server.ts`)
+ * uses the same key in the same order.
+ */
+export async function lockQuoteNumbers(tx: Tx): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('rfq-intake-quote-number'))`)
+}
+
+/**
+ * Insert a quote under the next free number. `insert` must do nothing on a
+ * quote number conflict: someone can still type the same number by hand, and
+ * then this moves on to the next one. Call {@link lockQuoteNumbers} first.
+ */
+export async function insertWithNextQuoteNumber<T>(
+  tx: Tx,
+  insert: (quoteNumber: string) => Promise<T[]>,
+): Promise<T[]> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const rows = await insert(await getNextQuoteNumber(tx))
+    if (rows.length > 0) return rows
   }
+  throw new Error('Failed to generate unique quote number after maximum retries')
 }

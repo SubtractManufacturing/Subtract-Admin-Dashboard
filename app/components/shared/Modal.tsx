@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
-import { useEffect, useRef } from "react"
+import { useEffect, useId, useRef } from "react"
+import { useBodyScrollLock } from "~/hooks/useBodyScrollLock"
 import { modalStyles } from "~/utils/tw-styles"
 
 interface ModalProps {
@@ -15,6 +16,7 @@ interface ModalProps {
 export default function Modal({ isOpen, onClose, title, children, fixedHeader, zIndex = 50, size = 'md' }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
   
   useEffect(() => {
     if (isOpen && modalRef.current) {
@@ -22,33 +24,22 @@ export default function Modal({ isOpen, onClose, title, children, fixedHeader, z
     }
   }, [isOpen])
 
-  // Lock body scroll when modal is open
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden'
-      return () => {
-        document.body.style.overflow = ''
-      }
-    }
-  }, [isOpen])
+  useBodyScrollLock(isOpen)
+
   useEffect(() => {
     if (!isOpen) return
     
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // Only close if this is the topmost modal
-        const allModals = document.querySelectorAll('[role="dialog"]');
-        const topmostModal = Array.from(allModals).reduce((topmost, modal) => {
-          const modalContainer = modal.closest('.modal-overlay') as HTMLElement;
-          if (!modalContainer) return topmost;
-          const topmostContainer = topmost?.closest('.modal-overlay') as HTMLElement;
-          if (!topmostContainer) return modal;
-          const modalZ = parseInt(modalContainer.style.zIndex || '50');
-          const topmostZ = parseInt(topmostContainer.style.zIndex || '50');
-          return modalZ > topmostZ ? modal : topmost;
-        }, allModals[0]);
-        
-        if (topmostModal === modalRef.current) {
+      // preventDefault() says who took the key: a dropdown, an inline edit or another dialog.
+      // stopPropagation() cannot, because Remix mounts React on `document` too.
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        // Only close if this is the topmost modal. With the same z-index the later one is on top.
+        const zIndexOf = (overlay: HTMLElement) => parseInt(overlay.style.zIndex || '50')
+        const topmostOverlay = Array.from(document.querySelectorAll<HTMLElement>('.modal-overlay'))
+          .reduce((topmost, overlay) => zIndexOf(overlay) >= zIndexOf(topmost) ? overlay : topmost);
+
+        if (topmostOverlay === overlayRef.current) {
+          e.preventDefault();
           onClose();
         }
       }
@@ -102,12 +93,13 @@ export default function Modal({ isOpen, onClose, title, children, fixedHeader, z
         className={`${baseModalStyles} ${sizeClasses[size]} ${heightClasses[size]} ${size === 'full' || fixedHeader ? 'flex flex-col' : 'overflow-auto'} shadow-lg transition-all duration-300`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
+        aria-labelledby={titleId}
         tabIndex={-1}
       >
         <div className={`${modalStyles.header} ${size === 'full' || fixedHeader ? 'flex-shrink-0' : ''}`}>
-          <h2 id="modal-title" className={modalStyles.title}>{title}</h2>
+          <h2 id={titleId} className={modalStyles.title}>{title}</h2>
           <button
+            type="button"
             className={modalStyles.closeButton}
             onClick={onClose}
             aria-label="Close modal"

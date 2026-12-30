@@ -21,7 +21,12 @@ const sessionExpirySeconds =
 const LAST_ACTIVITY_COOKIE = 'sb-last-activity';
 
 function isAuthCookie(key: string): boolean {
-  return key.startsWith('sb-') && key !== LAST_ACTIVITY_COOKIE;
+  return (
+    key.startsWith('sb-') &&
+    key !== LAST_ACTIVITY_COOKIE &&
+    // Not a session: an emailed link still needs it after the session expired.
+    !key.includes('-code-verifier')
+  );
 }
 
 function clearCookieOptions(): CookieOptions {
@@ -32,6 +37,12 @@ function clearCookieOptions(): CookieOptions {
     secure: process.env.NODE_ENV === 'production',
     maxAge: 0,
   };
+}
+
+function clearSession(cookieNames: string[], headers: Headers) {
+  for (const key of [...cookieNames.filter(isAuthCookie), LAST_ACTIVITY_COOKIE]) {
+    headers.append('Set-Cookie', serializeCookieHeader(key, '', clearCookieOptions()));
+  }
 }
 
 /** Server client for loader/action functions */
@@ -65,6 +76,21 @@ export function createServerClient(request: Request) {
     }
   }
 
+  const markActivity = () => {
+    if (sessionExpirySeconds === undefined) return;
+    const now = Math.floor(Date.now() / 1000);
+    headers.append(
+      'Set-Cookie',
+      serializeCookieHeader(LAST_ACTIVITY_COOKIE, now.toString(), {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: sessionExpirySeconds,
+      })
+    );
+  };
+
   const supabase = createSupabaseServerClient(
     supabaseUrl,
     supabaseAnonKey,
@@ -78,6 +104,8 @@ export function createServerClient(request: Request) {
         },
         set(key: string, value: string, options: CookieOptions) {
           headers.append('Set-Cookie', serializeCookieHeader(key, value, options));
+          // A new sign-in after the old session expired starts its own clock.
+          if (sessionExpired && isAuthCookie(key)) markActivity();
         },
         remove(key: string, options: CookieOptions) {
           headers.append('Set-Cookie', serializeCookieHeader(key, '', options));
@@ -86,34 +114,26 @@ export function createServerClient(request: Request) {
     }
   );
 
-  if (!sessionExpired && sessionExpirySeconds !== undefined) {
-    const now = Math.floor(Date.now() / 1000);
-    headers.append(
-      'Set-Cookie',
-      serializeCookieHeader(LAST_ACTIVITY_COOKIE, now.toString(), {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: sessionExpirySeconds,
-      })
-    );
-  }
+  if (!sessionExpired) markActivity();
 
-  if (sessionExpired) {
-    for (const key of Object.keys(cookies)) {
-      if (isAuthCookie(key)) {
-        headers.append(
-          'Set-Cookie',
-          serializeCookieHeader(key, '', clearCookieOptions()),
-        );
-      }
-    }
-    headers.append(
-      'Set-Cookie',
-      serializeCookieHeader(LAST_ACTIVITY_COOKIE, '', clearCookieOptions()),
-    );
-  }
+  if (sessionExpired) clearSession(Object.keys(cookies), headers);
 
   return { supabase, headers };
+}
+
+/**
+ * Signs out here even when Supabase cannot be reached: its client keeps the
+ * session cookies if the call fails.
+ */
+export async function signOut(
+  request: Request,
+  { supabase, headers }: ReturnType<typeof createServerClient>,
+) {
+  const { error } = await supabase.auth.signOut();
+  if (!error) return;
+  console.error('Supabase sign-out failed; clearing the session cookies only:', error.message);
+  clearSession(
+    parseCookieHeader(request.headers.get('Cookie') ?? '').map(({ name }) => name),
+    headers,
+  );
 }

@@ -89,7 +89,7 @@ module.exports = {
 
     // Test files — silence no-undef for Vitest globals (describe, it, expect, vi, etc.)
     {
-      files: ["**/*.test.ts", "**/*.spec.ts", "**/*.integration.test.ts"],
+      files: ["**/*.test.{ts,tsx}"],
       env: { node: true },
       globals: {
         describe: "readonly",
@@ -102,6 +102,27 @@ module.exports = {
         beforeEach: "readonly",
         afterEach: "readonly",
       },
+      rules: {
+        "no-restricted-syntax": [
+          "error",
+          {
+            selector:
+              "ExpressionStatement > CallExpression[callee.object.name='fc'][callee.property.name='assert']",
+            message: "fc.assert is async: without `await` a failing property passes silently.",
+          },
+          {
+            selector: "CallExpression[callee.property.name='only'][callee.object.name=/^(it|test|describe)$/]",
+            message: "A focused test silently skips the rest of the suite.",
+          },
+        ],
+      },
+    },
+
+    // Playwright fixtures receive a `use` callback that is not a React hook
+    {
+      files: ["e2e/**/*.ts"],
+      env: { node: true },
+      rules: { "react-hooks/rules-of-hooks": "off" },
     },
   ],
 };

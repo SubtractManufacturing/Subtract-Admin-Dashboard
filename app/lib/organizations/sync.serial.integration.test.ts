@@ -2,7 +2,7 @@
  * Sync and Check (ADR-0014 "Tests that hold the rule").
  *
  * Sync works on every Customer and Vendor row, so this file runs through
- * vitest.serial.config.ts, after the other integration tests and alone:
+ * the `serial` Vitest project, after the other tests and alone:
  *   DATABASE_URL=postgres://... npm run test:serial
  * Requires a disposable database synced with `db:push`.
  */

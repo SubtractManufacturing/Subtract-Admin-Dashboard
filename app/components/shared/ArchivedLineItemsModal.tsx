@@ -1,3 +1,4 @@
+import { APP_TIMEZONE } from "~/lib/business-days";
 import Modal from "~/components/shared/Modal";
 import Button from "~/components/shared/Button";
 import {
@@ -9,7 +10,8 @@ interface ArchivedLineItemsModalProps {
   isOpen: boolean;
   onClose: () => void;
   items: SerializedArchivedLineItem[];
-  onRestore: (lineItemId: number) => void;
+  /** Omitted while the line items are locked. */
+  onRestore?: (lineItemId: number) => void;
   isRestoring?: boolean;
   restoringLineItemId?: number | null;
 }
@@ -46,9 +48,11 @@ export function ArchivedLineItemsModal({
                 <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-300">
                   Expires
                 </th>
-                <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-300">
-                  Action
-                </th>
+                {onRestore && (
+                  <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-300">
+                    Action
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-800">
@@ -67,21 +71,23 @@ export function ArchivedLineItemsModal({
                       {item.quantity}
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                      {archivedAt.toLocaleDateString()}
+                      {archivedAt.toLocaleDateString("en-US", { timeZone: APP_TIMEZONE })}
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
                       {formatArchiveExpiry(hardDeleteAt)}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={isRestoring}
-                        onClick={() => onRestore(item.id)}
-                      >
-                        {isRowRestoring ? "Restoring..." : "Restore"}
-                      </Button>
-                    </td>
+                    {onRestore && (
+                      <td className="px-4 py-3 text-right">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={isRestoring}
+                          onClick={() => onRestore(item.id)}
+                        >
+                          {isRowRestoring ? "Restoring..." : "Restore"}
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
