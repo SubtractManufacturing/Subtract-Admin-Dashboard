@@ -34,3 +34,50 @@
     opacity: 1;
   }
 }
+
+/* Use the space left by the collapsible sidebar to lay out each list. */
+@container (min-width: 28rem) {
+  .list-toolbar {
+    padding-inline: 1rem;
+  }
+  .list-heading h1 {
+    font-size: 1.3125rem;
+  }
+  .list-heading h1 span {
+    font-size: 1.125rem;
+  }
+}
+
+@container (min-width: 51rem) {
+  .list-toolbar:not(:has(select)) {
+    display: grid;
+    grid-template-columns: 1fr clamp(11rem, 100% - 40rem, min(30%, 22.5rem)) 1fr;
+    gap: 1rem;
+  }
+  .list-toolbar:not(:has(select)) .list-heading {
+    justify-content: flex-start;
+    gap: 1rem;
+  }
+}
+
+@container (min-width: 61rem) {
+  .list-toolbar:has(select) {
+    display: grid;
+    grid-template-columns: 1fr clamp(11rem, 100% - 48rem, min(30%, 22.5rem)) 1fr;
+    gap: 1rem;
+  }
+  .list-toolbar:has(select) .list-heading {
+    justify-content: flex-start;
+    gap: 1rem;
+  }
+}
+
+@container (max-width: 21.5rem) {
+  .list-heading button {
+    padding-inline: 0.375rem;
+    font-size: 0.8125rem;
+  }
+  .list-heading button svg {
+    display: none;
+  }
+}
