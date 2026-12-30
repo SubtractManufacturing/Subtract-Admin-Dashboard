@@ -337,7 +337,7 @@ export function ContactsSection({ allowAdd = true, contacts, duplicatePairs = []
                     {[contact.title, contact.role].filter(Boolean).join(" · ")}
                   </span>
                   <span className="block text-sm text-gray-600 dark:text-gray-300">
-                    {[contact.email, contact.phone, contact.discordId && "Discord ID: " + contact.discordId].filter(Boolean).join(" · ") || "No email or phone"}
+                    {[contact.email, contact.phone].filter(Boolean).join(" · ") || "No email or phone"}
                   </span>
                   {aliases.length > 0 && (
                     <span className="block text-xs text-gray-500 dark:text-gray-400">Also known as: {aliases.join(", ")}</span>
