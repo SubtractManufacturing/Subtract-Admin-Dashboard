@@ -160,7 +160,7 @@ describe("status changes", () => {
 
   it("does not put a quote back to Draft when it was sent after the editor loaded it", async () => {
     const quote = await world.quote({ status: "Sent", sentAt: new Date() });
-    expect(await updateQuote(quote.id, { status: "Draft" }, undefined, "RFQ")).toBeNull();
+    expect(await updateQuote(quote.id, { status: "Draft" }, undefined, { status: "RFQ" })).toBeNull();
     expect((await row(quote.id)).status).toBe("Sent");
   });
 

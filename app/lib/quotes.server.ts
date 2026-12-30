@@ -112,7 +112,9 @@ export async function ensureQuoteStripePaymentLink(
       stripePaymentLinkActive: true,
       rejectionReason: null,
     },
-    eventContext
+    eventContext,
+    // Repriced while Stripe made the link: it would charge the old total.
+    { total: quote.total }
   );
   if (!updated) {
     return { success: false, error: "Failed to save payment link" };
@@ -157,7 +159,8 @@ export async function transitionQuoteToSent(
           stripePaymentLinkActive: true,
           rejectionReason: null,
         },
-        eventContext
+        eventContext,
+        { total: quote.total }
       );
       return sent ? { success: true } : NOT_SENT;
     }

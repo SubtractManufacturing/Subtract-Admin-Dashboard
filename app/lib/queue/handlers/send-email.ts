@@ -71,11 +71,11 @@ async function sendQueuedEmail(job: SendEmailJob) {
       throw new Error("Maintenance in progress. Email is paused.");
     }
 
-    // After this long the quote is no longer locked, so its prices may have changed.
+    // Stop an hour before the quote is unlocked: its prices may change from then on.
     const queuedAt = row.approvedAt ?? row.createdAt;
     if (
       row.contextKey === EMAIL_CONTEXT.QUOTE_SEND &&
-      queuedAt.getTime() < Date.now() - IN_FLIGHT_MS
+      queuedAt.getTime() < Date.now() - (IN_FLIGHT_MS - 60 * 60_000)
     ) {
       await markUnsent(sentEmailId, "failed", TOO_OLD_MESSAGE);
       return;

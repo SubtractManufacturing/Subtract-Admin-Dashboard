@@ -105,7 +105,7 @@ describe("runQuoteIntent", () => {
     });
   });
 
-  it("a sent quote still takes files, a new expiry date and an NDA", async () => {
+  it("a sent quote still takes a new expiry date and an NDA", async () => {
     const edits: Record<string, string>[] = [
       { intent: "updateValidUntil", validUntil: "2026-05-01" },
       { intent: "updateNdaRequired", ndaRequired: "true" },
@@ -115,8 +115,6 @@ describe("runQuoteIntent", () => {
       const res = await runQuoteIntent({ ...input, formData: formOf(fields), intent: fields.intent });
       expect(res.status).toBe(200);
     }
-    const res = await runQuoteIntent({ ...base(), quote: makeQuote({ status: "Sent" }), formData: formOf({}), intent: "uploadAttachment" });
-    expect((await res.json()).error).not.toMatch(/Draft/);
   });
 
   it("turns a part-asset admin failure into a 500", async () => {

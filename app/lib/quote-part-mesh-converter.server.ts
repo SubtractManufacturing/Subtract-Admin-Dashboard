@@ -452,31 +452,38 @@ export async function deleteQuotePartMesh(
   quotePartId: string,
   userId: string,
   userEmail: string,
-  reason: "revision" | "restore" | "admin"
+  reason: "revision" | "restore" | "admin",
+  /** Leave the files alone when the part has other CAD by now. */
+  onlyForCad?: string
 ): Promise<void> {
   // Get current mesh and thumbnail URLs
-  const [quotePart] = await db
-    .select({
-      partMeshUrl: quoteParts.partMeshUrl,
-      thumbnailUrl: quoteParts.thumbnailUrl,
-    })
-    .from(quoteParts)
-    .where(eq(quoteParts.id, quotePartId));
+  const quotePart = await db.transaction(async (tx) => {
+    const [quotePart] = await tx
+      .select({
+        partMeshUrl: quoteParts.partMeshUrl,
+        thumbnailUrl: quoteParts.thumbnailUrl,
+      })
+      .from(quoteParts)
+      .where(and(eq(quoteParts.id, quotePartId), onlyForCad ? eq(quoteParts.partFileUrl, onlyForCad) : undefined))
+      .for("update");
 
-  if (!quotePart?.partMeshUrl && !quotePart?.thumbnailUrl) return;
+    if (!quotePart?.partMeshUrl && !quotePart?.thumbnailUrl) return;
 
-  // Clear mesh and thumbnail URLs in database
-  await db
-    .update(quoteParts)
-    .set({
-      partMeshUrl: null,
-      thumbnailUrl: null,
-      conversionStatus: "pending",
-      meshConversionError: null,
-      meshConversionJobId: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(quoteParts.id, quotePartId));
+    // Clear mesh and thumbnail URLs in database
+    await tx
+      .update(quoteParts)
+      .set({
+        partMeshUrl: null,
+        thumbnailUrl: null,
+        conversionStatus: "pending",
+        meshConversionError: null,
+        meshConversionJobId: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(quoteParts.id, quotePartId));
+    return quotePart;
+  });
+  if (!quotePart) return;
 
   // A quote, its order and copies of it can share these files.
   await discardStoredFile(quotePart.partMeshUrl, { userId, userEmail });
@@ -513,7 +520,7 @@ export async function remakeMeshForNewCad(
   reason: "revision" | "restore"
 ): Promise<void> {
   if ((await getCadUrl(quotePartId)) !== cadKey) return;
-  await deleteQuotePartMesh(quotePartId, userId, userEmail, reason);
+  await deleteQuotePartMesh(quotePartId, userId, userEmail, reason, cadKey);
   await db
     .update(quoteParts)
     .set({

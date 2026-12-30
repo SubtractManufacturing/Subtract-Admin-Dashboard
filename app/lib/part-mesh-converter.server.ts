@@ -374,30 +374,37 @@ export async function deletePartMesh(
   partId: string,
   userId: string,
   userEmail: string,
-  reason: "revision" | "restore" | "admin"
+  reason: "revision" | "restore" | "admin",
+  /** Leave the files alone when the part has other CAD by now. */
+  onlyForCad?: string
 ): Promise<void> {
-  const [part] = await db
-    .select({
-      partMeshUrl: parts.partMeshUrl,
-      thumbnailUrl: parts.thumbnailUrl,
-    })
-    .from(parts)
-    .where(eq(parts.id, partId));
+  const part = await db.transaction(async (tx) => {
+    const [part] = await tx
+      .select({
+        partMeshUrl: parts.partMeshUrl,
+        thumbnailUrl: parts.thumbnailUrl,
+      })
+      .from(parts)
+      .where(and(eq(parts.id, partId), onlyForCad ? eq(parts.partFileUrl, onlyForCad) : undefined))
+      .for("update");
 
-  if (!part?.partMeshUrl && !part?.thumbnailUrl) return;
+    if (!part?.partMeshUrl && !part?.thumbnailUrl) return;
 
-  // Clear mesh and thumbnail URLs in database
-  await db
-    .update(parts)
-    .set({
-      partMeshUrl: null,
-      thumbnailUrl: null,
-      meshConversionStatus: "pending",
-      meshConversionError: null,
-      meshConversionJobId: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(parts.id, partId));
+    // Clear mesh and thumbnail URLs in database
+    await tx
+      .update(parts)
+      .set({
+        partMeshUrl: null,
+        thumbnailUrl: null,
+        meshConversionStatus: "pending",
+        meshConversionError: null,
+        meshConversionJobId: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(parts.id, partId));
+    return part;
+  });
+  if (!part) return;
 
   // A quote, its order and copies of it can share these files.
   await discardStoredFile(part.partMeshUrl, { userId, userEmail });
@@ -434,7 +441,7 @@ export async function remakeMeshForNewCad(
   reason: "revision" | "restore"
 ): Promise<void> {
   if ((await getCadUrl(partId)) !== cadKey) return;
-  await deletePartMesh(partId, userId, userEmail, reason);
+  await deletePartMesh(partId, userId, userEmail, reason, cadKey);
   await db
     .update(parts)
     .set({

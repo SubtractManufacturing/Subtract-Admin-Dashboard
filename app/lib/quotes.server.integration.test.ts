@@ -80,6 +80,19 @@ describe("sending a quote with Stripe on", () => {
     expect((await row(quote.id)).status).toBe("Draft");
   });
 
+  it("does not store a link for the old total when the quote was repriced meanwhile", async () => {
+    const quote = await world.quote({ total: "100.00" });
+    services.use(
+      http.post("https://api.stripe.com/v1/payment_links", async () => {
+        await db.update(quotes).set({ total: "150.00" }).where(eq(quotes.id, quote.id));
+        return HttpResponse.json({ id: "plink_old", url: "https://buy.stripe.com/plink_old" });
+      }),
+    );
+    expect(await ensureQuoteStripePaymentLink(quote.id, {})).toMatchObject({ success: false });
+    expect(await transitionQuoteToSent(quote.id, {})).toEqual({ success: true }); // Now for the new total.
+    expect(await row(quote.id)).toMatchObject({ status: "Sent", total: "150.00" });
+  });
+
   it("reports a Stripe refusal and leaves the quote without a link", async () => {
     services.use(
       http.post("https://api.stripe.com/v1/payment_links", () =>

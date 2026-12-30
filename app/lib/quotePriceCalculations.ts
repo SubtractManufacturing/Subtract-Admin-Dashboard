@@ -267,62 +267,6 @@ export async function deleteCalculationTemplate(
   });
 }
 
-// Batch create calculations for multiple parts
-export async function batchCreatePriceCalculations(
-  calculations: NewQuotePriceCalculation[],
-  userId: string
-): Promise<QuotePriceCalculation[]> {
-  const newCalculations = await db
-    .insert(quotePriceCalculations)
-    .values(
-      calculations.map((calc) => ({
-        ...calc,
-        calculatedBy: userId,
-      }))
-    )
-    .returning();
-
-  // Calculate total value with proper formatting
-  const totalValue = calculations.reduce((sum, c) => {
-    const price = typeof c.finalPrice === 'string'
-      ? parseFloat(c.finalPrice)
-      : c.finalPrice;
-    return sum + price;
-  }, 0);
-
-  // Log batch event
-  await createEvent({
-    entityType: "quote",
-    entityId: calculations[0].quoteId.toString(),
-    eventType: "batch_price_calculated",
-    eventCategory: "financial",
-    title: "Batch Price Calculation",
-    description: `Batch price calculation for ${calculations.length} items`,
-    metadata: {
-      calculationIds: newCalculations.map((c) => c.id),
-      itemCount: calculations.length,
-      totalValue: totalValue.toFixed(2),
-    },
-    userId,
-    userEmail: undefined,
-  });
-
-  // Update line item prices
-  for (const { quoteId, quoteLineItemId, finalPrice } of calculations) {
-    if (quoteLineItemId) {
-      const price = typeof finalPrice === 'string'
-        ? parseFloat(finalPrice)
-        : finalPrice;
-      await db.transaction(async (tx) => {
-        await lockEditableQuote(tx, quoteId);
-        await updateLineItemPrice(tx, quoteId, quoteLineItemId, price, userId);
-      });
-    }
-  }
-
-  return newCalculations;
-}
-
 // Get the most recent calculation for each part in a quote
 export async function getLatestCalculationsForQuote(
   quoteId: number

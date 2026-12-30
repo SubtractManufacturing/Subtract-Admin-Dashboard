@@ -172,6 +172,16 @@ describe.each(Object.entries(convert))("converting CAD to a mesh: %s", (_name, {
     expect(state.mesh).toBeNull();
   });
 
+  it("keeps the revision's mesh when the older upload cleans up last", async () => {
+    const { id, cadKey } = await withCad();
+    const revision = await putObject(`${folder}/${id}/source/v2/bracket.step`, "rev 2");
+    await reviseCad(kind, id, revision);
+    const { meshUrl } = await run(id, revision);
+    await (kind === "part" ? deletePartMesh : deleteQuotePartMesh)(id, ...STAFF, "revision", cadKey);
+    expect((await cadState(kind, id)).mesh).toBe(meshUrl);
+    expect((await downloadFromS3(meshUrl!)).toString()).toBe("glTF-test-mesh");
+  });
+
   it("keeps the revision's mesh when the older conversion is stored last", async () => {
     const { id, cadKey } = await withCad();
     const revision = await putObject(`${folder}/${id}/source/v2/bracket.step`, "rev 2");

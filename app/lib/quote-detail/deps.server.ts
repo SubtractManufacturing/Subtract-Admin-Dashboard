@@ -71,7 +71,7 @@ export function createQuoteDeps(): QuoteDeps {
   return {
     quotes: {
       update: (id, updates, actor) => updateQuote(id, updates, actor),
-      startDraft: (id, actor) => updateQuote(id, { status: "Draft" }, actor, "RFQ"),
+      startDraft: (id, actor) => updateQuote(id, { status: "Draft" }, actor, { status: "RFQ" }),
       archive: archiveQuote,
       restore: restoreQuote,
       convertToOrder: convertQuoteToOrder,

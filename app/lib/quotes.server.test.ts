@@ -81,6 +81,7 @@ describe("ensureQuoteStripePaymentLink", () => {
         stripePaymentLinkActive: true,
       }),
       {},
+      { total: "200.00" },
     );
   });
 

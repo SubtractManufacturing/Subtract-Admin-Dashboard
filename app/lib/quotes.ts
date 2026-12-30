@@ -383,8 +383,8 @@ export async function updateQuote(
   id: number,
   updates: Partial<QuoteInput>,
   context?: QuoteEventContext,
-  /** Save nothing when the quote has moved on from this status. */
-  onlyFrom?: Quote["status"]
+  /** Save nothing when the quote no longer has this status or total. */
+  expected?: Partial<Pick<Quote, "status" | "total">>
 ): Promise<Quote | null> {
   try {
     const { oldQuote, updatedQuote } = await db.transaction(async (tx) => {
@@ -394,8 +394,11 @@ export async function updateQuote(
       if (!oldQuote) {
         throw new Error("Quote not found");
       }
-      if (onlyFrom && oldQuote.status !== onlyFrom) {
-        throw new QuoteRefusal(`The quote is no longer ${onlyFrom}`);
+      if (
+        (expected?.status && oldQuote.status !== expected.status) ||
+        (expected?.total && oldQuote.total !== expected.total)
+      ) {
+        throw new QuoteRefusal("The quote was changed meanwhile");
       }
       if (
         isQuoteAccepted(oldQuote) &&

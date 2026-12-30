@@ -11,15 +11,6 @@ export type QuoteLineItemWithPart = QuoteLineItem & {
   quotePart?: QuotePart | null
 }
 
-export type LineItemInput = {
-  partId?: string | null
-  name?: string | null
-  description?: string | null
-  quantity: number
-  unitPrice: string
-  notes?: string | null
-}
-
 // Order Line Items
 export async function getOrderLineItems(orderId: number): Promise<OrderLineItemWithPart[]> {
   try {
@@ -53,16 +44,6 @@ export async function getOrderLineItems(orderId: number): Promise<OrderLineItemW
   } catch (error) {
     console.error('Error fetching order line items:', error)
     return []
-  }
-}
-
-export async function deleteOrderLineItem(id: number): Promise<void> {
-  try {
-    await db
-      .delete(orderLineItems)
-      .where(eq(orderLineItems.id, id))
-  } catch (error) {
-    throw new Error(`Failed to delete order line item: ${error}`)
   }
 }
 
@@ -103,52 +84,5 @@ export async function getQuoteLineItems(quoteId: number): Promise<QuoteLineItemW
   } catch (error) {
     console.error('Error fetching quote line items:', error)
     return []
-  }
-}
-
-export async function createQuoteLineItem(quoteId: number, lineItemData: LineItemInput): Promise<QuoteLineItem> {
-  try {
-    const totalPrice = (parseFloat(lineItemData.unitPrice) * lineItemData.quantity).toFixed(2)
-    const result = await db
-      .insert(quoteLineItems)
-      .values({
-        quoteId,
-        quotePartId: lineItemData.partId,
-        name: lineItemData.name,
-        description: lineItemData.description,
-        quantity: lineItemData.quantity,
-        unitPrice: lineItemData.unitPrice,
-        totalPrice: totalPrice,
-        notes: lineItemData.notes
-      })
-      .returning()
-
-    return result[0]
-  } catch (error) {
-    throw new Error(`Failed to create quote line item: ${error}`)
-  }
-}
-
-export async function updateQuoteLineItem(id: number, lineItemData: Partial<LineItemInput>): Promise<QuoteLineItem> {
-  try {
-    const result = await db
-      .update(quoteLineItems)
-      .set(lineItemData)
-      .where(eq(quoteLineItems.id, id))
-      .returning()
-
-    return result[0]
-  } catch (error) {
-    throw new Error(`Failed to update quote line item: ${error}`)
-  }
-}
-
-export async function deleteQuoteLineItem(id: number): Promise<void> {
-  try {
-    await db
-      .delete(quoteLineItems)
-      .where(eq(quoteLineItems.id, id))
-  } catch (error) {
-    throw new Error(`Failed to delete quote line item: ${error}`)
   }
 }
