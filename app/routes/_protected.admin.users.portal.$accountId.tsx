@@ -373,8 +373,9 @@ export default function PortalAccountAccess() {
               <Button type="submit">Review invitation</Button>
             </form>
             <p className={`mt-2 ${muted}`}>
-              Someone who already uses the portal keeps their sign-in and adds
-              this account.
+              Someone who already uses the portal or the staff site keeps their
+              password and adds this account. Invited staff must finish their
+              staff setup first.
             </p>
           </section>
         )}

@@ -22,7 +22,7 @@ _Avoid_: Profile, using "account" for a staff login
 
 **Portal user**
 
-A person with an individual sign-in for the shared vendor and customer portal. A Contact can exist without a sign-in.
+A person with an individual sign-in and at least one Portal membership. Staff use the same sign-in service, so one person can be both. A Contact can exist without a sign-in.
 
 **Portal membership**
 

@@ -1,9 +1,13 @@
 import { defineConfig, devices } from "@playwright/test";
 
-import { localUrl } from "./e2e/portal/env";
+import { databaseUrl, localUrl, staffOrigin, supabase } from "./e2e/portal/env";
 
 // Without a local inbox, the portal would send recovery emails for real.
 localUrl("PORTAL_DEV_MAILBOX_URL");
+// Refuse to start, rather than fail test by test, unless all of these are local.
+staffOrigin();
+supabase();
+databaseUrl();
 
 /** Runs against a portal that is already running on this computer. */
 export default defineConfig({

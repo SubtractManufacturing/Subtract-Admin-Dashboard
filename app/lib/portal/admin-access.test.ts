@@ -109,9 +109,12 @@ it("stops every page at the staff gate without a staff session", async () => {
 it("warns about missing portal settings without sending any value", async () => {
   vi.stubEnv("PORTAL_ORIGIN", "https://portal.example.org");
   vi.stubEnv("PUBLIC_APP_URL", "https://staff.example.org");
-  vi.stubEnv("PORTAL_SUPABASE_URL", "https://auth.example.org");
-  vi.stubEnv("PORTAL_SUPABASE_ANON_KEY", "");
-  vi.stubEnv("PORTAL_SUPABASE_SERVICE_ROLE_KEY", "private-service-key");
+  vi.stubEnv("SUPABASE_URL", "https://auth.example.org");
+  vi.stubEnv("PORTAL_DEV_MAILBOX_URL", "");
+  for (const name of ["URL", "ANON_KEY", "SERVICE_ROLE_KEY"]) vi.stubEnv("PORTAL_SUPABASE_" + name, "");
+  vi.stubEnv("SUPABASE_ANON_KEY", "");
+  vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "private-service-key");
   clearEnvCache();
   vi.mocked(memberships.listPortalAccounts).mockResolvedValue({ truncated: false, accounts: [] });
   vi.mocked(memberships.listPortalInvitations).mockResolvedValue({ truncated: false, invitations: [] });
@@ -122,13 +125,13 @@ it("warns about missing portal settings without sending any value", async () => 
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(response.headers.get("X-Test-Auth")).toBe("refreshed");
     const body = await response.text();
-    expect(JSON.parse(body).setupProblem).toContain("Set PORTAL_SUPABASE_ANON_KEY on");
+    expect(JSON.parse(body).setupProblem).toContain("Set SUPABASE_ANON_KEY on");
     expect(body).not.toMatch(/private-service-key|auth\.example/);
   }
   expect(memberships.listPortalInvitations).toHaveBeenCalledExactlyOnceWith("lee");
 
   // With every setting present, the pages still open and name the database problem.
-  vi.stubEnv("PORTAL_SUPABASE_ANON_KEY", "portal-anon");
+  vi.stubEnv("SUPABASE_ANON_KEY", "anon");
   clearEnvCache();
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   for (const load of [loader, listLoader, invitationsLoader]) {

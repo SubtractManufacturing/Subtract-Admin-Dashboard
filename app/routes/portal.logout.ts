@@ -15,7 +15,7 @@ export async function action({ request }: ActionFunctionArgs) {
   refuseForeignPost(request);
   const next = safePortalPath((await request.formData()).get("next"));
   const session = createPortalClient(request);
-  await endPortalSession(session, "local");
+  await endPortalSession(session);
   session.headers.set("Clear-Site-Data", '"cache"');
   return redirectDocument(next ?? "/portal/login", {
     status: 303,

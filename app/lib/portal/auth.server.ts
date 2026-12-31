@@ -35,11 +35,15 @@ export async function portalSession(request: Request): Promise<PortalSession> {
   return { ...client, user: verified ? { ...user, email: user.email! } : null };
 }
 
-export async function endPortalSession(
-  { supabase, clearCookies }: Pick<PortalSession, "supabase" | "clearCookies">,
-  scope: "local" | "global",
-) {
-  const { error } = await supabase.auth.signOut({ scope });
+/**
+ * Ends this session only. The same person may be signed in to the staff site, or
+ * to the portal elsewhere, where every request checks their membership anyway.
+ */
+export async function endPortalSession({
+  supabase,
+  clearCookies,
+}: Pick<PortalSession, "supabase" | "clearCookies">) {
+  const { error } = await supabase.auth.signOut({ scope: "local" });
   if (error) console.error("Could not end a portal session in Supabase");
   clearCookies();
 }
@@ -79,7 +83,7 @@ export async function requirePortalIdentity(
   }
   const memberships = await listPortalMemberships(user.id);
   if (memberships.length === 0) {
-    await endPortalSession(session, "global");
+    await endPortalSession(session);
     throw redirect("/portal/login?ended=1", { headers });
   }
   return {

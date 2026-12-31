@@ -7,7 +7,7 @@ A Remix-based admin dashboard for Subtract Manufacturing, enabling administratio
 ### Prerequisites
 
 - Node.js >= 20.0.0
-- Supabase Instance
+- One Supabase project per environment, shared by staff and the vendor and customer portal
 - npm or yarn package manager
 
 ### Environment Variables
@@ -48,11 +48,23 @@ npm run dev  # Runs on http://localhost:5173
 
 A Supabase login alone does not grant access to the app. A person is internal
 staff only when they have an active row in `public.users`. Staff are created by
-inviting them from the Admin console, or, for the very first users on a fresh
-install, with `npm run sync:users -- --create-missing` (imports existing
-Supabase Auth users as role `User`). Promote the first Admin by setting
-`role = 'Admin'` on their `users` row. Without `--create-missing` the script
-only refreshes existing rows.
+inviting them from the Admin console, and must set up an authenticator app at
+their first sign-in.
+
+Vendors and customers use the same Supabase project, so never turn all Auth
+users into staff. For the first Admin on a fresh install, create one confirmed
+user in Supabase Auth and name that person:
+
+```bash
+npm run sync:users -- --bootstrap-staff person@example.com --role Admin
+```
+
+`--role Dev` also works. The command is refused once an active Admin or Dev
+exists. Without options, `npm run sync:users` only refreshes the name and email
+of existing staff.
+
+See [sign-in setup](docs/portal-auth.md) for Supabase settings, email templates,
+lost authenticators, local review and rollout.
 
 ### Development Commands
 

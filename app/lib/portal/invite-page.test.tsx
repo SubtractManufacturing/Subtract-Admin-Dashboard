@@ -11,11 +11,13 @@ vi.mock("~/lib/portal/auth.server", () => ({}));
 vi.mock("~/lib/portal/credentials.server", () => ({}));
 vi.mock("~/lib/portal/memberships.server", () => ({}));
 vi.mock("~/lib/portal/readiness.server", () => ({}));
+vi.mock("~/lib/portal/staff.server", () => ({}));
 vi.mock("~/lib/portal/supabase.server", () => ({}));
 
 const show = (name: string, email: string) => ({
   invite: { name, type: "vendor", email, fingerprint: "print-" + name },
   unusable: null,
+  blocked: null as string | null,
   signedInAs: null as string | null,
   matches: false,
 });
@@ -113,6 +115,15 @@ it("sends the displayed invitation and starts over when the cookie has changed",
   // Nothing typed for the first person carries over to the second.
   expect(screen.getByLabelText("Your name")).toHaveValue("");
   expect(screen.getByLabelText("Password")).toHaveValue("");
+});
+
+it("offers no way to accept until a staff invitation is finished", async () => {
+  invites.d = { ...show("West Mill", "pat@mill.test"), blocked: "Finish your staff invitation first." };
+  cookie = "d";
+  render(<RouterProvider router={page("/portal/invite")} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("staff invitation");
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByLabelText("Password")).toBeNull();
 });
 
 it("sends the displayed invitation when a signed-in person accepts", async () => {

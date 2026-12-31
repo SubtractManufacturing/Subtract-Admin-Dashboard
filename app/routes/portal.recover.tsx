@@ -31,8 +31,8 @@ export default function PortalRecover() {
     <PortalPage title="Reset your password">
       {sent ? (
         <Notice>
-          If that email has a portal sign-in, a reset link is on its way. Check your
-          spam folder if it does not arrive in a few minutes.
+          If that email can use the portal, a reset link is on its way. Check your spam
+          folder if it does not arrive in a few minutes.
         </Notice>
       ) : (
         <Form method="post" className="grid gap-4">

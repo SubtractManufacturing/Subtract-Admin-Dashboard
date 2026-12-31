@@ -38,6 +38,7 @@ beforeEach(() => {
   env.PUBLIC_APP_URL = "https://staff.example.org";
   env.PORTAL_ORIGIN = "https://portal.example.org";
   env.PORTAL_DEV_MAILBOX_URL = undefined;
+  env.SUPABASE_URL = "http://127.0.0.1:54321";
 });
 
 function expectLogo(html: string, origin: string) {
@@ -82,6 +83,16 @@ it("loads the local inbox's logo from the local portal when the staff app is rem
   expect(fetch).toHaveBeenCalledOnce();
   const [, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
   expectLogo(JSON.parse(String(init.body)).HTML, "http://portal.localhost:5173");
+});
+
+it("refuses a local inbox for a hosted Supabase project", async () => {
+  env.PORTAL_ORIGIN = "http://portal.localhost:5173";
+  env.PORTAL_DEV_MAILBOX_URL = "http://127.0.0.1:54324";
+  env.SUPABASE_URL = "https://project.supabase.co";
+  await expect(assertPortalEmailReady(message.to)).rejects.toThrow("local SUPABASE_URL");
+  await expect(sendPortalEmail(message)).rejects.toThrow("local SUPABASE_URL");
+  expect(send).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("refuses a local inbox for a remote portal", async () => {

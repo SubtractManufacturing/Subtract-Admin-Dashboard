@@ -55,6 +55,14 @@ describe("syncStaffUser", () => {
     expect(mocks.insert).not.toHaveBeenCalled();
   });
 
+  it("leaves a pending invitation pending on an ordinary sign-in", async () => {
+    mocks.returning.mockResolvedValue([
+      { role: "User", status: "pending", isArchived: false },
+    ]);
+    expect((await syncStaffUser("u1", "a@example.com", "Ada"))?.status).toBe("pending");
+    expect(mocks.set.mock.calls[0][0]).not.toHaveProperty("status");
+  });
+
   it("does not overwrite the stored email with an empty one", async () => {
     mocks.returning.mockResolvedValue([
       { role: "User", status: "active", isArchived: false },

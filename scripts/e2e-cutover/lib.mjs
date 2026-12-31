@@ -73,6 +73,16 @@ function authUser(user) {
     email: user.email,
     user_metadata: { name: user.name },
     app_metadata: {},
+    // Staff pages need a verified authenticator and an `aal2` token.
+    factors: [
+      {
+        id: `totp-${user.id}`,
+        factor_type: "totp",
+        status: "verified",
+        created_at: "2026-01-01T00:00:00.000Z",
+        updated_at: "2026-01-01T00:00:00.000Z",
+      },
+    ],
     created_at: "2026-01-01T00:00:00.000Z",
   };
 }
@@ -104,12 +114,12 @@ export function startFakeAuth(users) {
   });
 }
 
-/** The cookie @supabase/ssr reads for SUPABASE_URL=http://127.0.0.1:<port>. */
+/** The cookie @supabase/ssr reads for SUPABASE_URL=http://127.0.0.1:<port>, after MFA. */
 export function sessionCookie(user) {
   const expiresAt = Math.floor(Date.now() / 1000) + 24 * 3600;
   const accessToken = [
     b64url({ alg: "HS256", typ: "JWT" }),
-    b64url({ sub: user.id, email: user.email, role: "authenticated", aud: "authenticated", exp: expiresAt }),
+    b64url({ sub: user.id, email: user.email, role: "authenticated", aud: "authenticated", aal: "aal2", exp: expiresAt }),
     "signature",
   ].join(".");
   const session = {

@@ -22,7 +22,7 @@ import {
   sendPortalEmail,
 } from "./email.server";
 import { portalLink } from "./origin.server";
-import { portalPermissionProblem } from "./readiness.server";
+import { portalProblem } from "./readiness.server";
 
 export type PortalMembership = {
   accountId: string;
@@ -173,6 +173,25 @@ export async function getPortalInvite(
   return { accountId, name, type, email };
 }
 
+/** Whether an address has an invitation that can be accepted now. */
+export async function hasPortalInvite(email: string): Promise<boolean> {
+  const [invite] = await db
+    .select({ id: portalInvitations.id })
+    .from(portalInvitations)
+    .innerJoin(accounts, eq(accounts.id, portalInvitations.accountId))
+    .innerJoin(organizations, eq(organizations.id, accounts.organizationId))
+    .where(
+      and(
+        eq(portalInvitations.email, email),
+        openInvitation,
+        gt(portalInvitations.expiresAt, new Date()),
+        liveAccount,
+      ),
+    )
+    .limit(1);
+  return !!invite;
+}
+
 /**
  * Exchanges an invitation for a membership, once. The caller must have verified
  * that `identity` owns its email. Throws a 410 if the link is not usable and a
@@ -277,7 +296,7 @@ async function issueInvite(
   } catch (error) {
     throw new PortalAccessError((error as Error).message);
   }
-  const problem = await portalPermissionProblem();
+  const problem = await portalProblem();
   if (problem) throw new PortalAccessError(`${problem} Then restart the app.`);
   await assertPortalEmailReady(email);
 

@@ -21,10 +21,12 @@ import {
   portalAccessLogs,
   portalInvitations,
   portalMemberships,
+  users,
   vendorJobFeedback,
   vendorJobUpdates,
 } from "../../app/lib/db/schema";
-import { databaseUrl, localUrl, setting } from "./env";
+import { databaseUrl, supabase } from "./env";
+import { totp } from "./totp";
 
 export function connect() {
   const client = postgres(databaseUrl(), { max: 2, connect_timeout: 15 });
@@ -37,12 +39,11 @@ export function connect() {
 export type Database = ReturnType<typeof connect>["db"];
 export type ShopData = ReturnType<typeof newShop>;
 
-function users() {
-  return createClient(
-    localUrl("PORTAL_SUPABASE_URL"),
-    setting("PORTAL_SUPABASE_SERVICE_ROLE_KEY"),
-    { auth: { autoRefreshToken: false, persistSession: false } },
-  ).auth.admin;
+const stateless = { auth: { autoRefreshToken: false, persistSession: false } };
+
+function signIns() {
+  const { url, serviceRoleKey } = supabase();
+  return createClient(url, serviceRoleKey, stateless).auth.admin;
 }
 
 /** Chosen before anything is written, so a half-made shop can still be removed. */
@@ -103,13 +104,44 @@ export async function addShop(db: Database, shop: ShopData) {
       .insert(orderLineItems)
       .values({ orderId: own.id, partId: shop.partId, quantity: 2, unitPrice: "0" });
   });
-  const { error } = await users().createUser({
+  const { error } = await signIns().createUser({
     id: shop.userId,
     email: shop.email,
     password: shop.password,
     email_confirm: true,
   });
-  if (error) throw new Error(`Could not create the portal sign-in: ${error.code ?? error.message}`);
+  if (error) throw new Error(`Could not create the sign-in: ${error.code ?? error.message}`);
+}
+
+/** Gives the same person an ordinary staff record, as accepting a staff invitation does. */
+export async function addStaff(db: Database, shop: ShopData) {
+  await db.insert(users).values({ id: shop.userId, email: shop.email, role: "User", status: "active" });
+}
+
+/** Sets up an authenticator app and returns its secret. Leaves no session behind. */
+export async function addAuthenticator(shop: ShopData): Promise<string> {
+  const { url, anonKey } = supabase();
+  const { auth } = createClient(url, anonKey, stateless);
+  const fail = (step: string, error: { code?: string; message: string }) =>
+    new Error(`Could not ${step}: ${error.code ?? error.message}`);
+
+  const signedIn = await auth.signInWithPassword({ email: shop.email, password: shop.password });
+  if (signedIn.error) throw fail("sign in to add an authenticator", signedIn.error);
+  const { data, error } = await auth.mfa.enroll({ factorType: "totp" });
+  if (error) throw fail("enroll an authenticator", error);
+  const { secret } = data.totp;
+  const verified = await auth.mfa.challengeAndVerify({ factorId: data.id, code: totp(secret) });
+  if (verified.error) throw fail("verify the authenticator", verified.error);
+  const ended = await auth.signOut({ scope: "local" });
+  if (ended.error) throw fail("sign out after adding an authenticator", ended.error);
+  return secret;
+}
+
+/** Statuses of the person's authenticators, including any left half set up. */
+export async function authenticators(shop: ShopData) {
+  const { data, error } = await signIns().mfa.listFactors({ userId: shop.userId });
+  if (error) throw new Error(`Could not list authenticators: ${error.code ?? error.message}`);
+  return data.factors.map(({ status }) => status);
 }
 
 /** Posts an unassigned job that any shop can see and call Dibs on. */
@@ -137,9 +169,9 @@ export async function removeShop(db: Database, shop: ShopData) {
 }
 
 async function removeUser(userId: string) {
-  const { error } = await users().deleteUser(userId);
+  const { error } = await signIns().deleteUser(userId);
   if (error && error.status !== 404)
-    throw new Error(`Could not delete the portal sign-in: ${error.code ?? error.message}`);
+    throw new Error(`Could not delete the sign-in: ${error.code ?? error.message}`);
 }
 
 async function removeRows(db: Database, shop: ShopData) {
@@ -184,6 +216,7 @@ async function removeRows(db: Database, shop: ShopData) {
     await tx.delete(eventLogs).where(
       or(
         eq(eventLogs.portalUserId, shop.userId),
+        eq(eventLogs.userId, shop.userId),
         and(eq(eventLogs.entityType, "order"), inArray(eventLogs.entityId, jobIds.map(String))),
       ),
     );
@@ -192,5 +225,6 @@ async function removeRows(db: Database, shop: ShopData) {
     await tx.delete(parts).where(eq(parts.id, shop.partId));
     await tx.delete(accounts).where(inArray(accounts.id, shops));
     await tx.delete(organizations).where(inArray(organizations.id, businesses));
+    await tx.delete(users).where(eq(users.id, shop.userId));
   });
 }

@@ -8,10 +8,11 @@ import { EventTimeline } from "~/components/EventTimeline";
 import { formStyles } from "~/utils/tw-styles";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getEventsByEntity } from "~/lib/events";
-import { deleteUser } from "~/lib/users.admin.server";
+import { normalizePassword } from "~/lib/password-policy";
+import { confirmStaffPassword } from "~/lib/staff-reauth.server";
+import { enableUser, removeStaff } from "~/lib/users.admin.server";
 import {
   disableUser,
-  enableUser,
   getUserById,
   updateUserRole,
   type UserEventContext,
@@ -24,7 +25,7 @@ const ROLE_HIERARCHY: Record<User["role"], number> = {
   Dev: 2,
 };
 
-type ManageIntent = "updateRole" | "disableUser" | "enableUser" | "deleteUser";
+type ManageIntent = "updateRole" | "disableUser" | "enableUser" | "removeStaff";
 
 function canManageUser(actorRole: User["role"], targetRole: User["role"]) {
   return ROLE_HIERARCHY[actorRole] > ROLE_HIERARCHY[targetRole];
@@ -105,7 +106,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
-  const { user, userDetails, supabase, headers } = await requireAuth(request);
+  const { user, userDetails, headers } = await requireAuth(request);
   if (!isAdminOrDev(userDetails.role)) {
     return withAuthHeaders(
       json({ error: "Unauthorized" }, { status: 403 }),
@@ -145,7 +146,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
   const formData = await request.formData();
   const intent = formData.get("intent") as ManageIntent | null;
-  const password = (formData.get("password") as string | null)?.trim() || "";
+  const password = normalizePassword(String(formData.get("password") ?? ""));
 
   if (!password) {
     return withAuthHeaders(
@@ -154,11 +155,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     );
   }
 
-  const { error: authError } = await supabase.auth.signInWithPassword({
-    email: userDetails.email,
-    password,
-  });
-  if (authError) {
+  if (!(await confirmStaffPassword(userDetails.email, password))) {
     return withAuthHeaders(
       json({ error: "Invalid password" }, { status: 403 }),
       headers
@@ -202,8 +199,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
       case "enableUser":
         await enableUser(targetUserId, eventContext);
         return withAuthHeaders(json({ success: true }), headers);
-      case "deleteUser":
-        await deleteUser(targetUserId, eventContext);
+      case "removeStaff":
+        await removeStaff(targetUserId, eventContext);
         return withAuthHeaders(redirect("/admin/users"), headers);
       default:
         return withAuthHeaders(
@@ -246,12 +243,12 @@ export default function UserDetailRoute() {
   }, [userDetails.role]);
 
   const isManagedDisabled = isSelf || !canManage;
-  const pendingAction = modalIntent === "disableUser" || modalIntent === "deleteUser" || modalIntent === "updateRole";
+  const pendingAction = modalIntent === "disableUser" || modalIntent === "removeStaff" || modalIntent === "updateRole";
   const actionLabel =
     modalIntent === "updateRole"
       ? "Confirm role update"
-      : modalIntent === "deleteUser"
-        ? "Confirm user deletion"
+      : modalIntent === "removeStaff"
+        ? "Remove staff access"
         : modalIntent === "enableUser"
           ? "Confirm account re-enable"
           : "Confirm account disable";
@@ -364,10 +361,10 @@ export default function UserDetailRoute() {
                   type="button"
                   variant="danger"
                   className="w-full sm:w-auto"
-                  onClick={() => setModalIntent("deleteUser")}
+                  onClick={() => setModalIntent("removeStaff")}
                   disabled={isManagedDisabled}
                 >
-                  Delete User
+                  Remove Staff Access
                 </Button>
               </div>
             </div>
@@ -398,6 +395,17 @@ export default function UserDetailRoute() {
               <input type="hidden" name="role" value={selectedRole} />
             )}
 
+            {modalIntent === "removeStaff" && (
+              <p className="text-sm text-gray-700 dark:text-gray-300 mb-4">
+                {targetUser.email} will lose access to this site. Their sign-in, any portal access
+                and their history are kept. To bring them back, invite them again.
+              </p>
+            )}
+            {modalIntent === "enableUser" && (
+              <p className="text-sm text-gray-700 dark:text-gray-300 mb-4">
+                If they never set up their sign-in, they return to pending and need a new invitation.
+              </p>
+            )}
             <p className="text-sm text-gray-700 dark:text-gray-300 mb-4">
               Confirm your password to continue.
             </p>

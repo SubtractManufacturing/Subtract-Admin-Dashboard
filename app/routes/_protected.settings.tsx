@@ -13,6 +13,7 @@ import Modal from "~/components/shared/Modal";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
 import { getAppConfig } from "~/lib/config.server";
 import { createServerClient } from "~/lib/supabase.server";
+import { requestRecoveryEmail } from "~/lib/staff-password.server";
 import Button from "~/components/shared/Button";
 import { InputField } from "~/components/shared/FormField";
 import {
@@ -688,53 +689,33 @@ export async function action({ request }: ActionFunctionArgs) {
 
   if (intent === "updateProfile") {
     const name = formData.get("name") as string;
-    const email = formData.get("email") as string;
+
+    // One sign-in can serve both this site and the portal, so staff cannot
+    // change its email here. Pages opened earlier still send the current one.
+    const email = formData.get("email");
+    if (email !== null && email !== user.email) {
+      return withAuthHeaders(
+        json({ error: "Your email cannot be changed here." }, { status: 400 }),
+        headers,
+      );
+    }
 
     try {
-      // Check if anything actually changed
-      const emailChanged = email !== user.email;
-      const nameChanged = name !== userDetails.name;
-
-      if (!emailChanged && !nameChanged) {
+      if (name === userDetails.name) {
         return withAuthHeaders(
           json({ success: true, message: "No changes to save" }),
           headers,
         );
       }
 
-      // Build updates object
-      const updates: { data?: { name: string; full_name: string } } = {};
-
-      // Always update metadata if name changed
-      if (nameChanged) {
-        updates.data = {
+      const { error: updateError } = await supabase.auth.updateUser({
+        data: {
           name,
           full_name: name, // This will show in Supabase Dashboard's "Display Name"
-        };
-      }
-
-      // Simplify: just try to update and handle the response
-      const { data: updatedUser, error: updateError } =
-        await supabase.auth.updateUser(updates);
+        },
+      });
 
       if (updateError) {
-        // Check if this is an email change that requires confirmation
-        // Supabase may return success even when email confirmation is required
-        if (
-          emailChanged &&
-          (updateError.message.includes("Email") ||
-            updateError.message.includes("email"))
-        ) {
-          return withAuthHeaders(
-            json({
-              success: true,
-              message:
-                "A confirmation email has been sent to your new email address. Please check your inbox to confirm the change.",
-            }),
-            headers,
-          );
-        }
-
         return withAuthHeaders(
           json(
             { error: `Failed to update profile: ${updateError.message}` },
@@ -742,25 +723,6 @@ export async function action({ request }: ActionFunctionArgs) {
           ),
           headers,
         );
-      }
-
-      // Check if email change is pending confirmation
-      // Supabase doesn't always return an error for email changes that require confirmation
-      if (emailChanged) {
-        // Check if the email actually changed in the response
-        const emailActuallyChanged = updatedUser?.user?.email === email;
-
-        if (!emailActuallyChanged) {
-          // Email didn't change immediately, so confirmation is required
-          return withAuthHeaders(
-            json({
-              success: true,
-              message:
-                "A confirmation email has been sent to verify your new email address. Please check your inbox.",
-            }),
-            headers,
-          );
-        }
       }
 
       return withAuthHeaders(json({ success: true }), headers);
@@ -773,36 +735,22 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 
   if (intent === "resetPassword") {
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(user.email!, {
-        redirectTo: `${
-          new URL(request.url).origin
-        }/auth/callback?type=recovery`,
-      });
-
-      if (error) {
-        return withAuthHeaders(
-          json(
-            { error: `Failed to send reset email: ${error.message}` },
+    const sent = user.email ? await requestRecoveryEmail(user.email) : false;
+    return withAuthHeaders(
+      sent
+        ? json({
+            success: true,
+            message: "Password reset email sent! Check your inbox.",
+          })
+        : json(
+            {
+              error:
+                "Could not send the reset email. Wait a minute and try again.",
+            },
             { status: 400 },
           ),
-          headers,
-        );
-      }
-
-      return withAuthHeaders(
-        json({
-          success: true,
-          message: "Password reset email sent! Check your inbox.",
-        }),
-        headers,
-      );
-    } catch (error) {
-      return withAuthHeaders(
-        json({ error: "Failed to send password reset email" }, { status: 400 }),
-        headers,
-      );
-    }
+      headers,
+    );
   }
 
   if (intent === "pruneStaleData" && userDetails.role === "Dev") {
@@ -1536,14 +1484,12 @@ export default function Settings() {
                 <div>
                   <InputField
                     label="Email"
-                    name="email"
                     type="email"
-                    defaultValue={userDetails?.email || user.email}
-                    placeholder="Enter your email"
-                    required
+                    value={userDetails?.email || user.email || ""}
+                    readOnly
                   />
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    Changing your email requires confirmation via email
+                    This is the email you sign in with. It cannot be changed here.
                   </p>
                 </div>
 

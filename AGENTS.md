@@ -29,3 +29,20 @@
   database or CI, loosening the verifier or `grants.ts`, or bypassing the
   portal's startup check. Permission changes that a developer explicitly
   requests are fine.
+
+# Test database safety
+
+- Run `npm test` by default. It excludes `*.integration.test.ts` and needs no
+  database. `npm test -- <path>` keeps that exclusion.
+- Never run Vitest directly with a directory or partial name filter. It can
+  match integration tests, and Vitest loads `.env`, which may hold credentials
+  for a hosted or shared database.
+- Run tests that write to a database only against a disposable local one. First
+  verify that its host is this computer and that it is disposable. Then running
+  Vitest directly with explicit integration test filenames is fine.
+- Set `DATABASE_URL` and `DATABASE_DIRECT_URL` explicitly in the shell for that
+  run. Never rely on `.env`. Make sure no `DATABASE_URL_FILE` or
+  `DATABASE_DIRECT_URL_FILE` is set, including in `.env`, because the file wins.
+- Use a different target only when a developer specifically directs it.
+- If a test writes to an unintended database, stop and tell the developer. Do
+  not clean up on your own.

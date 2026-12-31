@@ -1,7 +1,7 @@
-import { createRequestHandler, type ServerBuild } from "@remix-run/node";
+import { createRequestHandler, installGlobals, type ServerBuild } from "@remix-run/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearEnvCache } from "~/lib/env.server";
-import { portalLoginRateLimiter, recoveryRateLimiter } from "~/lib/rate-limiter";
+import { portalAddressRateLimiter, portalLoginRateLimiter, recoveryRateLimiter, staffMfaRateLimiter } from "~/lib/rate-limiter";
 import * as root from "~/root";
 import * as accounts from "~/routes/portal.accounts";
 import * as customer from "~/routes/portal.customer.$accountId";
@@ -20,6 +20,9 @@ const mocks = vi.hoisted(() => ({
   audit: vi.fn(),
   list: vi.fn(),
   getInvite: vi.fn(),
+  hasInvite: vi.fn(),
+  staff: vi.fn(),
+  ready: vi.fn(),
   accept: vi.fn(),
   send: vi.fn(),
   pwned: vi.fn(),
@@ -29,10 +32,12 @@ vi.mock("~/lib/organizations/gate.server", () => ({ requireTraffic: async () => 
 vi.mock("./memberships.server", () => ({
   listPortalMemberships: mocks.list,
   getPortalInvite: mocks.getInvite,
+  hasPortalInvite: mocks.hasInvite,
   acceptPortalInvite: mocks.accept,
 }));
 vi.mock("./permissions.server", () => ({ verifyPortalPermissions: async () => [] }));
-vi.mock("./email.server", () => ({ sendPortalEmail: mocks.send }));
+vi.mock("./staff.server", () => ({ findStaffSignIn: mocks.staff }));
+vi.mock("./email.server", () => ({ sendPortalEmail: mocks.send, assertPortalEmailReady: mocks.ready }));
 vi.mock("~/lib/password-security.server", () => ({ checkPasswordAgainstHibp: mocks.pwned }));
 
 const PORTAL = "https://portal.test";
@@ -42,14 +47,17 @@ const PASSWORD = "correct horse battery";
 const LEE = testUuid(1);
 const SAM = testUuid(2);
 
-type User = { id: string; email: string; password: string; name?: string };
+type User = { id: string; email: string; password: string; name?: string; totp?: string };
 /** In-memory Supabase Auth behind the real client. */
 const auth = {
   users: [] as User[],
   sessions: new Map<string, string>(),
+  /** Sessions that passed an authenticator check. */
+  aal2: new Set<string>(),
   recovery: new Map<string, string>(),
   calls: [] as string[],
   down: false,
+  limited: false,
   serial: 0,
 };
 
@@ -60,11 +68,12 @@ function reply(status: number, body: unknown) {
   });
 }
 const refuse = (status: number, code: string) => reply(status, { code, message: code });
-const show = ({ id, email, name }: User) => ({
+const show = ({ id, email, name, totp }: User) => ({
   id,
   email,
   email_confirmed_at: "2026-01-01T00:00:00Z",
   user_metadata: { name },
+  factors: totp ? [{ id: "factor-1", factor_type: "totp", status: "verified" }] : undefined,
 });
 function open(user: User) {
   const token = `header.session${++auth.serial}.signature`;
@@ -81,15 +90,16 @@ function open(user: User) {
 
 async function supabase(input: string | URL | Request, init: RequestInit = {}) {
   const url = new URL(input instanceof Request ? input.url : input);
-  if (url.origin !== "https://portal-auth.test") throw new Error("Unexpected request to " + url);
+  if (url.origin !== "https://auth.test") throw new Error("Unexpected request to " + url);
   const route = `${init.method ?? "GET"} ${url.pathname.replace("/auth/v1", "")}`;
   auth.calls.push(route);
   if (auth.down) return refuse(500, "unexpected_failure");
+  if (auth.limited) return refuse(429, "over_request_rate_limit");
   const headers = new Headers(init.headers);
   const bearer = headers.get("Authorization")?.replace("Bearer ", "") ?? "";
   const body = init.body ? JSON.parse(String(init.body)) : {};
   const admin = route.includes("/admin/");
-  if (admin && bearer !== "portal-service") return refuse(403, "not_admin");
+  if (admin && bearer !== "service") return refuse(403, "not_admin");
 
   if (route === "POST /token") {
     const user = auth.users.find((u) => u.email === body.email && u.password === body.password);
@@ -98,6 +108,23 @@ async function supabase(input: string | URL | Request, init: RequestInit = {}) {
   if (route === "GET /user") {
     const user = auth.users.find((u) => u.id === auth.sessions.get(bearer));
     return user ? reply(200, show(user)) : refuse(403, "session_not_found");
+  }
+  if (route === "PUT /user") {
+    const user = auth.users.find((u) => u.id === auth.sessions.get(bearer));
+    if (!user) return refuse(403, "session_not_found");
+    // As Supabase does, and unlike its admin API.
+    if (user.totp && !auth.aal2.has(bearer)) return refuse(401, "insufficient_aal");
+    if (user.password === body.password) return refuse(422, "same_password");
+    user.password = body.password;
+    return reply(200, show(user));
+  }
+  if (route === "POST /factors/factor-1/challenge") return reply(200, { id: "challenge-1" });
+  if (route === "POST /factors/factor-1/verify") {
+    const user = auth.users.find((u) => u.id === auth.sessions.get(bearer));
+    if (!user?.totp || body.code !== user.totp) return refuse(422, "mfa_verification_failed");
+    const response = open(user);
+    auth.aal2.add([...auth.sessions.keys()].at(-1)!);
+    return response;
   }
   if (route === "POST /logout") {
     const id = auth.sessions.get(bearer);
@@ -133,7 +160,7 @@ async function supabase(input: string | URL | Request, init: RequestInit = {}) {
   }
   if (route.startsWith("PUT /admin/users/")) {
     const user = auth.users.find((u) => route.endsWith("/" + u.id))!;
-    if (body.password) user.password = body.password;
+    if (body.password) throw new Error("The admin API would skip the authenticator check");
     if (body.user_metadata) user.name = body.user_metadata.name;
     return reply(200, show(user));
   }
@@ -199,6 +226,10 @@ const handler = createRequestHandler(
 /** Every URL the server saw. A usable token in one would reach the request log. */
 const urls: string[] = [];
 
+/** Works with remix-serve's Headers too, which has no getSetCookie. */
+const setCookies = (headers: Headers) =>
+  [...headers].filter(([name]) => name.toLowerCase() === "set-cookie").map(([, value]) => value);
+
 /** A browser profile with its own cookie jar. */
 function browser() {
   const jar = new Map<string, string>();
@@ -215,7 +246,7 @@ function browser() {
       }),
     );
     urls.push(response.headers.get("Location") ?? "");
-    for (const cookie of response.headers.getSetCookie()) {
+    for (const cookie of setCookies(response.headers)) {
       const [pair] = cookie.split(";");
       const name = pair.slice(0, pair.indexOf("="));
       if (/max-age=0/i.test(cookie)) jar.delete(name);
@@ -236,12 +267,13 @@ beforeEach(() => {
   for (const [name, value] of Object.entries({
     PORTAL_ORIGIN: PORTAL,
     PUBLIC_APP_URL: "https://admin.test",
-    PORTAL_SUPABASE_URL: "https://portal-auth.test",
-    PORTAL_SUPABASE_ANON_KEY: "portal-anon",
-    PORTAL_SUPABASE_SERVICE_ROLE_KEY: "portal-service",
-    SUPABASE_URL: "https://staff-auth.test",
-    SUPABASE_ANON_KEY: "staff-anon",
-    SUPABASE_SERVICE_ROLE_KEY: "staff-service",
+    SUPABASE_URL: "https://auth.test",
+    SUPABASE_ANON_KEY: "anon",
+    SUPABASE_SERVICE_ROLE_KEY: "service",
+    PORTAL_SUPABASE_URL: "",
+    PORTAL_SUPABASE_ANON_KEY: "",
+    PORTAL_SUPABASE_SERVICE_ROLE_KEY: "",
+    PORTAL_DEV_MAILBOX_URL: "",
   }))
     vi.stubEnv(name, value);
   clearEnvCache();
@@ -250,11 +282,18 @@ beforeEach(() => {
   Object.assign(auth, {
     users: [{ id: LEE, email: "lee@mill.test", password: PASSWORD, name: "Lee" }],
     sessions: new Map(),
+    aal2: new Set(),
     recovery: new Map(),
     calls: [],
     down: false,
+    limited: false,
   });
   mocks.list.mockResolvedValue([SHOP]);
+  mocks.hasInvite.mockResolvedValue(false);
+  mocks.staff.mockResolvedValue(null);
+  staffMfaRateLimiter.reset(LEE);
+  for (const address of ["unknown", "198.51.100.7", "198.51.100.8"])
+    portalAddressRateLimiter.reset(address);
   mocks.pwned.mockResolvedValue({ checked: true, isPwned: false, pwnedCount: 0 });
   for (const key of ["lee@mill.test", "sam@mill.test", "nobody@mill.test"]) {
     portalLoginRateLimiter.reset("unknown:" + key);
@@ -325,13 +364,14 @@ describe("sign-in", () => {
     ]);
   });
 
-  it("refuses valid credentials without a membership and leaves no session", async () => {
+  it("refuses valid credentials without a membership and ends only that session", async () => {
     mocks.list.mockResolvedValue([]);
     const lee = browser();
+    auth.sessions.set("staff-site-session", LEE);
     const response = await signIn(lee);
     expect(response.status).toBe(400);
     expect(lee.jar.size).toBe(0);
-    expect(auth.sessions.size).toBe(0);
+    expect([...auth.sessions.keys()]).toEqual(["staff-site-session"]);
     expect(mocks.audit).toHaveBeenCalledWith(
       expect.objectContaining({ success: false, failureReason: "no_active_membership" }),
     );
@@ -343,6 +383,52 @@ describe("sign-in", () => {
     expect((await signIn(browser())).status).toBe(400);
     expect(auth.calls).toEqual([]);
     expect(mocks.audit.mock.lastCall![0].failureReason).toBe("rate_limited");
+  });
+
+  it("caps one address across many emails, without affecting another address", async () => {
+    // Only the last entry is ours. A client cannot get a fresh limit by adding others.
+    const from = (address: string, email: string, spoofed: string) =>
+      browser().send(
+        "/portal/login",
+        { email, password: PASSWORD },
+        { "X-Forwarded-For": `${spoofed}, ${address}` },
+      );
+    for (let i = 0; i < 100; i++)
+      await from("198.51.100.7", `guess${i}@mill.test`, `203.0.113.${i}`);
+    expect(auth.calls).toHaveLength(100);
+
+    auth.calls.length = 0;
+    const refused = await from("198.51.100.7", "lee@mill.test", "203.0.113.200");
+    expect((await refused.json()).actionData["portal.login"].error).toMatch(/Too many/);
+    expect(auth.calls).toEqual([]);
+    expect(mocks.audit.mock.lastCall![0]).toMatchObject({
+      ipAddress: "198.51.100.7",
+      failureReason: "rate_limited",
+    });
+    expect(target(await from("198.51.100.8", "lee@mill.test", "198.51.100.7"))).toBe(
+      "/portal/accounts",
+    );
+  });
+
+  it("lets a whole shop behind one address sign in", async () => {
+    auth.users = Array.from({ length: 40 }, (_, i) => ({
+      id: testUuid(i + 1),
+      email: `person${i}@mill.test`,
+      password: PASSWORD,
+    }));
+    for (const { email } of auth.users) {
+      expect((await signIn(browser(), email, "a typo")).status).toBe(400);
+      expect(target(await signIn(browser(), email))).toBe("/portal/accounts");
+    }
+  });
+
+  it("reports a Supabase rate limit as an outage, not a wrong password", async () => {
+    auth.limited = true;
+    const { actionData } = await (await signIn(browser())).json();
+    expect(actionData["portal.login"].error).toMatch(/temporarily unavailable/);
+    expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ success: false, failureReason: "auth_unavailable" }),
+    );
   });
 
   it("rejects a form from another site before reaching Supabase", async () => {
@@ -357,16 +443,17 @@ describe("sign-in", () => {
 });
 
 describe("sessions", () => {
-  it("ends every session on the first request after the last membership is revoked", async () => {
+  it("refuses every browser once the last membership is revoked, without touching staff sessions", async () => {
     const [desk, phone] = [browser(), browser()];
     await signIn(desk);
     await signIn(phone);
+    auth.sessions.set("staff-site-session", LEE);
     mocks.list.mockResolvedValue([]);
-    expect(target(await desk.send("/v/shop-1/board"))).toBe("/portal/login?ended=1");
-    expect(desk.jar.size).toBe(0);
-    expect(auth.sessions.size).toBe(0);
-    mocks.list.mockResolvedValue([SHOP]);
-    expect(target(await phone.send("/v/shop-1/board"))).toMatch(/^\/portal\/login\?next=/);
+    for (const device of [desk, phone]) {
+      expect(target(await device.send("/v/shop-1/board"))).toBe("/portal/login?ended=1");
+      expect(device.jar.size).toBe(0);
+    }
+    expect([...auth.sessions.keys()]).toEqual(["staff-site-session"]);
   });
 
   it("does not treat a staff session as a portal session", async () => {
@@ -527,6 +614,46 @@ describe("invitations", () => {
     expect(mocks.accept).toHaveBeenCalledWith("invite-1", { userId: LEE, email: "lee@mill.test" });
   });
 
+  it("makes someone finish a staff invitation before anything in the portal", async () => {
+    mocks.staff.mockResolvedValue({ userId: LEE, state: "unfinished" });
+    mocks.getInvite.mockResolvedValue({ ...open, email: "lee@mill.test" });
+    mocks.list.mockResolvedValue([]);
+    const lee = browser();
+    await openLink(lee);
+    expect((await view(lee)).blocked).toMatch(/staff invitation that is not finished/);
+    auth.calls.length = 0;
+    const create = await submit(lee, form);
+    expect((await create.json()).actionData["portal.invite"].error).toMatch(/staff invitation/);
+    expect(auth.calls).toEqual([]);
+
+    // Even with a password, however they got one.
+    const refused = await signIn(lee);
+    expect((await refused.json()).actionData["portal.login"].error).toMatch(/staff invitation/);
+    expect([...lee.jar.keys()].join()).not.toContain("subtract-portal");
+    expect(auth.sessions.size).toBe(0);
+
+    mocks.staff.mockResolvedValue(null);
+    await signIn(lee);
+    mocks.staff.mockResolvedValue({ userId: LEE, state: "unfinished" });
+    expect((await submit(lee, { intent: "accept" })).status).toBe(400);
+    expect(mocks.accept).not.toHaveBeenCalled();
+  });
+
+  it("lets staff accept with the password they already have", async () => {
+    mocks.staff.mockResolvedValue({ userId: LEE, state: "active" });
+    mocks.getInvite.mockResolvedValue({ ...open, email: "lee@mill.test" });
+    mocks.list.mockResolvedValue([]);
+    const lee = browser();
+    await openLink(lee);
+    const refused = await submit(lee, form);
+    expect((await refused.json()).actionData["portal.invite"]).toMatchObject({
+      existing: true,
+      error: expect.stringContaining("already has a Subtract sign-in"),
+    });
+    expect(target(await signIn(lee))).toBe("/portal/invite");
+    expect(target(await submit(lee, { intent: "accept" }))).toBe("/v/shop-1/board");
+  });
+
   it("does not sign in someone holding an invitation for another address", async () => {
     mocks.list.mockResolvedValue([]);
     const lee = browser();
@@ -663,24 +790,174 @@ describe("recovery", () => {
       "/portal/accounts",
     );
     auth.calls.length = 0;
+    expect(auth.calls.join()).not.toContain("/admin/users");
     const again = await lee.send(url.pathname, change);
     expect(again.status).toBe(400);
     expect(auth.calls).toEqual(["POST /verify"]);
     expect(mocks.accept).not.toHaveBeenCalled();
   });
 
-  it("does not restore a revoked membership", async () => {
+  const NEW = "a whole new secret";
+  const reset = (who: ReturnType<typeof browser>, fields: Record<string, string>) =>
+    who.send("/portal/reset", { password: NEW, confirmation: NEW, ...fields });
+  const outcome = async (response: Response) =>
+    (await response.json()).actionData["portal.reset"] as { step: string; error: string | null };
+  /** A link Supabase accepts, however the person got it. */
+  const issue = () => {
+    auth.recovery.set("recovery0", LEE);
+    return "recovery0";
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it("emails nobody who cannot use the portal", async () => {
     mocks.list.mockResolvedValue([]);
+    for (const staff of [null, { userId: LEE, state: "active" }, { userId: LEE, state: "unfinished" }]) {
+      mocks.staff.mockResolvedValue(staff);
+      await browser().send("/portal/recover", { email: "lee@mill.test" });
+      await settled();
+    }
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("emails someone whose only claim is an open invitation", async () => {
+    mocks.list.mockResolvedValue([]);
+    mocks.hasInvite.mockResolvedValue(true);
+    await browser().send("/portal/recover", { email: "Lee@mill.test" });
+    expect((await link()).pathname).toBe("/portal/reset");
+    expect(mocks.hasInvite).toHaveBeenCalledWith("lee@mill.test");
+  });
+
+  it("sends staff to the staff site and pending staff to their invitation", async () => {
+    mocks.staff.mockResolvedValue({ userId: LEE, state: "active" });
     await browser().send("/portal/recover", { email: "lee@mill.test" });
-    const token = new URLSearchParams((await link()).hash.slice(1)).get("token")!;
-    await browser().send("/portal/reset", {
-      token,
-      password: "a whole new secret",
-      confirmation: "a whole new secret",
-    });
+    expect((await link()).href).toBe("https://admin.test/forgot-password");
+    mocks.send.mockClear();
+    mocks.staff.mockResolvedValue({ userId: LEE, state: "unfinished" });
+    await browser().send("/portal/recover", { email: "lee@mill.test" });
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
+    expect(mocks.send.mock.lastCall![0].body).not.toContain("http");
+    // A new link would also have replaced one that staff recovery just sent.
+    expect(auth.calls).toEqual([]);
+  });
+
+  it("recognizes staff by ID when their staff record holds an older address", async () => {
+    mocks.staff.mockImplementation(async (person) =>
+      "userId" in person ? { userId: LEE, state: "active" } : null,
+    );
+    await browser().send("/portal/recover", { email: "lee@mill.test" });
+    expect((await link()).href).toBe("https://admin.test/forgot-password");
+  });
+
+  it("creates no link when portal email may not be sent", async () => {
+    mocks.ready.mockRejectedValue(new Error("PORTAL_DEV_MAILBOX_URL"));
+    await browser().send("/portal/recover", { email: "lee@mill.test" });
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+    expect(auth.calls).toEqual([]);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["active staff", { userId: LEE, state: "active" }, [SHOP], /staff site/],
+    ["pending staff", { userId: LEE, state: "unfinished" }, [], /staff invitation/],
+    ["someone whose access ended", null, [], /no active portal access/],
+  ])("refuses a valid link for %s", async (_name, staff, memberships, message) => {
+    mocks.staff.mockResolvedValue(staff);
+    mocks.list.mockResolvedValue(memberships);
+    auth.sessions.set("staff-site-session", LEE);
     const lee = browser();
-    expect((await signIn(lee, "lee@mill.test", "a whole new secret")).status).toBe(400);
+    const result = await outcome(await reset(lee, { token: issue() }));
+    expect(result).toMatchObject({ step: "link", error: expect.stringMatching(message) });
+    expect(auth.users[0].password).toBe(PASSWORD);
+    expect([...auth.sessions.keys()]).toEqual(["staff-site-session"]);
     expect(lee.jar.size).toBe(0);
+  });
+
+  describe("for someone with an authenticator, such as former staff", () => {
+    beforeEach(() => {
+      auth.users[0].totp = "123456";
+    });
+
+    it("changes nothing until the code is right", async () => {
+      const lee = browser();
+      const asked = await reset(lee, { token: issue() });
+      const cookies = asked.headers.getSetCookie();
+      expect(await outcome(asked)).toEqual({ step: "code", error: null });
+      expect(cookies.length).toBeGreaterThan(0);
+      for (const cookie of cookies)
+        expect(cookie).toMatch(/^__Host-subtract-reset.*Max-Age=600.*HttpOnly.*Secure.*SameSite=Lax/);
+      // The waiting session opens nothing.
+      expect(target(await lee.send("/portal/profile"))).toMatch(/^\/portal\/login/);
+
+      expect(await outcome(await reset(lee, { code: "12" }))).toMatchObject({ step: "code" });
+      expect(await outcome(await reset(lee, { code: "000000" }))).toMatchObject({
+        step: "code",
+        error: expect.stringContaining("not right"),
+      });
+      expect(auth.users[0].password).toBe(PASSWORD);
+      expect(mocks.audit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ success: false, failureReason: "mfa_invalid_code" }),
+      );
+
+      auth.sessions.set("staff-site-session", LEE);
+      expect(target(await reset(lee, { code: "123 456" }))).toBe("/portal/login?reset=1");
+      expect(auth.users[0].password).toBe(NEW);
+      expect(auth.sessions.size).toBe(0);
+      expect(lee.jar.size).toBe(0);
+    });
+
+    it("works with remix-serve's globals and clears every session cookie", async () => {
+      const names = ["File", "Headers", "Request", "Response", "fetch", "FormData"] as const;
+      for (const name of names) vi.stubGlobal(name, globalThis[name]);
+      try {
+        installGlobals();
+        expect("getSetCookie" in new Headers()).toBe(false);
+        vi.stubGlobal("fetch", vi.fn(supabase));
+        const lee = browser();
+        await signIn(lee);
+        await reset(lee, { token: issue() });
+        expect([...lee.jar.keys()].sort()).toEqual([
+          "__Host-subtract-portal",
+          "__Host-subtract-reset",
+        ]);
+        const done = await reset(lee, { code: "123456" });
+        expect(target(done)).toBe("/portal/login?reset=1");
+        const cookies = setCookies(done.headers);
+        expect(cookies).toHaveLength(2);
+        for (const cookie of cookies) expect(cookie).toMatch(/Max-Age=0/);
+        expect(lee.jar.size).toBe(0);
+        expect(auth.users[0].password).toBe(NEW);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("needs the browser that opened the link", async () => {
+      await reset(browser(), { token: issue() });
+      expect(await outcome(await reset(browser(), { code: "123456" }))).toMatchObject({ step: "link" });
+      expect(auth.users[0].password).toBe(PASSWORD);
+    });
+
+    it("stops after five wrong codes", async () => {
+      const lee = browser();
+      await reset(lee, { token: issue() });
+      for (let i = 0; i < 5; i++) await reset(lee, { code: "00000" + i });
+      expect(await outcome(await reset(lee, { code: "123456" }))).toMatchObject({
+        step: "link",
+        error: expect.stringContaining("Too many"),
+      });
+      expect(auth.users[0].password).toBe(PASSWORD);
+      expect(auth.sessions.size).toBe(0);
+      expect(lee.jar.size).toBe(0);
+    });
+
+    it("checks access again before accepting the code", async () => {
+      const lee = browser();
+      await reset(lee, { token: issue() });
+      mocks.staff.mockResolvedValue({ userId: LEE, state: "active" });
+      expect(await outcome(await reset(lee, { code: "123456" }))).toMatchObject({ step: "link" });
+      expect(auth.users[0].password).toBe(PASSWORD);
+    });
   });
 
   it("answers identically for unknown addresses and failures, without logging the link", async () => {
@@ -698,36 +975,63 @@ describe("recovery", () => {
   });
 });
 
-it("refuses to run against the staff Supabase project", async () => {
+it("closes when a leftover portal setting names another project", async () => {
   for (const [name, value] of [
-    ["PORTAL_SUPABASE_URL", "https://staff-auth.test/"],
-    ["PORTAL_SUPABASE_ANON_KEY", "staff-anon"],
-    ["PORTAL_SUPABASE_SERVICE_ROLE_KEY", "staff-service"],
+    ["PORTAL_SUPABASE_URL", "https://old-portal.test"],
+    ["PORTAL_SUPABASE_ANON_KEY", "old-anon"],
+    ["PORTAL_SUPABASE_SERVICE_ROLE_KEY", "old-service"],
   ]) {
     vi.stubEnv(name, value);
     clearEnvCache();
     expect((await signIn(browser())).status).toBe(500);
-    vi.stubEnv(name, { PORTAL_SUPABASE_URL: "https://portal-auth.test", PORTAL_SUPABASE_ANON_KEY: "portal-anon", PORTAL_SUPABASE_SERVICE_ROLE_KEY: "portal-service" }[name]!);
+    vi.stubEnv(name, "");
   }
   expect(auth.calls).toEqual([]);
 });
 
 it.each<[Record<string, string | undefined>, string | null]>([
   [{}, null],
+  [
+    {
+      PORTAL_SUPABASE_URL: "https://auth.test/",
+      PORTAL_SUPABASE_ANON_KEY: "anon",
+      PORTAL_SUPABASE_SERVICE_ROLE_KEY: " service ",
+    },
+    null,
+  ],
+  [
+    {
+      SUPABASE_URL: "",
+      NEXT_PUBLIC_SUPABASE_URL: "https://auth.test",
+      SUPABASE_ANON_KEY: "",
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: "sb_publishable_1",
+      SUPABASE_SERVICE_ROLE_KEY: "sb_secret_1",
+    },
+    null,
+  ],
   [{ PORTAL_ORIGIN: undefined }, "turned off. Set PORTAL_ORIGIN on"],
-  [{ PORTAL_ORIGIN: " ", PORTAL_SUPABASE_ANON_KEY: "" }, "turned off. Set PORTAL_ORIGIN, PORTAL_SUPABASE_ANON_KEY on"],
-  [{ PORTAL_SUPABASE_SERVICE_ROLE_KEY: "" }, "not configured. Set PORTAL_SUPABASE_SERVICE_ROLE_KEY on"],
-  [{ PORTAL_SUPABASE_ANON_KEY_FILE: "/private/missing-file" }, "Set PORTAL_SUPABASE_ANON_KEY on"],
+  [{ SUPABASE_ANON_KEY: "", NEXT_PUBLIC_SUPABASE_ANON_KEY: "" }, "not configured. Set SUPABASE_ANON_KEY on"],
+  [{ SUPABASE_SERVICE_ROLE_KEY: "" }, "not configured. Set SUPABASE_SERVICE_ROLE_KEY on"],
+  [
+    { SUPABASE_ANON_KEY_FILE: "/private/missing-file", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    "Set SUPABASE_ANON_KEY on",
+  ],
   [{ PORTAL_ORIGIN: "https://admin.test" }, "different hostnames"],
-  [{ PORTAL_SUPABASE_URL: "private-project" }, "different Supabase project"],
-  [{ PORTAL_SUPABASE_SERVICE_ROLE_KEY: "staff-service" }, "different Supabase project"],
+  [{ SUPABASE_URL: "private-project" }, "SUPABASE_URL must be a valid URL"],
+  [{ PORTAL_SUPABASE_URL: "https://old-portal.test" }, "PORTAL_SUPABASE_URL does not match"],
+  [
+    { PORTAL_SUPABASE_ANON_KEY: "private-1", PORTAL_SUPABASE_SERVICE_ROLE_KEY: "private-2" },
+    "PORTAL_SUPABASE_ANON_KEY, PORTAL_SUPABASE_SERVICE_ROLE_KEY does not match",
+  ],
+  [{ PORTAL_SUPABASE_URL_FILE: "/private/missing-file" }, "PORTAL_SUPABASE_URL does not match"],
+  [{ PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:55324" }, "PORTAL_DEV_MAILBOX_URL only works"],
 ])("explains setup %o without revealing a value", (changes, expected) => {
   for (const [name, value] of Object.entries(changes)) vi.stubEnv(name, value);
   clearEnvCache();
   const problem = portalSetupProblem();
   if (expected === null) return expect(problem).toBeNull();
   expect(problem).toContain(expected);
-  expect(problem).not.toMatch(/private|\.test|portal-anon|portal-service|staff-/);
+  expect(problem).not.toMatch(/private|\.test|127\.0|service\b(?!-)/);
 });
 
 it("saves a display name for the signed-in person only", async () => {

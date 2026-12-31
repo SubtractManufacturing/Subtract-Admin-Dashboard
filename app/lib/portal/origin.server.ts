@@ -45,6 +45,12 @@ export function portalLink(path: "/portal/invite" | "/portal/reset", token: stri
   return `${portalOrigin()}${path}#token=${encodeURIComponent(token)}`;
 }
 
+/** Where staff reset the password they share with the portal. */
+export function staffRecoveryLink() {
+  portalOrigin(); // Also checks PUBLIC_APP_URL.
+  return new URL("/forgot-password", getEnv("PUBLIC_APP_URL")!.trim()).href;
+}
+
 /**
  * True when any name the request arrived under is the portal hostname. Matching
  * the forwarded host too means a proxy that rewrites Host cannot expose staff

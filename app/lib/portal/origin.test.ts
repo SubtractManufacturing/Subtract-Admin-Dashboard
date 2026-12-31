@@ -233,9 +233,10 @@ describe("signing out while the permission check keeps the portal closed", () =>
   }
 
   beforeEach(() => {
-    vi.stubEnv("PORTAL_SUPABASE_URL", "https://portal-auth.test");
-    vi.stubEnv("PORTAL_SUPABASE_ANON_KEY", "portal-anon");
-    vi.stubEnv("PORTAL_SUPABASE_SERVICE_ROLE_KEY", "portal-service");
+    vi.stubEnv("SUPABASE_URL", "https://auth.test");
+    vi.stubEnv("SUPABASE_ANON_KEY", "anon");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service");
+    for (const name of ["URL", "ANON_KEY", "SERVICE_ROLE_KEY"]) vi.stubEnv("PORTAL_SUPABASE_" + name, "");
     clearEnvCache();
     auth.mockReset().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", auth);
@@ -254,7 +255,7 @@ describe("signing out while the permission check keeps the portal closed", () =>
     // This browser's session only.
     expect(auth).toHaveBeenCalledOnce();
     const [url, init] = auth.mock.calls[0];
-    expect(String(url)).toBe("https://portal-auth.test/auth/v1/logout?scope=local");
+    expect(String(url)).toBe("https://auth.test/auth/v1/logout?scope=local");
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer header.session.signature");
     expect(connection).not.toHaveBeenCalled();
   });

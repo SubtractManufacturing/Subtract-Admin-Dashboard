@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
-import { localUrl } from "./env";
+import { localUrl, staffOrigin } from "./env";
 import { expect, open, test } from "./fixtures";
 
 // These would keep a copy of the reset link.
@@ -37,6 +37,26 @@ async function deleteMessagesTo(email: string) {
   });
 }
 
+/** Asks for a reset from the sign-in page and returns the one email it sends. */
+async function requestReset(page: Page, email: string): Promise<string> {
+  await open(page, "/portal/login");
+  await page.getByRole("link", { name: "Forgot your password?" }).click();
+  // The sign-in page has an Email field too.
+  await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Email me a reset link" }).click();
+  await expect(page.getByRole("status")).toContainText("a reset link is on its way");
+
+  await expect
+    .poll(async () => (await messagesTo(email)).length, {
+      message: "one reset email (the server sends at most 5 in 15 minutes)",
+      timeout: 20_000,
+    })
+    .toBe(1);
+  const [{ ID }] = await messagesTo(email);
+  return ((await (await mailpit(`/api/v1/message/${ID}`)).json()) as { HTML: string }).HTML;
+}
+
 /** Not `page.goto`: its step title and errors would put the link in the report. */
 async function follow(page: Page, link: string) {
   const arrived = page.waitForEvent("framenavigated");
@@ -53,22 +73,7 @@ async function choosePassword(page: Page, password: string) {
 test("a vendor resets a forgotten password from the emailed link", async ({ page, context, shop, baseURL }) => {
   expect(shop.email).toMatch(/@example\.test$/);
   try {
-    await open(page, "/portal/login");
-    await page.getByRole("link", { name: "Forgot your password?" }).click();
-    // The sign-in page has an Email field too.
-    await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
-    await page.getByLabel("Email").fill(shop.email);
-    await page.getByRole("button", { name: "Email me a reset link" }).click();
-    await expect(page.getByRole("status")).toContainText("a reset link is on its way");
-
-    await expect
-      .poll(async () => (await messagesTo(shop.email)).length, {
-        message: "one reset email (the server sends at most 5 in 15 minutes)",
-        timeout: 20_000,
-      })
-      .toBe(1);
-    const [{ ID }] = await messagesTo(shop.email);
-    const { HTML } = (await (await mailpit(`/api/v1/message/${ID}`)).json()) as { HTML: string };
+    const HTML = await requestReset(page, shop.email);
     const link = /href="([^"]*\/portal\/reset#token=[^"]+)"/.exec(HTML)?.[1];
     if (!link) throw new Error("The email has no reset link.");
     const { origin, hash } = new URL(link);
@@ -111,6 +116,18 @@ test("a vendor resets a forgotten password from the emailed link", async ({ page
     await expect(page).toHaveURL(new RegExp(`/v/${shop.accountId}/board$`));
     await open(page, `/v/${shop.accountId}/jobs/${encodeURIComponent(shop.orderNumber)}`);
     await expect(page.getByRole("heading", { level: 1, name: shop.orderNumber })).toBeVisible();
+  } finally {
+    await deleteMessagesTo(shop.email);
+  }
+});
+
+test("someone who is also staff is sent to the staff site instead of a portal reset link", async ({ page, shop }) => {
+  await shop.joinStaff();
+  try {
+    const HTML = await requestReset(page, shop.email);
+    // Compared as booleans, so a failure does not print the email and its link.
+    expect(HTML.includes(`href="${staffOrigin()}/forgot-password"`), "links to the staff site").toBe(true);
+    expect(HTML.includes("token="), "contains a reset token").toBe(false);
   } finally {
     await deleteMessagesTo(shop.email);
   }

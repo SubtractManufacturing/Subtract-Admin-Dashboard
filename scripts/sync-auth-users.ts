@@ -1,149 +1,51 @@
 import "dotenv/config";
-import { createClient, type User } from "@supabase/supabase-js";
-import { db } from "../app/lib/db";
-import { users, type NewUser } from "../app/lib/db/schema";
-import { eq } from "drizzle-orm";
-import { getEnv, requireEnv } from "../app/lib/env.server";
+import {
+  bootstrapStaff,
+  listAuthUsers,
+  parseStaffSyncArgs,
+  refreshStaffRecord,
+  STAFF_SYNC_USAGE,
+} from "../app/lib/staff-lifecycle.server";
+import { createAdminClient } from "../app/lib/supabase.admin.server";
 
-const supabaseUrl =
-  getEnv("SUPABASE_URL") || requireEnv("NEXT_PUBLIC_SUPABASE_URL");
-const supabaseServiceKey = requireEnv("SUPABASE_SERVICE_ROLE_KEY");
-
-// Create admin client with service role key to access auth.users
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false,
-  },
-});
-
-function userLabel(authUser: { id: string }): string {
-  return authUser.id;
-}
-
-async function listAllAuthUsers(): Promise<User[]> {
-  const allUsers: User[] = [];
-  const perPage = 100;
-  let page = 1;
-
-  for (;;) {
-    const { data, error } = await supabase.auth.admin.listUsers({
-      page,
-      perPage,
-    });
-
-    if (error) {
-      throw error;
+// The Auth project can also hold vendor and customer sign-ins, so an Auth user
+// without a staff row is normal and must never be given one in bulk.
+async function refreshStaff(): Promise<boolean> {
+  const identities = await listAuthUsers(createAdminClient());
+  let refreshed = 0;
+  let failed = 0;
+  for (const identity of identities) {
+    try {
+      if (await refreshStaffRecord(identity)) refreshed++;
+    } catch (error) {
+      failed++;
+      console.error(`Could not refresh ${identity.id}:`, error);
     }
-
-    const batch = data.users;
-    allUsers.push(...batch);
-
-    if (batch.length < perPage) {
-      break;
-    }
-    page += 1;
   }
-
-  return allUsers;
+  const skipped = identities.length - refreshed - failed;
+  console.log(`Refreshed ${refreshed} staff. Skipped ${skipped} sign-ins that are not staff.`);
+  if (failed) console.error(`${failed} failed.`);
+  return failed === 0;
 }
 
-/**
- * By default this only refreshes existing `public.users` rows. Creating a row
- * makes a Supabase identity internal staff (role User, active), so it needs
- * the explicit `--create-missing` flag. Use it to bootstrap staff, never after
- * external or self-signup accounts exist.
- */
-const createMissing = process.argv.includes("--create-missing");
-
-async function syncAuthUsers() {
-  let hadFailure = false;
-
+async function main(): Promise<boolean> {
+  let bootstrap: ReturnType<typeof parseStaffSyncArgs>;
   try {
-    console.log("Starting auth user sync...");
-
-    const authUsers = await listAllAuthUsers();
-
-    if (authUsers.length === 0) {
-      console.log("No auth users found");
-      return;
-    }
-
-    console.log(`Found ${authUsers.length} auth users`);
-
-    for (const authUser of authUsers) {
-      try {
-        const existingUser = await db
-          .select()
-          .from(users)
-          .where(eq(users.id, authUser.id))
-          .limit(1);
-
-        const name =
-          authUser.user_metadata?.name ||
-          authUser.user_metadata?.full_name ||
-          null;
-
-        if (existingUser.length > 0) {
-          console.log(`Updating user: ${userLabel(authUser)}`);
-          const update: {
-            name: string | null;
-            updatedAt: Date;
-            email?: string;
-          } = {
-            name,
-            updatedAt: new Date(),
-          };
-          // Preserve stored email when Auth user has no email
-          if (authUser.email) {
-            update.email = authUser.email;
-          }
-          await db.update(users).set(update).where(eq(users.id, authUser.id));
-        } else if (!createMissing) {
-          console.log(
-            `Skipping ${userLabel(authUser)}: no staff record (pass --create-missing to create one)`,
-          );
-        } else {
-          if (!authUser.email) {
-            console.error(
-              `Skipping create for user ${userLabel(authUser)}: missing email`,
-            );
-            hadFailure = true;
-            continue;
-          }
-          console.log(`Creating user: ${userLabel(authUser)}`);
-          const newUser: NewUser = {
-            id: authUser.id,
-            email: authUser.email,
-            name,
-            role: "User",
-          };
-
-          await db.insert(users).values(newUser);
-        }
-      } catch (userError) {
-        hadFailure = true;
-        console.error(
-          `Error syncing user ${userLabel(authUser)}:`,
-          userError,
-        );
-      }
-    }
-
-    if (hadFailure) {
-      console.error("Auth user sync completed with errors.");
-    } else {
-      console.log("Auth user sync completed successfully!");
-    }
-
-    const totalUsers = await db.select().from(users);
-    console.log(`Total users in database: ${totalUsers.length}`);
+    bootstrap = parseStaffSyncArgs(process.argv.slice(2));
   } catch (error) {
-    hadFailure = true;
-    console.error("Sync failed:", error);
-  } finally {
-    process.exit(hadFailure ? 1 : 0);
+    console.error(`${error instanceof Error ? error.message : error}\n\n${STAFF_SYNC_USAGE}`);
+    return false;
   }
+  if (!bootstrap) return refreshStaff();
+  const userId = await bootstrapStaff(createAdminClient(), bootstrap.email, bootstrap.role);
+  console.log(`${userId} is now an active ${bootstrap.role}.`);
+  return true;
 }
 
-syncAuthUsers();
+main().then(
+  (ok) => process.exit(ok ? 0 : 1),
+  (error) => {
+    console.error("Failed:", error instanceof Error ? error.message : error);
+    process.exit(1);
+  },
+);

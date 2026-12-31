@@ -4,11 +4,19 @@ The [vendor dashboard](vendor-portal.md) supports two entry points. Dev staff ca
 
 ## One sign-in, explicit access to each Account
 
-Use one portal hostname and reverse-proxy entry point for customers and vendors. Share sign-in, invitation acceptance, password recovery, the account picker, profile and sign-out. Keep the staff site and its session cookies separate. Enforce the host and permitted routes at the proxy and in the app. Send links to a configured portal URL with allowlisted redirects.
+Use one portal hostname and reverse-proxy entry point for customers and vendors. Share sign-in, invitation acceptance, password recovery, the account picker, profile and sign-out. Staff use the same sign-in service, but keep the staff site and its session cookies separate. Enforce the host and permitted routes at the proxy and in the app. Send links to a configured portal URL with allowlisted redirects.
 
 Use the existing [Organization and Account model](adr/0013-organizations-contacts-accounts.md). An Organization can buy from Subtract and manufacture for Subtract. Invite each person to a particular Account. A matching Contact, email alias or company domain grants no access.
 
 For example, Lee and Sam both work at North Mill. Lee handles production and purchasing. Sam only handles production. Lee receives separate Vendor and Customer memberships. Sam receives only the Vendor membership. Revoking Lee's Vendor membership leaves Sam's access, Lee's purchasing access and every order intact.
+
+The same person can also work for Subtract. Staff access and each membership are granted and removed separately, and none of them implies another:
+
+| Role | Granted by | Allows |
+| --- | --- | --- |
+| Staff (User, Admin or Dev) | A staff invitation and an active staff record | The staff site, with MFA |
+| Vendor | An accepted invitation to one Vendor Account | That shop's board, jobs and files |
+| Customer | An accepted invitation to one Customer Account | The Customer landing page. No purchasing data yet. |
 
 | Available memberships after sign-in | Landing behavior |
 | --- | --- |
@@ -28,10 +36,10 @@ These pages warn when the portal is turned off or its sign-in settings are missi
 
 Later, a member could request access for a colleague. Keep requests pending until an administrator approves the specific Account. Password recovery remains self-service.
 
-- Each invite identifies one Account and recipient, expires after seven days, can be canceled and can be accepted only once. Reissuing invalidates the previous link. An existing portal user can accept another invitation using the same verified email without replacing their password.
-- Provide [self-service password recovery](https://supabase.com/docs/guides/auth/passwords) from the shared login. A successful reset changes credentials only. It cannot reactivate a membership or staff privileges.
+- Each invite identifies one Account and recipient, expires after seven days, can be canceled and can be accepted only once. Reissuing invalidates the previous link. Anyone who already has a sign-in, including staff, can accept an invitation to the same verified email without replacing their password. Someone with an unfinished staff invitation must finish that first.
+- Provide [self-service password recovery](https://supabase.com/docs/guides/auth/passwords) from the shared login. A successful reset changes the one password used on both sites and ends every session. It cannot reactivate a membership, activate a staff invitation or restore staff privileges. Active staff reset it on the staff site.
 - Offer **Revoke access** for one membership and **Suspend portal access** for the entire Account. Suspension blocks pending invitations too. Require an explicit decision to restore access. Preserve the Organization, Contacts, Account, orders, assignments, documents and audit trail. Flag outstanding work for staff instead of silently reassigning it.
-- Once revocation commits, deny the next request even from an open browser with an unexpired token. Check live account and membership status on each read, write and file request. Recheck before committing long-running writes. Clear account-specific UI and caches when access changes. End portal sessions when all access is gone. Follow [Supabase session guidance](https://supabase.com/docs/guides/auth/sessions) for invalidating sessions and checking session validity.
+- Once revocation commits, deny the next request even from an open browser with an unexpired token. Check live account and membership status on each read, write and file request. Recheck before committing long-running writes. Clear account-specific UI and caches when access changes. End the portal session when all access is gone, without ending the person's staff session. Follow [Supabase session guidance](https://supabase.com/docs/guides/auth/sessions) for invalidating sessions and checking session validity.
 
 ## Before combining two vendor Accounts
 
@@ -41,8 +49,8 @@ Before confirming a merge, review open jobs, resolve pending reservations and re
 
 ## Access controls
 
-1. **Separate staff and portal identities.** Portal users share a dedicated Supabase Auth project. Staff use their existing project and must have an active staff record. Memberships, jobs and documents stay in the application database. Dibs and order events distinguish external activity from an employee using Dev preview.
-2. **Inventory database exposure.** Verify grants, exposed schemas, views, functions, policies and actual runtime roles in a test environment. Check existing staff and order tables too. A portal identity can be an authenticated Supabase user even when the UI hides those tables. Close unnecessary [Data API access](https://supabase.com/docs/guides/api/securing-your-api) and disable public registration before issuing invitations.
+1. **Share the sign-in, separate the access.** Staff, vendors and customers use one Supabase project per environment. A sign-in alone opens nothing. The staff site requires an active staff record and MFA, and the portal requires a live membership. Never decide access from an email address, a company domain or user metadata. [Every staff member sets up MFA](portal-auth.md#move-an-environment-to-shared-sign-in) before the portal is turned on. Dibs and order events distinguish external activity from an employee using Dev preview.
+2. **Inventory database exposure.** Verify grants, exposed schemas, views, functions, policies and actual runtime roles in a test environment. Check existing staff and order tables too. Vendors and customers get the same `authenticated` database role as staff, even when the UI hides those tables. Close unnecessary [Data API access](https://supabase.com/docs/guides/api/securing-your-api) and disable public registration before issuing invitations.
 3. **Enforce account boundaries twice.** Use [row-level security](https://supabase.com/docs/guides/database/postgres/row-level-security) on exposed tables and on new portal tables from creation. Route portal reads and writes through a restricted role subject to those policies. The existing direct Drizzle connection needs explicit, transaction-scoped identity and account context. Derive it from a verified session and live membership. Missing context denies access. Never carry a previous request's account across pooled connections. Keep privileged operations separate.
 4. **Limit fields and files.** Return only the fields needed by each role. Even a legitimately shared order can contain staff notes, customer pricing and vendor pay. Check the same authorization on the server before serving CAD, PDFs, preview images, meshes and ZIPs.
 
@@ -78,6 +86,11 @@ Use indexed Postgres tables and bounded pages. At 100 jobs per day and 10 record
 | Change the current CAD revision after a download | The next CAD download and ZIP use the new revision. The earlier audit record retains the previous version. |
 | A regular staff member tries to assign access, or a member tries to invite someone | The server refuses the action. Only an authorized administrator can grant membership. |
 | Reuse a pooled connection for another Account or omit identity context | No data from the previous request is visible. |
-| Open admin pages on the portal hostname or sign in to admin with a portal-only identity | Access is refused. Approved staff workflows and Dev preview still work. |
+| Open admin pages on the portal hostname or sign in to admin with a portal-only identity | Access is refused, and no staff record or authenticator is created. Approved staff workflows and Dev preview still work. |
+| One person has staff and portal access. Sign out of one site, then remove one kind of access. | The other site stays signed in and keeps working. |
+| Sign in to the staff site with only a password, including after a reset | Every page, action and download asks for the authenticator code. |
+| Invite existing staff to the portal, and an existing portal user to staff | Each keeps one sign-in and their password. An Admin confirms the staff access, and MFA is required. |
+| Reset a password through the portal while a staff invitation is pending | The staff invitation stays pending. |
+| Delete a staff member who also has a membership | Staff access ends. The sign-in and membership remain. |
 
 For the first milestone, invite two test users to a single vendor, give one a second test membership, verify sign-in and recovery, then revoke one membership with both users signed in. Run the isolation tests with ordinary user credentials before exposing real job files.

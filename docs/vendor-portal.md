@@ -94,7 +94,7 @@ During development, edit `app/lib/db/schema.ts` and keep vendor portal migration
 
 ## Before inviting vendors
 
-Complete the [manual walkthrough](portal-manual-review.md) and [isolation checks](portal-access.md#acceptance-tests-before-a-pilot). Verify hosted grants and RLS with an ordinary user token. Keep unused Data API access closed and public signup disabled.
+Complete the [manual walkthrough](portal-manual-review.md) and [isolation checks](portal-access.md#acceptance-tests-before-a-pilot). Verify hosted grants and RLS with an ordinary user token. Keep unused Data API access closed and public signup disabled. Confirm that [every staff member has set up MFA](portal-auth.md#move-an-environment-to-shared-sign-in), because staff and vendors share one Supabase project.
 
 Review file names, title blocks, metadata and derived previews when updating a job. Provide dedicated vendor instructions. Decide the vendor deadline, whether pay is an offer or an agreed amount, publishing rules, and access after reassignment, merge or archive.
 

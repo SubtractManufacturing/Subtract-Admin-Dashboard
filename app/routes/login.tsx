@@ -1,12 +1,12 @@
 import { ActionFunctionArgs, LoaderFunctionArgs, json, redirect } from "@remix-run/node";
-import { Form, useActionData, useNavigation, useLoaderData, useNavigate } from "@remix-run/react";
-import { useEffect } from "react";
+import { Form, Link, useActionData, useNavigation, useLoaderData } from "@remix-run/react";
 import { createServerClient } from "~/lib/supabase.server";
 import { withAuthHeaders } from "~/lib/auth.server";
 import { styles } from "~/utils/tw-styles";
 import { loginRateLimiter } from "~/lib/rate-limiter";
 import { createLoginAuditLog } from "~/lib/audit-log";
-import { getSafeRedirectUrl } from "~/lib/url-validator";
+import { normalizePassword } from "~/lib/password-policy";
+import { isAuthOutage, staffReturnPath } from "~/lib/staff-mfa.server";
 import { refusePortalHost } from "~/lib/portal/origin.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -20,9 +20,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
 export async function action({ request }: ActionFunctionArgs) {
   refusePortalHost(request);
   const formData = await request.formData();
-  const email = formData.get("email") as string;
-  const password = formData.get("password") as string;
-  const next = formData.get("next") as string;
+  const email = String(formData.get("email") ?? "").trim();
+  const password = normalizePassword(String(formData.get("password") ?? ""));
+  const next = staffReturnPath(formData.get("next"));
 
   // Get client IP for rate limiting
   const clientIp = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || 
@@ -55,10 +55,28 @@ export async function action({ request }: ActionFunctionArgs) {
     );
   }
 
-  const { data, error } = await supabase.auth.signInWithPassword({
+  const { error } = await supabase.auth.signInWithPassword({
     email,
     password,
   });
+
+  if (error && isAuthOutage(error)) {
+    // Says nothing about the password, so it does not count as a wrong attempt.
+    await createLoginAuditLog({
+      email,
+      ipAddress: clientIp,
+      userAgent: request.headers.get("user-agent") || "unknown",
+      success: false,
+      failureReason: "auth_unavailable"
+    });
+    return withAuthHeaders(
+      json(
+        { error: "Sign-in is temporarily unavailable. Try again in a few minutes." },
+        { status: 503 }
+      ),
+      headers
+    );
+  }
 
   if (error) {
     // Record failed attempt
@@ -88,49 +106,16 @@ export async function action({ request }: ActionFunctionArgs) {
   // Reset rate limiter on successful login
   loginRateLimiter.reset(rateLimitKey);
   
-  // Log successful login
-  await createLoginAuditLog({
-    email,
-    userId: data.user?.id,
-    ipAddress: clientIp,
-    userAgent: request.headers.get("user-agent") || "unknown",
-    success: true
-  });
-
-  // Validate and use the redirect URL
-  const safeRedirectUrl = getSafeRedirectUrl(next, request, "/");
-  return withAuthHeaders(redirect(safeRedirectUrl, { headers }), headers);
+  // The password alone opens nothing. /mfa checks that this person is active
+  // staff, asks for their second factor and then records the sign-in.
+  return withAuthHeaders(redirect(`/mfa?next=${encodeURIComponent(next)}`), headers);
 }
 
 export default function Login() {
   const loaderData = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
-  const navigate = useNavigate();
   const isSubmitting = navigation.state === "submitting";
-
-  useEffect(() => {
-    const hash = window.location.hash;
-    if (!hash || !hash.includes("access_token")) return;
-
-    const params = new URLSearchParams(hash.substring(1));
-    const accessToken = params.get("access_token");
-    const refreshToken = params.get("refresh_token");
-    const type = params.get("type");
-
-    if (accessToken && type === "invite") {
-      try {
-        sessionStorage.setItem(
-          "sb-invite-tokens",
-          JSON.stringify({ access_token: accessToken, refresh_token: refreshToken })
-        );
-      } catch {
-        return;
-      }
-      window.history.replaceState(null, "", "/login");
-      navigate("/setup-password", { replace: true });
-    }
-  }, [navigate]);
 
   return (
     <div className="min-h-screen bg-gray-100 dark:bg-gray-900 flex items-center justify-center">
@@ -168,7 +153,7 @@ export default function Login() {
           </div>
           {(loaderData?.error || actionData?.error) && (
             <div className="text-red-600 dark:text-red-400 text-sm">
-              {loaderData?.error || actionData?.error}
+              {actionData?.error || loaderData?.error}
             </div>
           )}
           <button
@@ -179,6 +164,14 @@ export default function Login() {
             {isSubmitting ? "Signing in..." : "Sign In"}
           </button>
         </Form>
+        <p className="mt-4 text-center text-sm">
+          <Link
+            to="/forgot-password"
+            className="text-blue-600 hover:underline dark:text-blue-400"
+          >
+            Forgot your password?
+          </Link>
+        </p>
       </div>
     </div>
   );

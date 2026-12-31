@@ -2,17 +2,22 @@ import { getEnv } from "~/lib/env.server";
 import { portalOrigin } from "./origin.server";
 
 /**
- * A Mailpit inbox for local review, from PORTAL_DEV_MAILBOX_URL. Portal links
- * stay on this machine: both the portal and the inbox must be loopback, so the
- * setting cannot divert mail from a deployed portal.
+ * A Mailpit inbox for local review, from PORTAL_DEV_MAILBOX_URL. The portal, the
+ * inbox and Supabase must all be loopback. Anyone who can open the inbox can use
+ * its links, and in a hosted project those would belong to real people.
  */
 export function devMailbox(): string | null {
   const value = getEnv("PORTAL_DEV_MAILBOX_URL")?.trim();
   if (!value) return null;
   const local = (url: string) =>
+    URL.canParse(url) &&
     /^(localhost|[\w-]+\.localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(url).hostname);
-  if (!local(value) || !local(portalOrigin()))
-    throw new Error("PORTAL_DEV_MAILBOX_URL only works with a local inbox and a local portal.");
+  const supabase =
+    getEnv("SUPABASE_URL")?.trim() || getEnv("NEXT_PUBLIC_SUPABASE_URL")?.trim() || "";
+  if (![value, portalOrigin(), supabase].every(local))
+    throw new Error(
+      "PORTAL_DEV_MAILBOX_URL only works with a local inbox, a local portal and a local SUPABASE_URL.",
+    );
   return value;
 }
 

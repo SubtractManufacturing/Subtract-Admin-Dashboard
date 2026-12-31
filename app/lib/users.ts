@@ -1,7 +1,7 @@
 import { db } from "./db";
 import { users, type User } from "./db/schema";
 import { createEvent } from "./events";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 export interface UserEventContext {
   userId: string;
@@ -39,11 +39,10 @@ export async function getAllUsers() {
 }
 
 /**
- * Staff gate lookup. Refreshes email/name on an existing `public.users` row
- * (activating a pending invite) and returns it, or null when the Supabase
- * identity has no row. Never creates one: a Supabase session alone does not
- * make someone staff. Staff are provisioned by invite (`inviteUser`) or by an
- * operator running `npm run sync:users -- --create-missing`.
+ * Staff gate lookup. Refreshes email/name on an existing `public.users` row and
+ * returns it, or null when the Supabase identity has no row. Never creates a
+ * row and never changes status: a sign-in or a password recovery does not
+ * accept a staff invitation. See `activateInvitedStaff`.
  *
  * If the refresh fails, falls back to reading the existing row (the caller
  * still rejects anything that is not active). If the database cannot be read
@@ -61,7 +60,6 @@ export async function syncStaffUser(
         // Never blank out a stored email when the auth identity has none.
         ...(email ? { email } : {}),
         name,
-        status: sql`CASE WHEN ${users.status} = 'pending' THEN 'active' ELSE ${users.status} END`,
         updatedAt: new Date(),
       })
       .where(eq(users.id, userId))
@@ -87,6 +85,29 @@ export async function syncStaffUser(
       );
     }
   }
+}
+
+/**
+ * Accepts a staff invitation. Call this only on the server, right after
+ * Supabase verified an invite token, with the user ID that call returned. Any
+ * other session is not proof that the invitation was accepted.
+ *
+ * Returns true only if this call activated the person. Disabled, archived,
+ * missing and already active staff are left alone.
+ */
+export async function activateInvitedStaff(userId: string): Promise<boolean> {
+  const activated = await db
+    .update(users)
+    .set({ status: "active", updatedAt: new Date() })
+    .where(
+      and(
+        eq(users.id, userId),
+        eq(users.status, "pending"),
+        eq(users.isArchived, false),
+      ),
+    )
+    .returning({ id: users.id });
+  return activated.length > 0;
 }
 
 export async function updateUserRole(
@@ -138,33 +159,6 @@ export async function disableUser(targetUserId: string, ctx: UserEventContext) {
     eventCategory: "system",
     title: `User disabled: ${target.email}`,
     description: `${ctx.userEmail} disabled ${target.email}`,
-    metadata: { targetEmail: target.email },
-    userId: ctx.userId,
-    userEmail: ctx.userEmail,
-    ipAddress: ctx.ipAddress,
-    userAgent: ctx.userAgent,
-  });
-
-  return updated;
-}
-
-export async function enableUser(targetUserId: string, ctx: UserEventContext) {
-  const target = await getUserById(targetUserId);
-  if (!target) throw new Error("User not found");
-
-  const [updated] = await db
-    .update(users)
-    .set({ status: "active", updatedAt: new Date() })
-    .where(eq(users.id, targetUserId))
-    .returning();
-
-  await createEvent({
-    entityType: "user",
-    entityId: targetUserId,
-    eventType: "user.enabled",
-    eventCategory: "system",
-    title: `User re-enabled: ${target.email}`,
-    description: `${ctx.userEmail} re-enabled ${target.email}`,
     metadata: { targetEmail: target.email },
     userId: ctx.userId,
     userEmail: ctx.userEmail,

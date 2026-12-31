@@ -8,11 +8,23 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { eq } from "drizzle-orm";
 
-import { portalMemberships } from "../../app/lib/db/schema";
-import { addBoardJob, addShop, connect, newShop, removeShop, type Database, type ShopData } from "./shop";
+import { portalMemberships, users } from "../../app/lib/db/schema";
+import {
+  addAuthenticator,
+  addBoardJob,
+  addShop,
+  addStaff,
+  authenticators,
+  connect,
+  newShop,
+  removeShop,
+  type Database,
+  type ShopData,
+} from "./shop";
 
 type Shop = Pick<
   ShopData,
+  | "userId"
   | "accountId"
   | "name"
   | "email"
@@ -28,6 +40,14 @@ type Shop = Pick<
   revoke: () => Promise<void>;
   /** Posts an open job to the board and returns its order number. */
   publishJob: () => Promise<string>;
+  /** Makes the same person active staff, without an authenticator. */
+  joinStaff: () => Promise<void>;
+  /** Disables the staff record, as an Admin can at any moment. */
+  disableStaff: () => Promise<void>;
+  /** Sets up an authenticator app and returns its secret. */
+  addAuthenticator: () => Promise<string>;
+  /** The status of each authenticator Supabase holds for this person. */
+  authenticators: () => Promise<string[]>;
 };
 
 export const test = base.extend<{ shop: Shop }, { database: Database }>({
@@ -62,6 +82,12 @@ export const test = base.extend<{ shop: Shop }, { database: Database }>({
               .where(eq(portalMemberships.accountId, shop.accountId));
           },
           publishJob: () => addBoardJob(database, shop),
+          joinStaff: () => addStaff(database, shop),
+          async disableStaff() {
+            await database.update(users).set({ status: "disabled" }).where(eq(users.id, shop.userId));
+          },
+          addAuthenticator: () => addAuthenticator(shop),
+          authenticators: () => authenticators(shop),
         });
       } finally {
         await removeShop(database, shop);
@@ -85,6 +111,23 @@ export async function open(page: Page, path: string) {
   // Refusals such as a 404 can be plain text, which never hydrates.
   if (response?.ok()) await hydrated(page);
   return response;
+}
+
+/**
+ * Requests a URL as the signed-in browser, without following redirects. A
+ * refusal here is not logged as a browser error. Node may not resolve
+ * *.localhost as browsers do, so this connects to localhost and names the host.
+ */
+export async function request(page: Page, path: string, method: "GET" | "POST" = "GET") {
+  const url = new URL(path, page.url());
+  const headers = {
+    Host: url.host,
+    Cookie: (await page.context().cookies(url.href))
+      .map(({ name, value }) => `${name}=${value}`)
+      .join("; "),
+  };
+  if (url.hostname.endsWith(".localhost")) url.hostname = "localhost";
+  return page.request.fetch(url.href, { method, headers, maxRedirects: 0 });
 }
 
 export { expect };

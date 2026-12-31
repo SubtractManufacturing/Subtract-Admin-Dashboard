@@ -2,10 +2,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { clearEnvCache } from "~/lib/env.server";
 import { devMailbox, sendToDevMailbox } from "./dev-mailbox.server";
 
-function configure(mailbox: string | undefined, portal: string) {
+function configure(mailbox: string | undefined, portal: string, supabase = "http://127.0.0.1:54321") {
   vi.unstubAllEnvs();
   vi.stubEnv("PORTAL_DEV_MAILBOX_URL", mailbox);
   vi.stubEnv("PORTAL_ORIGIN", portal);
+  vi.stubEnv("SUPABASE_URL", supabase);
+  vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
   vi.stubEnv("PUBLIC_APP_URL", "http://localhost:5173");
   clearEnvCache();
 }
@@ -26,6 +28,14 @@ it.each([
   configure(mailbox, portal);
   expect(() => devMailbox()).toThrow();
 });
+
+it.each(["https://project.supabase.co", "https://127.0.0.1.supabase.co", "not a URL", ""])(
+  "refuses a local inbox while sign-ins live in %s",
+  (supabase) => {
+    configure("http://127.0.0.1:54324", LOCAL, supabase);
+    expect(() => devMailbox()).toThrow("local SUPABASE_URL");
+  },
+);
 
 it("delivers to the local inbox", async () => {
   configure("http://127.0.0.1:54324", LOCAL);

@@ -16,6 +16,16 @@ interface UseDownloadReturn {
 }
 
 /**
+ * True when the server sent this request to sign-in or MFA instead of the file.
+ * Files may redirect too, for example to storage, so only those pages count.
+ */
+function needsSignIn(response: Response): boolean {
+  if (!response.redirected) return false;
+  const { origin, pathname } = new URL(response.url);
+  return origin === window.location.origin && /^\/(login|mfa)\/?$/.test(pathname);
+}
+
+/**
  * Hook for triggering file downloads without opening a new tab.
  *
  * Uses `fetch()` → blob → programmatic `<a>` click so the user stays
@@ -52,6 +62,13 @@ export function useDownload(options?: UseDownloadOptions): UseDownloadReturn {
 
       try {
         const response = await fetch(url);
+
+        // The page loads with status 200, so it would be saved as the file.
+        if (needsSignIn(response)) {
+          throw new Error(
+            "You need to sign in again. Reload the page, sign in, then retry the download."
+          );
+        }
 
         if (!response.ok) {
           // Try to extract a meaningful error message from the response

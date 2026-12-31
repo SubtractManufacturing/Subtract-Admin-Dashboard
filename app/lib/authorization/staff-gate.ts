@@ -14,9 +14,8 @@ export type StaffRecord = {
 
 export type StaffGateDeps = {
   /**
-   * Refreshes email/name on an existing user row (activating a pending
-   * invite) and returns it. Returns null when no row exists. Must never
-   * create one.
+   * Refreshes email/name on an existing user row and returns it. Returns null
+   * when no row exists. Must never create one or activate a pending invite.
    */
   syncStaffUser: (
     userId: string,

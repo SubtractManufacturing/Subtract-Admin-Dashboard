@@ -1,6 +1,6 @@
 import { LoaderFunctionArgs, ActionFunctionArgs, json, redirect } from "@remix-run/node";
 import { Outlet, useLoaderData, useLocation } from "@remix-run/react";
-import { requireStaff, withAuthHeaders, canUsePartAssetAdmin } from "~/lib/auth.server";
+import { canUsePartAssetAdmin, endStaffSession, requireStaff, withAuthHeaders } from "~/lib/auth.server";
 import { createServerClient } from "~/lib/supabase.server";
 import { getAppConfig } from "~/lib/config.server";
 import { canUserAccessAdminConsole, shouldShowEventsInNav, shouldShowVersionInHeader, isOutboundEmailEnabled } from "~/lib/featureFlags";
@@ -57,12 +57,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { supabase, headers } = createServerClient(request);
-  
-  // Sign out the user
-  await supabase.auth.signOut();
-  
-  return withAuthHeaders(redirect("/login"), headers);
+  const session = createServerClient(request);
+  await endStaffSession(session);
+  return withAuthHeaders(redirect("/login"), session.headers);
 }
 
 function ProtectedLayoutContent() {

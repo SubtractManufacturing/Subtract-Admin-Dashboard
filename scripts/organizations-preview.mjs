@@ -209,31 +209,47 @@ app.use((req, res, next) => {
     return res.sendStatus(403);
   next();
 });
+const b64url = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+// Staff pages need a verified authenticator and an `aal2` token.
+const authUser = (user) => ({
+  ...user,
+  user_metadata: { name: user.name },
+  app_metadata: {},
+  factors: [{ id: "totp-" + user.id, factor_type: "totp", status: "verified" }],
+  created_at: new Date().toISOString(),
+});
 app.get("/__role/:role", (req, res) => {
   if (!roles.includes(req.params.role)) return res.sendStatus(404);
+  const user = identities[req.params.role];
+  const expiresAt = Math.floor(Date.now() / 1000) + 86400;
   const session = {
-    access_token: req.params.role,
+    access_token: [
+      b64url({ alg: "HS256", typ: "JWT" }),
+      b64url({ sub: user.id, aal: "aal2", exp: expiresAt }),
+      "signature",
+    ].join("."),
     refresh_token: randomUUID(),
-    expires_at: Math.floor(Date.now() / 1000) + 86400,
-    user: identities[req.params.role],
+    expires_at: expiresAt,
+    user: authUser(user),
   };
   res.cookie(
     "sb-127-auth-token",
-    "base64-" + Buffer.from(JSON.stringify(session)).toString("base64url"),
+    "base64-" + b64url(session),
     { sameSite: "strict", httpOnly: true },
   );
   res.redirect("/customers");
 });
 app.get("/auth/v1/user", (req, res) => {
-  const role = req.headers.authorization?.split(" ")[1];
-  if (!roles.includes(role)) return res.sendStatus(401);
-  const user = identities[role];
-  res.json({
-    ...user,
-    user_metadata: { name: user.name },
-    app_metadata: {},
-    created_at: new Date().toISOString(),
-  });
+  const payload = req.headers.authorization?.split(".")[1] ?? "";
+  let id;
+  try {
+    id = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")).sub;
+  } catch {
+    // Not a token from /__role.
+  }
+  const user = Object.values(identities).find((identity) => identity.id === id);
+  if (!user) return res.sendStatus(401);
+  res.json(authUser(user));
 });
 const assets = await mkdtemp(join(tmpdir(), "organizations-assets-"));
 await cp("build/client", assets, { recursive: true });

@@ -25,7 +25,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
   if (form.get("intent") === "password") {
     void sendRecoveryLink(request, email);
-    return json({ message: "Check your email for a link to change your password." }, { headers });
+    return json({ message: "Check your email for how to change your password." }, { headers });
   }
   const name = String(form.get("name") ?? "").trim().slice(0, 100);
   if (!name) return json({ error: "Enter your name." }, { status: 400, headers });
@@ -60,6 +60,7 @@ export default function PortalProfile() {
           autoComplete="name"
           defaultValue={name}
           maxLength={100}
+          hint="Shown everywhere you use this email with Subtract."
           required
         />
         <ErrorText>{result && "error" in result ? result.error : null}</ErrorText>
@@ -67,7 +68,10 @@ export default function PortalProfile() {
           Save name
         </Submit>
       </Form>
-      <Form method="post">
+      <Form method="post" className="grid gap-2">
+        <p className="text-sm text-[color:var(--muted)]">
+          You have one password for everything you use this email for with Subtract.
+        </p>
         <Submit name="intent" value="password" variant="outline" disabled={busy}>
           Email me a link to change my password
         </Submit>

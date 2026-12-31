@@ -6,41 +6,76 @@ import {
   type CookieOptions,
 } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
-import { getEnv, requireEnv } from "~/lib/env.server";
+import { getEnv } from "~/lib/env.server";
+import { devMailbox } from "./dev-mailbox.server";
 import { portalOrigin } from "./origin.server";
 
-function isLoopback(url: string) {
-  return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
-}
+/** Same names, order and `_FILE` support as the staff clients. */
+const SETTINGS = {
+  url: ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"],
+  anonKey: ["SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"],
+  serviceKey: ["SUPABASE_SERVICE_ROLE_KEY"],
+};
 
-function instance(url: string) {
-  return isLoopback(url) ? "loopback:" + new URL(url).port : new URL(url).origin;
+function sameUrl(a: string, b: string) {
+  const plain = (url: string) => (URL.canParse(url) ? new URL(url).href : url).replace(/\/+$/, "");
+  return plain(a) === plain(b);
 }
 
 /**
- * Portal identities live in their own Supabase project. Staff passwords cannot
- * be changed here, and a portal token is worthless against the staff project.
+ * The Supabase project that staff and portal users share, or what is wrong with
+ * its settings. Problems name settings only, so staff pages can show them.
+ *
+ * The portal once had a project of its own, set by PORTAL_SUPABASE_*. Memberships
+ * hold that project's user IDs, so a leftover setting that disagrees closes the
+ * portal instead of silently mixing identities from two projects.
  */
+function readConfig():
+  | { url: string; anonKey: string; serviceKey: string }
+  | { problem: string } {
+  const missing: string[] = [];
+  const conflicts: string[] = [];
+  const read = (names: string[]) => {
+    try {
+      const value = names.map((name) => getEnv(name)?.trim()).find(Boolean);
+      if (value) return value;
+    } catch {
+      // Its secret file cannot be read. Never fall back to another source.
+    }
+    missing.push(names[0]);
+    return "";
+  };
+  const config = {
+    url: read(SETTINGS.url),
+    anonKey: read(SETTINGS.anonKey),
+    serviceKey: read(SETTINGS.serviceKey),
+  };
+  if (missing.length)
+    return { problem: `Portal sign-in is not configured. Set ${missing.join(", ")} on the server.` };
+  if (!URL.canParse(config.url) || !/^https?:$/.test(new URL(config.url).protocol))
+    return { problem: "Portal sign-in is not configured. SUPABASE_URL must be a valid URL." };
+
+  for (const key of ["url", "anonKey", "serviceKey"] as const) {
+    const name = "PORTAL_" + SETTINGS[key][0];
+    try {
+      const old = getEnv(name)?.trim();
+      if (!old || old === config[key] || (key === "url" && sameUrl(old, config.url))) continue;
+    } catch {
+      // Unreadable, so it cannot be shown to agree.
+    }
+    conflicts.push(name);
+  }
+  if (conflicts.length)
+    return {
+      problem: `Portal sign-in is closed. The portal and staff now share one Supabase project, and ${conflicts.join(", ")} does not match it. Remove the old PORTAL_SUPABASE settings from the server.`,
+    };
+  return config;
+}
+
 function config() {
-  const url = requireEnv("PORTAL_SUPABASE_URL").trim();
-  const anonKey = requireEnv("PORTAL_SUPABASE_ANON_KEY").trim();
-  const serviceKey = requireEnv("PORTAL_SUPABASE_SERVICE_ROLE_KEY").trim();
-  const staffUrl =
-    getEnv("SUPABASE_URL") || getEnv("NEXT_PUBLIC_SUPABASE_URL");
-  // Every local Supabase stack ships with the same demo keys, so local
-  // instances are told apart by port.
-  const local = isLoopback(url);
-  const staffKeys = [
-    getEnv("SUPABASE_ANON_KEY"),
-    getEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY"),
-    getEnv("SUPABASE_SERVICE_ROLE_KEY"),
-  ].map((key) => key?.trim());
-  if (
-    (staffUrl && instance(staffUrl.trim()) === instance(url)) ||
-    (!local && (staffKeys.includes(anonKey) || staffKeys.includes(serviceKey)))
-  )
-    throw new Error("The portal must use a different Supabase project than staff.");
-  return { url, anonKey, serviceKey };
+  const result = readConfig();
+  if ("problem" in result) throw new Error(result.problem);
+  return result;
 }
 
 /**
@@ -48,42 +83,34 @@ function config() {
  * it names settings and never includes their values or an underlying error.
  */
 export function portalSetupProblem(): string | null {
-  const missing = [
-    "PORTAL_ORIGIN",
-    "PUBLIC_APP_URL",
-    "PORTAL_SUPABASE_URL",
-    "PORTAL_SUPABASE_ANON_KEY",
-    "PORTAL_SUPABASE_SERVICE_ROLE_KEY",
-  ].filter((name) => {
+  const missing = ["PORTAL_ORIGIN", "PUBLIC_APP_URL"].filter((name) => {
     try {
       return !getEnv(name)?.trim();
     } catch {
       return true; // Its secret file cannot be read.
     }
   });
-  if (missing.length) {
-    const state = missing.includes("PORTAL_ORIGIN")
-      ? "The portal is turned off."
-      : "Portal sign-in is not configured.";
-    return `${state} Set ${missing.join(", ")} on the server.`;
-  }
+  if (missing.length)
+    return `The portal is turned off. Set ${missing.join(", ")} on the server.`;
   try {
     portalOrigin();
   } catch {
     return "The portal is turned off. PORTAL_ORIGIN and PUBLIC_APP_URL must be valid URLs with different hostnames, and PORTAL_ORIGIN must use HTTPS without a path.";
   }
+  const result = readConfig();
+  if ("problem" in result) return result.problem;
   try {
-    config();
+    devMailbox();
   } catch {
-    return "Portal sign-in is not configured. PORTAL_SUPABASE_URL and its keys must belong to a different Supabase project than staff.";
+    return "Portal email is not configured. PORTAL_DEV_MAILBOX_URL only works when it, PORTAL_ORIGIN and SUPABASE_URL are all on this computer.";
   }
   return null;
 }
 
-function cookieSettings() {
+function cookieSettings(base = "subtract-portal") {
   const secure = portalOrigin().startsWith("https:");
   // __Host- stops a sibling site from planting a session on this hostname.
-  const name = (secure ? "__Host-" : "") + "subtract-portal";
+  const name = (secure ? "__Host-" : "") + base;
   const options = { path: "/", httpOnly: true, sameSite: "lax", secure } as const;
   return { name, options };
 }
@@ -129,8 +156,23 @@ export function setInviteToken(headers: Headers, token: string | null) {
  * Set other cookies only after the last auth call, which rewrites Set-Cookie.
  */
 export function createPortalClient(request: Request) {
+  return createCookieClient(request, cookieSettings());
+}
+
+/**
+ * Holds a recovery session while the person enters an authenticator code, because
+ * the emailed link works only once. No page accepts this cookie as a sign-in.
+ */
+export function createPortalRecoveryClient(request: Request) {
+  return createCookieClient(request, cookieSettings("subtract-reset"), 10 * 60);
+}
+
+function createCookieClient(
+  request: Request,
+  { name, options }: ReturnType<typeof cookieSettings>,
+  maxAge?: number,
+) {
   const { url, anonKey } = config();
-  const { name, options } = cookieSettings();
   const received = parseCookieHeader(request.headers.get("Cookie") ?? "").map(
     (cookie) => ({ name: cookie.name, value: cookie.value ?? "" }),
   );
@@ -151,7 +193,11 @@ export function createPortalClient(request: Request) {
       getAll: () => received,
       setAll(cookies: { name: string; value: string; options: CookieOptions }[]) {
         for (const cookie of cookies)
-          write(cookie.name, cookie.value, { ...cookie.options, ...options });
+          write(cookie.name, cookie.value, {
+            ...cookie.options,
+            ...options,
+            ...(maxAge && cookie.value ? { maxAge } : {}),
+          });
       },
     },
   });
@@ -166,17 +212,9 @@ export function createPortalClient(request: Request) {
   return { supabase, headers, clearCookies };
 }
 
-const stateless = {
-  auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
-};
-
-/** Holds a recovery session in memory for one request. */
-export function createStatelessPortalClient() {
-  const { url, anonKey } = config();
-  return createClient(url, anonKey, stateless);
-}
-
 export function createPortalAdminClient() {
   const { url, serviceKey } = config();
-  return createClient(url, serviceKey, stateless);
+  return createClient(url, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+  });
 }

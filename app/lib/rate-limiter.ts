@@ -106,6 +106,23 @@ export const portalLoginRateLimiter = new RateLimiter({
   blockDurationMs: 15 * 60 * 1000 // 15 minutes
 });
 
+/**
+ * Every portal sign-in from one address, right or wrong. Supabase limits both
+ * sites together, so one visitor trying many emails could lock out staff too.
+ * High enough for a whole shop behind one address.
+ */
+export const portalAddressRateLimiter = new RateLimiter({
+  maxAttempts: 100,
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  blockDurationMs: 15 * 60 * 1000 // 15 minutes
+});
+
+export const staffMfaRateLimiter = new RateLimiter({
+  maxAttempts: 5,
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  blockDurationMs: 15 * 60 * 1000 // 15 minutes
+});
+
 export const recoveryRateLimiter = new RateLimiter({
   maxAttempts: 5,
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -118,6 +135,8 @@ if (typeof setInterval !== 'undefined') {
     loginRateLimiter.cleanup();
     passwordCheckRateLimiter.cleanup();
     portalLoginRateLimiter.cleanup();
+    portalAddressRateLimiter.cleanup();
+    staffMfaRateLimiter.cleanup();
     recoveryRateLimiter.cleanup();
   }, 60 * 60 * 1000);
 }

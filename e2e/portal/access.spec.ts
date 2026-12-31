@@ -1,24 +1,7 @@
 /** Who may see what: signing in and out, other shops' records and revoked access. */
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
-import { expect, open, test } from "./fixtures";
-
-/**
- * Requests a URL as the signed-in browser, without following redirects. A
- * refusal here is not logged as a browser error. Node may not resolve
- * *.localhost as browsers do, so this connects to localhost and names the host.
- */
-async function get(page: Page, path: string) {
-  const url = new URL(path, page.url());
-  const headers = {
-    Host: url.host,
-    Cookie: (await page.context().cookies(url.href))
-      .map(({ name, value }) => `${name}=${value}`)
-      .join("; "),
-  };
-  if (url.hostname.endsWith(".localhost")) url.hostname = "localhost";
-  return page.request.get(url.href, { headers, maxRedirects: 0 });
-}
+import { expect, open, request, test } from "./fixtures";
 
 const account = (page: Page) => page.getByRole("button", { name: /^Account for / });
 const loginFor = (path: string) => `/portal/login?next=${encodeURIComponent(path)}`;
@@ -70,7 +53,7 @@ test("logging out closes the shop's pages, also with Back @mobile", async ({ pag
   await expect(page.getByText(shop.orderNumber)).toHaveCount(0);
 
   const packet = `/v/${shop.accountId}/jobs/${shop.orderNumber}/packet`;
-  const refused = await get(page, packet);
+  const refused = await request(page, packet);
   expect(refused.status()).toBe(302);
   expect(refused.headers().location).toBe(loginFor(packet));
 });
@@ -78,14 +61,14 @@ test("logging out closes the shop's pages, also with Back @mobile", async ({ pag
 test("another shop's pages and downloads are refused", async ({ page, shop }) => {
   await shop.login(page);
   // The same kind of request works for the shop's own job.
-  const own = await get(page, `/v/${shop.accountId}/jobs/${shop.orderNumber}/packet`);
+  const own = await request(page, `/v/${shop.accountId}/jobs/${shop.orderNumber}/packet`);
   expect(own.status()).toBe(200);
   expect(own.headers()["content-type"]).toBe("application/zip");
   expect((await own.body()).subarray(0, 2).toString()).toBe("PK");
 
   const other = `/v/${shop.otherAccountId}`;
   for (const path of ["/board", "/current", "/past", "/notifications", `/jobs/${shop.otherOrderNumber}`]) {
-    const response = await get(page, other + path);
+    const response = await request(page, other + path);
     expect(response.status(), path).toBe(403);
     expect(await response.text(), path).toContain("You don’t have access to this account");
   }
@@ -94,7 +77,7 @@ test("another shop's pages and downloads are refused", async ({ page, shop }) =>
   const file = `files/document-${randomUUID()}`;
   for (const accountId of [shop.otherAccountId, randomUUID()]) {
     for (const download of ["packet", file]) {
-      const response = await get(page, `/v/${accountId}/jobs/${shop.otherOrderNumber}/${download}`);
+      const response = await request(page, `/v/${accountId}/jobs/${shop.otherOrderNumber}/${download}`);
       expect(response.status(), download).toBe(403);
       expect(await response.text(), download).toBe("Access unavailable");
       expect(response.headers()["content-disposition"]).toBeUndefined();
@@ -113,11 +96,11 @@ test("another shop's job cannot be reached through your own account", async ({ p
   // A real order must look the same as one that does not exist.
   for (const orderNumber of [shop.otherOrderNumber, randomUUID()]) {
     const jobPath = `/v/${shop.accountId}/jobs/${orderNumber}`;
-    const document = await get(page, jobPath);
+    const document = await request(page, jobPath);
     expect(document.status()).toBe(404);
     expect(await document.text()).toContain("Page unavailable");
 
-    const packet = await get(page, `${jobPath}/packet`);
+    const packet = await request(page, `${jobPath}/packet`);
     expect(packet.status()).toBe(404);
     expect(await packet.text()).toBe("Not found");
     expect(packet.headers()["content-disposition"]).toBeUndefined();
@@ -144,10 +127,10 @@ test("revoking access ends an open session on its next click @mobile", async ({ 
 test("revoking access stops the next direct download", async ({ page, shop }) => {
   await shop.login(page);
   const packet = `/v/${shop.accountId}/jobs/${shop.orderNumber}/packet`;
-  expect((await get(page, packet)).status()).toBe(200);
+  expect((await request(page, packet)).status()).toBe(200);
 
   await shop.revoke();
-  const refused = await get(page, packet);
+  const refused = await request(page, packet);
   expect(refused.status()).toBe(302);
   expect(refused.headers().location).toBe("/portal/login?ended=1");
   expect(refused.headers()["content-disposition"]).toBeUndefined();

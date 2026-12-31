@@ -30,9 +30,11 @@ import {
   createInvitedUser,
   INVITE_UNUSABLE,
   passwordProblem,
+  STAFF_SETUP_FIRST,
 } from "~/lib/portal/credentials.server";
 import { getPortalInvite } from "~/lib/portal/memberships.server";
 import { requirePortalPost } from "~/lib/portal/readiness.server";
+import { findStaffSignIn } from "~/lib/portal/staff.server";
 import {
   inviteFingerprint,
   readInviteToken,
@@ -51,8 +53,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { user, headers } = await portalSession(request);
   const token = readInviteToken(request);
   const invite = token ? await getPortalInvite(token) : null;
+  const staff = invite && (await findStaffSignIn({ email: invite.email }));
   return json(
     {
+      blocked: staff?.state === "unfinished" ? STAFF_SETUP_FIRST : null,
       invite: invite && {
         name: invite.name,
         type: invite.type,
@@ -115,7 +119,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function PortalInvite() {
-  const { invite, signedInAs, matches, unusable } = useLoaderData<typeof loader>();
+  const { invite, signedInAs, matches, unusable, blocked } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
   const submit = useSubmit();
@@ -152,7 +156,9 @@ export default function PortalInvite() {
         Subtract invited <strong className="break-all">{invite.email}</strong> to use the
         portal for {invite.name} as a {invite.type}.
       </p>
-      {signedInAs && !matches ? (
+      {blocked ? (
+        <ErrorText>{blocked}</ErrorText>
+      ) : signedInAs && !matches ? (
         <>
           <ErrorText>
             You are signed in as {signedInAs}. Sign out to use this invitation.
@@ -173,8 +179,8 @@ export default function PortalInvite() {
       ) : (
         <>
           <p>
-            Already have a portal sign-in?{" "}
-            <TextLink to={signIn}>Sign in to accept</TextLink>
+            Already use this email with Subtract, here or on the staff site? Keep the same
+            password. <TextLink to={signIn}>Sign in to accept</TextLink>
           </p>
           {/* A different invitation starts with empty fields. */}
           <Form method="post" className="grid gap-4" key={invite.fingerprint}>

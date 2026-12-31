@@ -5,6 +5,7 @@ import {
   acceptPortalInvite,
   cancelPortalInvite,
   getPortalInvite,
+  hasPortalInvite,
   invitePortalUser,
   listPortalAccounts,
   listPortalInvitations,
@@ -23,7 +24,7 @@ const { query, env, permissionProblem } = vi.hoisted(() => ({
   permissionProblem: vi.fn(async (): Promise<string | null> => null),
   env: {} as Record<string, string | undefined>,
 }));
-vi.mock("./readiness.server", () => ({ portalPermissionProblem: permissionProblem }));
+vi.mock("./readiness.server", () => ({ portalProblem: permissionProblem }));
 vi.mock("~/lib/env.server", () => ({ getEnv: (name: string) => env[name] }));
 vi.mock("~/lib/db", async () => {
   const { drizzle } = await import("drizzle-orm/pg-proxy");
@@ -195,6 +196,21 @@ it.each(["lee", "a@b.co,c@d.co", "a@b.co;c@d.co", "a b@c.co", ""])(
   },
 );
 
+it("finds only an invitation that can be accepted now", async () => {
+  expect(await hasPortalInvite("lee@example.org")).toBe(false);
+  when(FIND, [inviteId]);
+  expect(await hasPortalInvite("lee@example.org")).toBe(true);
+  const [text, params] = query.mock.calls[0];
+  for (const condition of [
+    ...LIVE.slice(1),
+    '"portal_invitations"."accepted_at" is null',
+    '"portal_invitations"."canceled_at" is null',
+    '"portal_invitations"."expires_at" > ',
+  ])
+    expect(text).toContain(condition);
+  expect(params[0]).toBe("lee@example.org");
+});
+
 it("changes nothing when email or the portal is not ready", async () => {
   settings.override = "qa@example.org";
   await expect(invitePortalUser(staff, accountId, "lee@example.org")).rejects.toThrow("override");
@@ -240,7 +256,7 @@ it("sends no invitation while the database keeps the portal closed, but still re
 });
 
 it("sends to a local inbox without Postmark", async () => {
-  Object.assign(env, { PORTAL_ORIGIN: "http://portal.localhost:3000", PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:8025" });
+  Object.assign(env, { PORTAL_ORIGIN: "http://portal.localhost:3000", PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:8025", SUPABASE_URL: "http://127.0.0.1:54321" });
   Object.assign(settings, { token: false, enabled: false });
   const inbox = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
   when(LOCK, locked);

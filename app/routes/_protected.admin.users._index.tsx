@@ -2,7 +2,9 @@ import { json, redirect, type ActionFunctionArgs, type LoaderFunctionArgs } from
 import { useFetcher, useLoaderData, Link } from "@remix-run/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { requireAuth, withAuthHeaders } from "~/lib/auth.server";
-import { inviteUser } from "~/lib/users.admin.server";
+import { normalizePassword } from "~/lib/password-policy";
+import { confirmStaffPassword } from "~/lib/staff-reauth.server";
+import { inviteUser, type InviteConfirmation } from "~/lib/users.admin.server";
 import { getAllUsers, type UserEventContext } from "~/lib/users";
 import type { User } from "~/lib/db/schema";
 import AdminPageHeader from "~/components/admin/PageHeader";
@@ -73,7 +75,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { user, userDetails, supabase, headers } = await requireAuth(request);
+  const { user, userDetails, headers } = await requireAuth(request);
 
   if (!isAllowedRole(userDetails.role)) {
     return withAuthHeaders(
@@ -84,7 +86,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
   const formData = await request.formData();
   const intent = formData.get("intent");
-  const password = (formData.get("password") as string | null)?.trim() || "";
+  const password = normalizePassword(String(formData.get("password") ?? ""));
 
   if (!password) {
     return withAuthHeaders(
@@ -93,11 +95,7 @@ export async function action({ request }: ActionFunctionArgs) {
     );
   }
 
-  const { error: authError } = await supabase.auth.signInWithPassword({
-    email: userDetails.email,
-    password,
-  });
-  if (authError) {
+  if (!(await confirmStaffPassword(userDetails.email, password))) {
     return withAuthHeaders(
       json({ error: "Invalid password" }, { status: 403 }),
       headers
@@ -123,8 +121,24 @@ export async function action({ request }: ActionFunctionArgs) {
         }
 
         const redirectTo = new URL("/auth/callback", request.url).toString();
-        await inviteUser(email, redirectTo, eventContext);
-        return withAuthHeaders(json({ success: true, message: `Invite sent to ${email}` }), headers);
+        const confirmedUserId = formData.get("confirmedUserId");
+        const outcome = await inviteUser(
+          email,
+          redirectTo,
+          eventContext,
+          typeof confirmedUserId === "string" ? confirmedUserId : undefined
+        );
+        if (outcome.kind === "confirm") {
+          return withAuthHeaders(
+            json({ confirmation: { ...outcome.confirmation, email } }),
+            headers
+          );
+        }
+        const message =
+          outcome.kind === "granted"
+            ? `${email} now has staff access. No email was sent, so ask them to sign in here with their current password. If they do not have one, they can use "Forgot your password?" on the sign-in page.`
+            : `Invite sent to ${email}`;
+        return withAuthHeaders(json({ success: true, message }), headers);
       }
       default:
         return withAuthHeaders(
@@ -149,7 +163,12 @@ export async function action({ request }: ActionFunctionArgs) {
 
 export default function UsersIndexRoute() {
   const { users } = useLoaderData<typeof loader>();
-  const fetcher = useFetcher<{ success?: boolean; message?: string; error?: string }>();
+  const fetcher = useFetcher<{
+    success?: boolean;
+    message?: string;
+    error?: string;
+    confirmation?: InviteConfirmation & { email: string };
+  }>();
   const [view, setView] = useViewToggle("users-view");
   const [searchQuery, setSearchQuery] = useState("");
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
@@ -193,6 +212,10 @@ export default function UsersIndexRoute() {
     }
   }, [closeInviteModal, fetcher.data, fetcher.state]);
 
+  // An answer about one address must never confirm another.
+  const confirmation =
+    fetcher.data?.confirmation?.email === inviteEmail ? fetcher.data.confirmation : undefined;
+
   const filteredUsers = useMemo(() => {
     const normalized = searchQuery.trim().toLowerCase();
     if (!normalized) return users;
@@ -225,6 +248,12 @@ export default function UsersIndexRoute() {
             <Button onClick={openInviteModal}>Invite staff</Button>
           </div>
         </div>
+
+        {fetcher.data?.success && fetcher.data.message && (
+          <p role="status" className="mb-5 text-sm text-green-700 dark:text-green-400">
+            {fetcher.data.message}
+          </p>
+        )}
 
         <DataTable<User>
           data={filteredUsers}
@@ -317,7 +346,13 @@ export default function UsersIndexRoute() {
       <Modal
         isOpen={isInviteModalOpen}
         onClose={closeInviteModal}
-        title={inviteStep === "email" ? "Invite staff" : "Confirm Your Identity"}
+        title={
+          inviteStep === "email"
+            ? "Invite staff"
+            : confirmation
+              ? "Confirm staff access"
+              : "Confirm Your Identity"
+        }
       >
         {inviteStep === "email" ? (
           <form onSubmit={handleInviteEmailSubmit}>
@@ -353,14 +388,43 @@ export default function UsersIndexRoute() {
           <fetcher.Form method="post">
             <input type="hidden" name="intent" value="inviteUser" />
             <input type="hidden" name="email" value={inviteEmail} />
+            {confirmation && (
+              <input type="hidden" name="confirmedUserId" value={confirmation.userId} />
+            )}
 
-            <div className="mb-4 space-y-2">
-              <p className="text-sm text-gray-600 dark:text-gray-300">
-                You&apos;re inviting <span className="font-medium">{inviteEmail}</span>.
-              </p>
-              <p className="text-sm text-gray-600 dark:text-gray-300">
-                We need to verify it&apos;s you before sending the invite. Enter your account password to continue.
-              </p>
+            <div className="mb-4 space-y-2 text-sm text-gray-600 dark:text-gray-300">
+              {confirmation ? (
+                <>
+                  {confirmation.wasStaff && (
+                    <p>
+                      <span className="font-medium">{inviteEmail}</span> used to be staff. Their
+                      history is kept.
+                    </p>
+                  )}
+                  {confirmation.hasSignIn ? (
+                    <p>
+                      <span className="font-medium">{inviteEmail}</span> already has a sign-in, which
+                      they may use for the portal. They will get staff access as {confirmation.role}{" "}
+                      right away. Their password and any portal access stay the same. No email is
+                      sent.
+                    </p>
+                  ) : (
+                    <p>
+                      They will be emailed a new invitation and return as {confirmation.role} once
+                      they accept it.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p>
+                    You&apos;re inviting <span className="font-medium">{inviteEmail}</span>.
+                  </p>
+                  <p>
+                    We need to verify it&apos;s you before sending the invite. Enter your account password to continue.
+                  </p>
+                </>
+              )}
             </div>
 
             <div className="mb-4">
@@ -396,7 +460,11 @@ export default function UsersIndexRoute() {
                 Cancel
               </Button>
               <Button type="submit" disabled={fetcher.state !== "idle"}>
-                {fetcher.state !== "idle" ? "Sending..." : "Send Invite"}
+                {fetcher.state !== "idle"
+                  ? "Working..."
+                  : confirmation?.hasSignIn
+                    ? "Give Staff Access"
+                    : "Send Invite"}
               </Button>
             </div>
           </fetcher.Form>
