@@ -443,7 +443,7 @@ it("shows documents and parts and moves a shipped job to read-only history", asy
   ).toHaveAttribute("href", path + "/files/document-po?view=1");
   expect(
     screen.getByRole("link", { name: "Download Purchase order" }),
-  ).toHaveAttribute("download");
+  ).toHaveAttribute("href", path + "/files/document-po");
   expect(screen.getByRole("link", { name: /Download ZIP/ })).toBeVisible();
   expect(
     within(screen.getByRole("list", { name: "Progress" })).getByText(
@@ -469,6 +469,76 @@ it("shows documents and parts and moves a shipped job to read-only history", asy
       name: /Mark shipped|Add package|Upload documents/,
     }),
   ).toBeNull();
+});
+
+// With a download attribute, the browser saves the sign-in page as a file when
+// access has ended. The server marks real files as attachments instead.
+it("lets the browser follow a refused download to sign-in", async () => {
+  const user = userEvent.setup();
+  const path = "/v/shop-a/jobs/SO-42";
+  const [, part] = job.parts;
+  const router = createMemoryRouter([
+    {
+      path: "/",
+      element: (
+        <JobCard
+          accountId="shop-a"
+          detail
+          job={{
+            ...job,
+            view: "current",
+            status: "Ready for shipping",
+            packingSlipId: "slip",
+            parts: [
+              {
+                ...part,
+                files: [
+                  { kind: "cad", id: "cad-a" },
+                  { kind: "drawing", id: "drawing-a" },
+                ],
+              },
+            ],
+          }}
+          details={{
+            documents: [
+              { id: "po", name: "PO.pdf", isPO: true, previewable: true },
+              {
+                id: "notes",
+                name: "Notes.txt",
+                isPO: false,
+                previewable: false,
+              },
+            ],
+            tracking: [],
+          }}
+        />
+      ),
+    },
+  ]);
+  render(<RouterProvider router={router} />);
+  const expectPlainLinks = (scope: HTMLElement, hrefs: string[]) => {
+    const links = within(scope).getAllByRole("link", { name: /^Download/ });
+    expect(links.map((link) => link.getAttribute("href")).sort()).toEqual(
+      hrefs.map((href) => path + href).sort(),
+    );
+    for (const link of links) {
+      expect(link).not.toHaveAttribute("download");
+      expect(link).not.toHaveAttribute("target");
+    }
+  };
+  expectPlainLinks(document.body, [
+    "/packet",
+    "/files/document-slip",
+    "/files/document-po",
+    "/files/document-notes",
+  ]);
+  await user.click(
+    screen.getAllByRole("button", { name: /View Bracket in 3D/ })[0],
+  );
+  expectPlainLinks(await screen.findByRole("dialog", { name: "Bracket" }), [
+    "/files/cad-a",
+    "/files/drawing-a",
+  ]);
 });
 
 const pendingJob: VendorJob = {

@@ -63,7 +63,7 @@ function Documents({
                 View
               </a>
             )}
-            <a download href={href} aria-label={"Download " + label}>
+            <a href={href} aria-label={"Download " + label}>
               <Download size={17} aria-hidden /> Download
             </a>
           </div>
@@ -180,9 +180,7 @@ function UpdateStage({
           >
             View
           </a>
-          <a href={url + "/files/document-" + job.packingSlipId} download>
-            Download
-          </a>
+          <a href={url + "/files/document-" + job.packingSlipId}>Download</a>
         </div>
       )}
       <fetcher.Form method="post" action={url}>

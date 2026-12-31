@@ -22,7 +22,6 @@ export function PartFiles({
         return (
           <a
             key={file.id}
-            download
             href={base + file.id}
             aria-label={"Download " + label + " for " + part.name}
             className="inline-flex items-center gap-1 font-semibold text-sm text-[color:var(--link)] min-h-8 hover:underline"

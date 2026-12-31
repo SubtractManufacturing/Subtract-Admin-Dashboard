@@ -129,7 +129,6 @@ export function JobCard({
               )}
               <Button asChild variant="outline" size="sm">
                 <a
-                  download
                   href={url + "/packet"}
                   aria-label={`Download ZIP for ${job.orderNumber}`}
                 >

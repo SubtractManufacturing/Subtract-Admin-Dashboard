@@ -98,6 +98,7 @@ it("uses the authenticated Dev and current CAD version even with a forged previe
   available(...current);
   const response = await serve(args(cad, true));
   expect(await response.text()).toBe("bytes");
+  expect(response.headers.get("Content-Disposition")).toMatch(/^attachment;/);
   expect(query.mock.calls[0][0]).toContain('"is_current_version"');
   expect(insert).toHaveBeenCalledExactlyOnceWith(portalAccessLogs);
   expect(values).toHaveBeenCalledExactlyOnceWith({
@@ -140,7 +141,10 @@ it.each([
     );
   }
   const fileId = kind + "-" + id;
-  await serve(args(fileId, view));
+  const response = await serve(args(fileId, view));
+  // Download links have no download attribute, so this header makes them save.
+  if (action === "download")
+    expect(response.headers.get("Content-Disposition")).toMatch(/^attachment;/);
   expect(values).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       action,
@@ -206,6 +210,7 @@ it("records a single manifest for the actual ZIP and nothing if access is lost b
       continue;
     }
     const response = await packet(args());
+    expect(response.headers.get("Content-Disposition")).toMatch(/^attachment;/);
     expect(JSON.stringify(values.mock.calls)).not.toMatch(/private|secret/);
     const zip = unzipSync(new Uint8Array(await response.arrayBuffer()));
     expect(Object.keys(zip)).toHaveLength(4);
