@@ -38,9 +38,12 @@ function show(enrolled: boolean) {
 
 it("keeps the QR code after a wrong code and clears the error on restart", async () => {
   const posts = show(false);
+  expect(screen.getByText("Account: ada@subtract.test")).toBeVisible();
   expect(screen.queryByLabelText("6-digit code")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Set up authenticator" }));
+  expect(screen.queryByText(/Lost your device|lose this device/i)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show QR code" }));
   expect(await screen.findByText("KEY1")).toBeVisible();
+  expect(screen.getByText("Connect your authenticator app to finish signing in.")).toBeVisible();
 
   await userEvent.type(screen.getByLabelText("6-digit code"), "000000");
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -55,7 +58,8 @@ it("keeps the QR code after a wrong code and clears the error on restart", async
 
 it("asks enrolled staff for a code and explains a lost device", async () => {
   show(true);
+  expect(screen.getByText("Account: ada@subtract.test")).toBeVisible();
   expect(screen.getByLabelText("6-digit code")).toBeVisible();
-  expect(screen.queryByRole("button", { name: /authenticator/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Show QR code" })).not.toBeInTheDocument();
   expect(screen.getByText(/Lost your device\?/)).toBeVisible();
 });

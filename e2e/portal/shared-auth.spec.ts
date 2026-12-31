@@ -189,7 +189,7 @@ test("staff set up an authenticator at their first sign-in and need it at the ne
   await shop.joinStaff();
   await enterPassword(page, `${staff}/login`, shop);
   await expect(page).toHaveURL(staffUrl("/mfa"));
-  await page.getByRole("button", { name: "Set up authenticator" }).click();
+  await page.getByRole("button", { name: "Show QR code" }).click();
   await expect(page.getByRole("img", { name: "QR code for your authenticator app" })).toBeVisible();
   const secret = (await page.getByRole("code").innerText()).trim();
 
@@ -210,7 +210,7 @@ test("staff set up an authenticator at their first sign-in and need it at the ne
   await enterPassword(page, `${staff}/login`, shop);
   await expect(page.getByRole("heading", { name: "Enter your code" })).toBeVisible();
   // A password must not be enough to replace the authenticator.
-  await expect(page.getByRole("button", { name: "Set up authenticator" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show QR code" })).toHaveCount(0);
   await enterCode(page, totp(secret));
   await expect(page).toHaveURL(staffUrl("/"));
 });

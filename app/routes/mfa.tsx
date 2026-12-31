@@ -128,17 +128,19 @@ export default function StaffMfa() {
           <p className="text-sm text-gray-600 dark:text-gray-400">
             {enrolled
               ? "Open your authenticator app and enter the 6-digit code for Subtract staff."
-              : "Staff accounts need a code from an authenticator app, such as Google Authenticator, Microsoft Authenticator or 1Password."}
+              : enrollment
+                ? "Connect your authenticator app to finish signing in."
+                : "Have an authenticator app ready. Next, you'll scan a QR code and enter a 6-digit code to finish signing in."}
           </p>
           <p className="text-sm text-gray-600 dark:text-gray-400 break-words">
-            Signed in as {email}
+            Account: {email}
           </p>
         </div>
 
         {enrollment && (
           <div className="space-y-3">
             <p className="text-sm text-gray-700 dark:text-gray-300">
-              1. Scan this with your authenticator app.
+              1. Scan this QR code with your authenticator app.
             </p>
             <img
               src={enrollment.qrCode}
@@ -205,7 +207,7 @@ export default function StaffMfa() {
                   : `${styles.button.primary} w-full`
               }
             >
-              {starting ? "Preparing..." : enrollment ? "Start again with a new key" : "Set up authenticator"}
+              {starting ? "Preparing..." : enrollment ? "Start again with a new key" : "Show QR code"}
             </button>
             {setup.data?.error && !starting && (
               <p role="alert" className={styles.form.error}>
@@ -216,11 +218,12 @@ export default function StaffMfa() {
         )}
 
         <div className="space-y-3 border-t border-gray-200 pt-4 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-400">
-          <p>
-            {enrolled
-              ? "Lost your device? Ask your Subtract administrator to reset your authenticator. They will confirm it is you first. Then sign in and set up the new device."
-              : "If you lose this device later, your Subtract administrator can reset it."}
-          </p>
+          {enrolled && (
+            <p>
+              Lost your device? Ask your Subtract administrator to reset your authenticator.
+              They will confirm it is you first. Then sign in and set up the new device.
+            </p>
+          )}
           <Form method="post" action="/logout">
             <button
               type="submit"
