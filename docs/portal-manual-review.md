@@ -11,13 +11,13 @@ Run these before the walkthrough. `npm run test:e2e:portal` opens Chromium again
 - **A dedicated PostgreSQL database on `localhost`.** Never use a shared or existing development database, because the tests add and delete rows. It needs the current schema and the portal role, grants, membership and policies described in [portal database access](portal-database.md#before-rollout). Have a developer prepare it. Do not loosen permissions or skip checks to get a run through.
 - **An open baseline.** The database's cutover state must be `unlocked` with the maintenance gate off. Otherwise every portal page returns 503.
 - **No Discord webhook.** Leave both the **Action Items** and **Job Board** webhooks unset in that database. The suite refuses to run if either is saved, because the Dibs test could post to a real channel.
-- **One local Supabase Auth service for both sites, and Mailpit**, set up as in [sign-in setup](portal-auth.md#local-review-without-real-email). Put `PORTAL_ORIGIN` and `PORTAL_DEV_MAILBOX_URL` in the ignored `.env.local`. The suite creates and deletes sign-ins, so it takes `SUPABASE_URL` and both keys **from the shell only** and refuses an address that is not on this computer. It does not read `_FILE` variants.
+- **One local Supabase Auth service for both sites, and Mailpit**, set up as in [all-local testing](portal-auth.md#all-local-testing). Never use the shared Testing1 project from everyday development. The suite creates and deletes sign-ins, so it takes `SUPABASE_URL` and both keys **from the shell only** and refuses an address that is not on this computer. It does not read `_FILE` variants.
 
 ### Run it
 
 Use a production build of the code under test. Start it with `node` directly: `npm run dev` pushes the schema and `npm start` runs migrations. These commands are for PowerShell.
 
-**In each terminal, first run the [local settings block](portal-auth.md#existing-windows-setup)** and continue only if it prints **Ready**. It fills in the local sign-in service, the database and `PUBLIC_APP_URL` for that window. It also works with an older `.env.local` that still has `PORTAL_SUPABASE_*` keys, and refuses hosted addresses. It asks for the connection string, which keeps it out of shell history. Enter the same one in both terminals.
+**In each terminal, first run the [local settings block](portal-auth.md#existing-windows-setup)** and continue only if it prints **Ready**. It sets the local sign-in service, the database, both site addresses and the inbox for that window, and refuses hosted addresses. It does not use the checkout's `.env.local`. It asks for the connection string, which keeps it out of shell history. Enter the same one in both terminals.
 
 ```powershell
 # Once per checkout
@@ -27,14 +27,14 @@ npx playwright install chromium
 npm run build
 $env:HOST = "127.0.0.1"; $env:PORT = "5173"; $env:NODE_ENV = "production"
 npm run db:verify-permissions   # read-only, must pass
-node --env-file=.env.local node_modules/@remix-run/serve/dist/cli.js build/server/index.js
+node node_modules/@remix-run/serve/dist/cli.js build/server/index.js
 
 # Terminal 2, after the local settings block: the tests
 npm run test:e2e:portal
 npm run test:e2e:portal -- --project=mobile   # @mobile tests only
 ```
 
-`PORTAL_ORIGIN` must match the server, here `http://portal.localhost:5173`. `PORTAL_E2E_DATABASE_URL` is read only from the shell and must be the server's `DATABASE_URL`. Use `localhost` or `127.0.0.1` with no query string, such as `?sslmode=…`. The suite refuses parameters and addresses that are not on this computer, but cannot tell whether the two match. The command leaves out `.env` so the server does not pick up real email or storage credentials. The worker is not needed.
+`PORTAL_ORIGIN` must match the server, here `http://portal.localhost:5173`. `PORTAL_E2E_DATABASE_URL` is read only from the shell and must be the server's `DATABASE_URL`. Use `localhost` or `127.0.0.1` with no query string, such as `?sslmode=…`. The suite refuses parameters and addresses that are not on this computer, but cannot tell whether the two match. The app command reads neither `.env` nor `.env.local`, so the server does not pick up Testing1 settings or real email and storage credentials. The worker is not needed.
 
 Each test creates its own shops, jobs and sign-in, then removes them. Stopping a run midway can leave some behind. Password recovery is limited to 5 requests in 15 minutes, so restart the server if repeated runs hit the limit.
 

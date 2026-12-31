@@ -121,7 +121,16 @@ it("warns about portal setup before anyone is invited", () => {
   cleanup();
   show({ ...data, setupProblem: "The portal is turned off. Set PORTAL_ORIGIN on the server." });
   const warning = screen.getByRole("note", { name: "Portal setup" });
-  expect(warning).toHaveTextContent("Set PORTAL_ORIGIN on the server. Then restart the app.");
+  expect(within(warning).getByText("Portal invitations are unavailable")).toBeVisible();
+  expect(within(warning).getByText(/Contact the person who manages Subtract/)).toBeVisible();
+  const details = within(warning).getByText("Technical details").closest("details")!;
+  const problem = within(details).getByText(/Set PORTAL_ORIGIN on the server\. Then restart the app\./);
+  expect(details).not.toHaveAttribute("open");
+  expect(problem).not.toBeVisible();
+  // Nothing technical may sit outside the collapsed section.
+  expect(within(warning).getAllByText(/PORTAL_|restart|docs\//)).toEqual([problem]);
+  details.open = true;
+  expect(problem).toBeVisible();
   expect(warning.compareDocumentPosition(screen.getByLabelText("Email"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 

@@ -34,12 +34,23 @@ const message = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
   vi.stubGlobal("fetch", fetch);
   env.PUBLIC_APP_URL = "https://staff.example.org";
   env.PORTAL_ORIGIN = "https://portal.example.org";
   env.PORTAL_DEV_MAILBOX_URL = undefined;
   env.SUPABASE_URL = "http://127.0.0.1:54321";
+  env.PORTAL_DEV_SUPABASE_PROJECT_REF = undefined;
 });
+
+function useSharedDevProject() {
+  vi.stubEnv("NODE_ENV", "development");
+  env.PUBLIC_APP_URL = "http://localhost:5173";
+  env.PORTAL_ORIGIN = "http://portal.localhost:5173";
+  env.PORTAL_DEV_MAILBOX_URL = "http://127.0.0.1:54324";
+  env.PORTAL_DEV_SUPABASE_PROJECT_REF = "abcdefghijklmnopqrst";
+  env.SUPABASE_URL = "https://abcdefghijklmnopqrst.supabase.co";
+}
 
 function expectLogo(html: string, origin: string) {
   const images = html.match(/<img[^>]*>/g);
@@ -93,6 +104,37 @@ it("refuses a local inbox for a hosted Supabase project", async () => {
   await expect(sendPortalEmail(message)).rejects.toThrow("local SUPABASE_URL");
   expect(send).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses only the local inbox for the pinned development project", async () => {
+  useSharedDevProject();
+  await assertPortalEmailReady(message.to);
+  await sendPortalEmail(message);
+  expect(send).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledOnce();
+  const [url] = fetch.mock.calls[0] as unknown as [URL];
+  expect(url.href).toBe("http://127.0.0.1:54324/api/v1/send");
+});
+
+it("refuses the pinned project outside development without sending anything", async () => {
+  useSharedDevProject();
+  vi.stubEnv("NODE_ENV", "production");
+  await expect(assertPortalEmailReady(message.to)).rejects.toThrow("local SUPABASE_URL");
+  await expect(sendPortalEmail(message)).rejects.toThrow("local SUPABASE_URL");
+  expect(send).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["is down", async () => Promise.reject(new Error("refused")), "refused"],
+  ["fails", async () => new Response(null, { status: 500 }), "500"],
+  ["redirects", async () => new Response(null, { status: 307 }), "307"],
+])("never falls back to real email when the local inbox %s", async (_name, reply, error) => {
+  useSharedDevProject();
+  fetch.mockImplementationOnce(reply);
+  await expect(sendPortalEmail(message)).rejects.toThrow(error);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("refuses a local inbox for a remote portal", async () => {

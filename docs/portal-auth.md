@@ -29,11 +29,12 @@ One email is one person with one password. Supabase only proves who they are, an
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | The environment's Supabase project, for both sites. The service role key is server only. |
 | `PORTAL_ORIGIN` | Portal origin without a path, such as `https://portal.example.com`. Leave it unset to disable the portal. HTTPS is required except on `localhost` and `*.localhost`. |
 | `PUBLIC_APP_URL` | Staff origin. Required while the portal is enabled. Its hostname must differ from the portal's, because cookies ignore ports. |
-| `PORTAL_DEV_MAILBOX_URL` | Local review only. A Mailpit inbox that receives portal email instead of Postmark. Refused unless the inbox, the portal and `SUPABASE_URL` are all on this computer. |
+| `PORTAL_DEV_MAILBOX_URL` | Local use only. A Mailpit inbox that receives portal email instead of Postmark. The inbox and both sites must be on this computer. So must `SUPABASE_URL`, unless the next setting allows one hosted project. |
+| `PORTAL_DEV_SUPABASE_PROJECT_REF` | Local development only. The 20-character ref of the shared development project. Allows the local inbox with that project only when `NODE_ENV` is `development` and `SUPABASE_URL` is exactly `https://<ref>.supabase.co`. Never set it to a staging or production ref. |
 
 Each one also accepts a `_FILE` path for file-based secrets. The file wins. Restart the app after a change.
 
-Remove the old `PORTAL_SUPABASE_*` settings from every deployment. The portal closes if one of them differs from its `SUPABASE_*` counterpart, so a leftover key cannot send people to the wrong project.
+Remove the old `PORTAL_SUPABASE_*` settings from every deployment and from the checkout's `.env` and `.env.local`. The portal closes if one of them differs from its `SUPABASE_*` counterpart, so a leftover key cannot send people to the wrong project.
 
 ### Supabase project
 
@@ -235,40 +236,73 @@ Do not turn on link tracking for these emails. A tracking service would record t
 
 ## Local review without real email
 
-Use one local Supabase Auth service for **both** sites, with a dedicated database on `localhost`. Never combine local sign-ins with a hosted database, or test links with a hosted Auth project. User IDs would not match, and test actions would change real data.
+There are two setups. Never mix them: sign-ins and the database must come from the same one, or user IDs will not match.
 
-### Existing Windows setup
+| | Everyday development | All-local testing |
+| --- | --- | --- |
+| Use it for | Working on the app with `npm run dev` | Browser tests, and any review that creates or deletes test data |
+| Supabase and database | The shared hosted **Testing1** project | A local Auth service and a dedicated database on `localhost` |
+| Settings come from | `.env` and `.env.local` in the checkout | The PowerShell window only, set by [the block below](#existing-windows-setup) |
+| Portal email | Mailpit on this computer | Mailpit on this computer |
+
+### Everyday development on Testing1
+
+1. In the ignored `.env`, set `SUPABASE_*`, `DATABASE_URL` and `DATABASE_DIRECT_URL` to Testing1. Leave `NODE_ENV=development`.
+2. In the ignored `.env.local`, set only these, with the Testing1 project ref:
+
+   ```
+   PUBLIC_APP_URL=http://localhost:5173
+   PORTAL_ORIGIN=http://portal.localhost:5173
+   PORTAL_DEV_MAILBOX_URL=http://127.0.0.1:55324
+   PORTAL_DEV_SUPABASE_PROJECT_REF=<20-character dev project ref>
+   ```
+
+3. Delete any `PORTAL_SUPABASE_*` lines from both files. They close the portal.
+4. Start Mailpit. On Windows it is part of the [Docker stack below](#existing-windows-setup). The stack's Auth service is not used here.
+5. Check that `.env` names Testing1, because `npm run dev` pushes the schema to that database. Then start the app. If the portal stays closed, see [development databases](portal-database.md#development-databases).
+
+**Testing1 is shared, and its changes are real.** Invitations, password resets and MFA changes affect the same people and records for everyone who uses it. Use made-up addresses for portal tests.
+
+**Only portal email goes to Mailpit.** Supabase still sends staff invitations and staff password resets to the real address, and other app email still uses the Postmark token in `.env`. Anyone who can open the inbox can use its links, so keep it restricted to this computer.
+
+Memberships created with the old local sign-ins do not work on Testing1. See [IDs from the old project](#ids-from-the-old-project).
+
+### All-local testing
+
+Use one local Supabase Auth service for **both** sites, with a dedicated database on `localhost`. Never point the browser tests at Testing1 or any other hosted project. They create and delete sign-ins and rows, and refuse addresses that are not on this computer.
+
+#### Existing Windows setup
 
 If `%LOCALAPPDATA%\Subtract\portal-auth\compose.yaml` is present, use the Docker Compose stack described in the README beside it. Start Docker Desktop. The stack normally starts with it. The Auth gateway listens on `127.0.0.1:55321` and Mailpit listens on `127.0.0.1:55324`. Both ports are restricted to this computer. Sign-ins persist across restarts. Restarting Mailpit clears test messages.
 
 The stack was built for the portal alone. Its Site URL is the portal and it uses Supabase's default email templates, so staff invitations and `/forgot-password` need the [settings above](#supabase-project) added to it first. Portal email works without them.
 
-The checkout's ignored `.env.local` may still hold this stack's address and keys under their old `PORTAL_SUPABASE_*` names. Leave them there. `.env` may point at hosted services, so do not rename them or start the app for portal review without the block below. It copies the local values into the current PowerShell window only, and stops if the sign-in service or the database is not on this computer.
+The stack keeps its address and keys in `%LOCALAPPDATA%\Subtract\portal-auth\app-env\.env.local`, outside the checkout. Do not copy that file into the checkout or load it with `--env-file`, because it still uses the old `PORTAL_SUPABASE_*` names. The block below reads it and sets the current names in this PowerShell window only. It stops if any address is not on this computer.
 
 ```powershell
 & {
   $ErrorActionPreference = "Stop"
   Remove-Item env:*SUPABASE_*, env:*DATABASE_*
   $saved = @{}
-  foreach ($line in Get-Content .env.local) {
-    if ($line -match '^\s*PORTAL_(SUPABASE_\w+)\s*=\s*(.+?)\s*$') { $saved[$Matches[1]] = $Matches[2].Trim("'", '"') }
+  foreach ($line in Get-Content "$env:LOCALAPPDATA\Subtract\portal-auth\app-env\.env.local") {
+    if ($line -match '^\s*(?:PORTAL_(?=SUPABASE_))?(SUPABASE_\w+|PORTAL_ORIGIN|PORTAL_DEV_MAILBOX_URL)\s*=\s*(.+?)\s*$') { $saved[$Matches[1]] = $Matches[2].Trim("'", '"') }
   }
+  $names = "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "PORTAL_ORIGIN", "PORTAL_DEV_MAILBOX_URL"
+  foreach ($name in $names) { if (-not $saved[$name]) { throw "Stop: $name is missing from the saved local settings." } }
   $database = Read-Host "Dedicated localhost test database URL"
-  foreach ($url in $saved.SUPABASE_URL, $database) {
-    if (([uri]$url).Host -notin "localhost", "127.0.0.1") { throw "Stop: every address must be on this computer." }
+  foreach ($url in $saved.SUPABASE_URL, $saved.PORTAL_ORIGIN, $saved.PORTAL_DEV_MAILBOX_URL, $database) {
+    if (([uri]$url).Host -notmatch '^(([\w-]+\.)*localhost|127\.0\.0\.1)$') { throw "Stop: every address must be on this computer." }
   }
-  foreach ($name in "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY") { Set-Item "env:$name" $saved[$name] }
+  foreach ($name in $names) { Set-Item "env:$name" $saved[$name] }
   foreach ($name in "DATABASE_URL", "DATABASE_DIRECT_URL", "PORTAL_E2E_DATABASE_URL") { Set-Item "env:$name" $database }
   $env:PUBLIC_APP_URL = "http://localhost:5173"
   "Ready: local sign-in service and local database."
 }
 ```
 
-Continue only if it prints **Ready**. In the same window, start the app as shown in [the manual review](portal-manual-review.md#run-it). That command does not read `.env`, so no real email or storage credentials are loaded. Repeat the block in every new window. Skip the CLI setup below.
+Continue only if it prints **Ready**. In the same window, start the app as shown in [the manual review](portal-manual-review.md#run-it). That command reads neither `.env` nor `.env.local`, so no Testing1 settings or real email and storage credentials are loaded. Repeat the block in every new window, and do not use that window for `npm run dev`. Skip the CLI setup below.
 
-If you start the app without the block while `.env` names a hosted project, the old keys no longer match and the portal stays closed. That is intended.
-
-### Separate CLI setup on a new computer
+#### Separate CLI setup on a new computer
 
 Use Docker and the Supabase CLI only if you can restrict the published ports to loopback. Confirm the actual port bindings before using test links. Anyone with access to the inbox can open them.
 
@@ -279,14 +313,14 @@ Use Docker and the Supabase CLI only if you can restrict the published ports to 
    - Set `enroll_enabled = true` and `verify_enabled = true` under `[auth.mfa.totp]`.
    - Add the three [email templates](#email-templates).
 2. In that separate folder, run `supabase start`, then `supabase status -o env` for the local URL and keys.
-3. Put these in the ignored `.env.local`. The `PORTAL_SUPABASE_*` names are only where the PowerShell block above looks for the local values. The app itself uses `SUPABASE_*`.
+3. Save these outside the checkout, in `%LOCALAPPDATA%\Subtract\portal-auth\app-env\.env.local`, where the PowerShell block above looks for them:
 
    ```
    PORTAL_ORIGIN=http://portal.localhost:5173
    PORTAL_DEV_MAILBOX_URL=http://127.0.0.1:55324
-   PORTAL_SUPABASE_URL=http://127.0.0.1:55321
-   PORTAL_SUPABASE_ANON_KEY=<local anon key>
-   PORTAL_SUPABASE_SERVICE_ROLE_KEY=<local service role key>
+   SUPABASE_URL=http://127.0.0.1:55321
+   SUPABASE_ANON_KEY=<local anon key>
+   SUPABASE_SERVICE_ROLE_KEY=<local service role key>
    ```
 
 4. Have a developer prepare the test database. Vendor pages need the restricted role, its grants and its policy rules, and a schema push adds neither the grants nor the rules. See [development databases](portal-database.md#development-databases).
@@ -296,7 +330,7 @@ Use Docker and the Supabase CLI only if you can restrict the published ports to 
 
 Open the staff site at `http://localhost:5173`, the portal at `http://portal.localhost:5173/portal/login` and the inbox at `http://127.0.0.1:55324`. Chrome, Edge and Firefox resolve `*.localhost` without a hosts file entry.
 
-**First staff member:** create a confirmed user with a password in the local Auth service. In the window where you ran the block, make them the first Admin with the [bootstrap command](#invitations-removal-and-roles). Then sign in and set up MFA.
+**First staff member, all-local testing only:** create a confirmed user with a password in the local Auth service. In the window where you ran the block, make them the first Admin with the [bootstrap command](#invitations-removal-and-roles). Then sign in and set up MFA.
 
 With `PORTAL_DEV_MAILBOX_URL` set, portal email goes only to the local inbox. Other app email is unaffected and still uses the configured Postmark token, if there is one.
 
@@ -310,9 +344,10 @@ Then follow the [manual walkthrough](portal-manual-review.md).
 
 | Symptom | Cause |
 | --- | --- |
-| Users shows "Finish portal setup before inviting anyone" | The named settings are missing or invalid. Correct them and restart the app. The warning does not check email delivery or contact Supabase. |
+| Users shows "Portal invitations are unavailable" | Open **Technical details** in the warning. Correct the settings or database permissions it names, then restart the app. The warning does not check email delivery or contact Supabase. |
+| The warning says portal email is not configured | `PORTAL_DEV_MAILBOX_URL` is set, but its [conditions](#settings) are not met. In everyday development, check that `PORTAL_DEV_SUPABASE_PROJECT_REF` matches `SUPABASE_URL`. In a deployment, remove both `PORTAL_DEV_*` settings. |
 | Every portal page is 404 | `PORTAL_ORIGIN` is unset, invalid or shares the staff hostname, `PUBLIC_APP_URL` is missing or invalid, or the proxy changes `Host` |
-| The portal is closed and invitations are blocked | A `SUPABASE_*` value is missing, or an old `PORTAL_SUPABASE_*` value differs from it. Remove the old settings. |
+| The portal is closed and invitations are blocked | A `SUPABASE_*` value is missing, or an old `PORTAL_SUPABASE_*` value differs from it. Remove the old settings, including from `.env.local`. |
 | Portal pages say temporarily unavailable | The maintenance gate is closed or Supabase Auth cannot be reached |
 | Submitting a form returns 403 or 500 | The proxy changes `Host`, or the page was opened on a different origin than `PORTAL_ORIGIN` |
 | Correct password, no portal access | The person has no active membership. After a new invitation, they must open the link in that email again and accept, including after a password reset. |

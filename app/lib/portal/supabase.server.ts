@@ -102,7 +102,7 @@ export function portalSetupProblem(): string | null {
   try {
     devMailbox();
   } catch {
-    return "Portal email is not configured. PORTAL_DEV_MAILBOX_URL only works when it, PORTAL_ORIGIN and SUPABASE_URL are all on this computer.";
+    return "Portal email is not configured. PORTAL_DEV_MAILBOX_URL only works when it, PORTAL_ORIGIN and SUPABASE_URL are all on this computer. In development, SUPABASE_URL may instead be the hosted project named by PORTAL_DEV_SUPABASE_PROJECT_REF, if PUBLIC_APP_URL is on this computer.";
   }
   return null;
 }

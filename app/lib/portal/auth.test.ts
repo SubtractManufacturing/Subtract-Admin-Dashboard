@@ -274,6 +274,7 @@ beforeEach(() => {
     PORTAL_SUPABASE_ANON_KEY: "",
     PORTAL_SUPABASE_SERVICE_ROLE_KEY: "",
     PORTAL_DEV_MAILBOX_URL: "",
+    PORTAL_DEV_SUPABASE_PROJECT_REF: "",
   }))
     vi.stubEnv(name, value);
   clearEnvCache();
@@ -1025,13 +1026,47 @@ it.each<[Record<string, string | undefined>, string | null]>([
   ],
   [{ PORTAL_SUPABASE_URL_FILE: "/private/missing-file" }, "PORTAL_SUPABASE_URL does not match"],
   [{ PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:55324" }, "PORTAL_DEV_MAILBOX_URL only works"],
+  [
+    {
+      NODE_ENV: "development",
+      PUBLIC_APP_URL: "http://localhost:5173",
+      PORTAL_ORIGIN: "http://portal.localhost:5173",
+      PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:55324",
+      PORTAL_DEV_SUPABASE_PROJECT_REF: "abcdefghijklmnopqrst",
+      SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
+    },
+    null,
+  ],
+  [
+    {
+      NODE_ENV: "production",
+      PUBLIC_APP_URL: "http://localhost:5173",
+      PORTAL_ORIGIN: "http://portal.localhost:5173",
+      PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:55324",
+      PORTAL_DEV_SUPABASE_PROJECT_REF: "abcdefghijklmnopqrst",
+      SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
+    },
+    "hosted project named by PORTAL_DEV_SUPABASE_PROJECT_REF",
+  ],
+  [
+    {
+      NODE_ENV: "development",
+      PUBLIC_APP_URL: "http://localhost:5173",
+      PORTAL_ORIGIN: "http://portal.localhost:5173",
+      PORTAL_DEV_MAILBOX_URL: "http://127.0.0.1:55324",
+      PORTAL_DEV_SUPABASE_PROJECT_REF: "abcdefghijklmnopqrst",
+      SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
+      PORTAL_SUPABASE_URL: "http://127.0.0.1:55321",
+    },
+    "PORTAL_SUPABASE_URL does not match",
+  ],
 ])("explains setup %o without revealing a value", (changes, expected) => {
   for (const [name, value] of Object.entries(changes)) vi.stubEnv(name, value);
   clearEnvCache();
   const problem = portalSetupProblem();
   if (expected === null) return expect(problem).toBeNull();
   expect(problem).toContain(expected);
-  expect(problem).not.toMatch(/private|\.test|127\.0|service\b(?!-)/);
+  expect(problem).not.toMatch(/private|\.test|127\.0|abcdef|service\b(?!-)/);
 });
 
 it("saves a display name for the signed-in person only", async () => {
